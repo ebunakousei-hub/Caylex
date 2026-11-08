@@ -1,0 +1,13 @@
+[package]
+name = "caylex-bsgs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+caylex-core.workspace = true
+caylex-permutation.workspace = true
+
+[lints]
+workspace = true

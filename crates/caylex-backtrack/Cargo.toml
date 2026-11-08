@@ -1,0 +1,12 @@
+[package]
+name = "caylex-backtrack"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+caylex-core.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,206 @@
+use caylex_bsgs::{BuildOptions, PermutationGroup};
+use caylex_graph::{Graph, SearchConfig};
+use caylex_permutation::Permutation;
+use serde_json::{Value, json};
+use std::io::{self, Read};
+use std::time::Instant;
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+fn array<'a>(value: &'a Value, name: &str) -> Result<&'a [Value]> {
+    value
+        .as_array()
+        .map(Vec::as_slice)
+        .ok_or_else(|| format!("{name} must be an array").into())
+}
+fn uint(value: &Value, name: &str) -> Result<u32> {
+    value
+        .as_u64()
+        .and_then(|n| u32::try_from(n).ok())
+        .ok_or_else(|| format!("{name} must be a u32 integer").into())
+}
+fn points(value: &Value, name: &str) -> Result<Vec<u32>> {
+    array(value, name)?.iter().map(|v| uint(v, name)).collect()
+}
+fn permutation(value: &Value) -> Result<Permutation> {
+    Ok(Permutation::new(points(value, "permutation images")?)?)
+}
+fn optional_points(value: &Value, field: &str) -> Result<Vec<u32>> {
+    value
+        .get(field)
+        .map(|v| points(v, field))
+        .unwrap_or_else(|| Ok(vec![]))
+}
+
+fn group(request: &Value) -> Result<Value> {
+    let degree = uint(&request["degree"], "degree")? as usize;
+    let generators = array(&request["generators"], "generators")?
+        .iter()
+        .map(permutation)
+        .collect::<Result<Vec<_>>>()?;
+    let queries = request
+        .get("queries")
+        .map(|v| array(v, "queries"))
+        .transpose()?
+        .unwrap_or_default();
+    let queries = queries
+        .iter()
+        .map(permutation)
+        .collect::<Result<Vec<_>>>()?;
+    let stabilizer_points = optional_points(request, "stabilizer_points")?;
+    let base = optional_points(request, "base")?;
+    let mut options = BuildOptions::default();
+    if let Some(bytes) = request.get("transversal_cache_bytes") {
+        options.transversal_cache_bytes = bytes
+            .as_u64()
+            .and_then(|n| usize::try_from(n).ok())
+            .ok_or("transversal_cache_bytes must fit usize")?;
+    }
+    let start = Instant::now();
+    let g = PermutationGroup::with_base_and_options(degree, generators, &base, options)?;
+    let build_ns = start.elapsed().as_nanos() as u64;
+    let contains = queries
+        .iter()
+        .map(|p| g.contains(p))
+        .collect::<caylex_core::Result<Vec<_>>>()?;
+    let mut stabilizers = Vec::new();
+    for point in stabilizer_points {
+        let stab = g.point_stabilizer(point)?;
+        stabilizers.push(json!({ "point": point, "order": stab.order().to_string(),
+            "generators": stab.generators().map(|p| p.images()).collect::<Vec<_>>() }));
+    }
+    let mut result = json!({
+        "degree": degree, "order": g.order().to_string(), "contains": contains,
+        "base": g.base(), "orbit_sizes": g.orbit_sizes().collect::<Vec<_>>(),
+        "strong_generators": g.strong_generators().map(|p| p.images()).collect::<Vec<_>>(),
+        "stabilizers": stabilizers, "build_ns": build_ns,
+        "storage_bytes_lower_bound": g.storage_bytes_lower_bound(),
+        "build_stats": { "schreier_candidates": g.stats().schreier_candidates,
+            "tree_edges_skipped": g.stats().tree_edges_skipped,
+            "inserted_residues": g.stats().inserted_residues,
+            "chain_rebuilds": g.stats().chain_rebuilds,
+            "peak_transversal_cache_bytes": g.stats().peak_transversal_cache_bytes }
+    });
+    if request
+        .get("verify")
+        .map(|v| v.as_bool().ok_or("verify must be a boolean"))
+        .transpose()?
+        .unwrap_or(true)
+    {
+        let start = Instant::now();
+        let report = g.verify()?;
+        result["verification"] = json!({ "passed": true, "schreier_relations": report.schreier_relations,
+            "elapsed_ns": start.elapsed().as_nanos() as u64 });
+    }
+    if let Some(name) = request.get("name") {
+        result["name"] = name.clone();
+    }
+    Ok(result)
+}
+
+fn graph(request: &Value) -> Result<Value> {
+    let degree = uint(&request["degree"], "degree")? as usize;
+    let colors = request
+        .get("colors")
+        .map(|v| points(v, "colors"))
+        .transpose()?
+        .unwrap_or_else(|| vec![0; degree]);
+    if colors.len() != degree {
+        return Err("colors length must equal degree".into());
+    }
+    let mut edges = Vec::new();
+    for edge in array(&request["edges"], "edges")? {
+        let pair = points(edge, "edge")?;
+        if pair.len() != 2 {
+            return Err("each edge must contain two vertices".into());
+        }
+        edges.push((pair[0], pair[1]));
+    }
+    let graph = Graph::new(colors, &edges)?;
+    let mut config = SearchConfig::default();
+    if let Some(limit) = request.get("node_limit") {
+        config.node_limit = limit.as_u64().ok_or("node_limit must be a u64")?;
+    }
+    if let Some(limit) = request.get("depth_limit") {
+        config.depth_limit = uint(limit, "depth_limit")? as usize;
+    }
+    if let Some(prune) = request.get("orbit_pruning") {
+        config.orbit_pruning = prune.as_bool().ok_or("orbit_pruning must be a boolean")?;
+    }
+    let start = Instant::now();
+    let result = graph.analyze(config)?;
+    let elapsed_ns = start.elapsed().as_nanos() as u64;
+    result.automorphisms.verify()?;
+    let mut output = json!({ "degree": degree, "automorphism_order": result.automorphisms.order().to_string(),
+        "generators": result.automorphisms.generators().map(|p| p.images()).collect::<Vec<_>>(),
+        "canonical_label": result.canonical_label.images(), "canonical_code": result.canonical_code,
+        "elapsed_ns": elapsed_ns,
+        "stats": { "nodes": result.stats.nodes, "leaves": result.stats.leaves,
+            "refinement_splits": result.stats.refinement_splits, "orbit_pruned": result.stats.orbit_pruned,
+            "group_rebuilds": result.stats.group_rebuilds }
+    });
+    if let Some(name) = request.get("name") {
+        output["name"] = name.clone();
+    }
+    Ok(output)
+}
+
+fn perm(request: &Value) -> Result<Value> {
+    let p = permutation(&request["left"])?;
+    let q = permutation(&request["right"])?;
+    let exponent = request
+        .get("exponent")
+        .map(|v| v.as_i64().ok_or("exponent must be an i64"))
+        .transpose()?
+        .unwrap_or(1);
+    Ok(
+        json!({ "compose": p.compose(&q)?.images(), "inverse": p.inverse().images(), "power": p.pow(exponent).images() }),
+    )
+}
+
+fn run() -> Result<()> {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    if args.is_empty() || args == ["--help"] || args == ["-h"] {
+        println!(
+            "Caylex — exact finite permutation groups\n\n  caylex demo\n  caylex group <input.json|->\n  caylex graph <input.json|->\n  caylex perm  <input.json|->\n\nInput may be one object or an array of requests. Points are ZERO BASED.\nProducts use GAP's right action. Orders are exact decimal strings.\nDiagnostics go to stderr; failures exit nonzero without a partial JSON result."
+        );
+        return Ok(());
+    }
+    if args == ["demo"] {
+        let output = group(&json!({ "degree": 4, "generators": [[1,2,3,0],[1,0,2,3]],
+            "queries": [[2,1,0,3]], "stabilizer_points": [0] }))?;
+        println!("{}", serde_json::to_string_pretty(&output)?);
+        return Ok(());
+    }
+    if args.len() != 2 {
+        return Err("expected command and JSON file; see --help".into());
+    }
+    let handler: fn(&Value) -> Result<Value> = match args[0].as_str() {
+        "group" => group,
+        "graph" => graph,
+        "perm" => perm,
+        _ => return Err("unknown command; see --help".into()),
+    };
+    let input = if args[1] == "-" {
+        let mut data = String::new();
+        io::stdin().read_to_string(&mut data)?;
+        data
+    } else {
+        std::fs::read_to_string(&args[1])?
+    };
+    let request: Value = serde_json::from_str(&input)?;
+    let output = if let Some(requests) = request.as_array() {
+        Value::Array(requests.iter().map(handler).collect::<Result<_>>()?)
+    } else {
+        handler(&request)?
+    };
+    println!("{}", serde_json::to_string_pretty(&output)?);
+    Ok(())
+}
+
+fn main() {
+    if let Err(error) = run() {
+        eprintln!("caylex: {error}");
+        std::process::exit(1);
+    }
+}

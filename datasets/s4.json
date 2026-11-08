@@ -1,0 +1,8 @@
+{
+  "name": "S4",
+  "degree": 4,
+  "generators": [[1, 2, 3, 0], [1, 0, 2, 3]],
+  "queries": [[2, 1, 0, 3]],
+  "stabilizer_points": [0],
+  "verify": true
+}

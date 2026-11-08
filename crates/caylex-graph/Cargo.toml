@@ -1,0 +1,15 @@
+[package]
+name = "caylex-graph"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+caylex-core.workspace = true
+caylex-permutation.workspace = true
+caylex-bsgs.workspace = true
+caylex-backtrack.workspace = true
+
+[lints]
+workspace = true
