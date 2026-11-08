@@ -1,0 +1,61 @@
+{
+  "passed": true,
+  "timestamp_utc": "2026-11-08T03:39:01.405719+00:00",
+  "checks": [
+    {
+      "command": [
+        "cargo",
+        "+stable-x86_64-pc-windows-gnu",
+        "fmt",
+        "--all",
+        "--",
+        "--check"
+      ],
+      "exit_code": 0,
+      "passed_tests": 0
+    },
+    {
+      "command": [
+        "cargo",
+        "+stable-x86_64-pc-windows-gnu",
+        "clippy",
+        "--workspace",
+        "--all-targets",
+        "--locked",
+        "--offline",
+        "--",
+        "-D",
+        "warnings"
+      ],
+      "exit_code": 0,
+      "passed_tests": 0
+    },
+    {
+      "command": [
+        "cargo",
+        "+stable-x86_64-pc-windows-gnu",
+        "test",
+        "--release",
+        "--workspace",
+        "--locked",
+        "--offline"
+      ],
+      "exit_code": 0,
+      "passed_tests": 43
+    },
+    {
+      "command": [
+        "cargo",
+        "+stable-x86_64-pc-windows-gnu",
+        "build",
+        "--release",
+        "--workspace",
+        "--locked",
+        "--offline"
+      ],
+      "exit_code": 0,
+      "passed_tests": 0
+    }
+  ],
+  "engine_executable_sha256": "88e0a87b489a3d676df12b67470855b4d105cd0ed9c26d43f7cb8536e60dc3fc"
+}

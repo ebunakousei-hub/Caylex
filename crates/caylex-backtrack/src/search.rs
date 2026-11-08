@@ -5,7 +5,10 @@ use crate::{
 };
 use caylex_core::{Error, Result, validate_degree};
 use caylex_permutation::Permutation;
+use std::cmp::Ordering;
 use std::collections::VecDeque;
+use std::mem::size_of;
+use std::time::Instant;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {
@@ -38,6 +41,11 @@ pub trait Refiner: Send + Sync {
     fn session(&self) -> Box<dyn RefinerSession + '_> {
         Box::new(StaticSession { refiner: self })
     }
+    /// Optional ambient action for relative canonicalization. Exactly one
+    /// refiner may provide it; structural refiners still provide exact codes.
+    fn canonical_action(&self) -> Option<Box<dyn CanonicalAction + '_>> {
+        None
+    }
     /// True if one call reaches this refiner's own fixed point.
     fn reaches_fixpoint(&self) -> bool {
         false
@@ -46,6 +54,10 @@ pub trait Refiner: Send + Sync {
     /// additional splits by this refiner. Unary/prefix-only refiners return false.
     fn depends_on_partition(&self) -> bool {
         true
+    }
+    /// Lower bound on heap memory owned by this refiner.
+    fn memory_bytes(&self) -> usize {
+        0
     }
 }
 pub struct BranchContext<'a> {
@@ -75,6 +87,27 @@ pub trait RefinerSession: Send {
         Ok(())
     }
     fn check(&mut self, p: &Permutation) -> bool;
+    /// Lower bound on heap memory owned by this session.
+    fn memory_bytes(&self) -> usize {
+        0
+    }
+}
+
+/// A group action adapter, implemented outside the BSGS-independent engine.
+/// Refinement must be equivariant under the ambient group, including the
+/// ordering of its orbit colors. normalize_order returns an allowed labeling's
+/// inverse, consistently across objects transported by the ambient group.
+pub trait CanonicalAction: Send {
+    fn refine(
+        &mut self,
+        partition: &mut Partition,
+        prefix: &[u32],
+        context: &mut RefinementContext<'_>,
+    ) -> Result<bool>;
+    fn normalize_order(&self, order: &[u32]) -> Result<Vec<u32>>;
+    fn memory_bytes(&self) -> usize {
+        0
+    }
 }
 struct StaticSession<'a, T: Refiner + ?Sized> {
     refiner: &'a T,
@@ -88,6 +121,8 @@ impl<T: Refiner + ?Sized> RefinerSession for StaticSession<'_, T> {
 pub struct SearchConfig {
     pub node_limit: u64,
     pub depth_limit: usize,
+    pub time_limit_ms: Option<u64>,
+    pub memory_limit_bytes: Option<usize>,
     pub orbit_pruning: bool,
     pub trace_pruning: bool,
     pub coset_pruning: bool,
@@ -98,6 +133,8 @@ impl Default for SearchConfig {
         Self {
             node_limit: 1_000_000,
             depth_limit: 256,
+            time_limit_ms: None,
+            memory_limit_bytes: None,
             orbit_pruning: true,
             trace_pruning: true,
             coset_pruning: true,
@@ -122,6 +159,8 @@ pub struct SearchStats {
     pub group_preparations: u64,
     pub coset_returns: u64,
     pub splitter_visits: u64,
+    pub peak_memory_bytes: usize,
+    pub elapsed_ns: u64,
 }
 struct Scratch {
     counts: Vec<u32>,
@@ -429,8 +468,43 @@ pub struct RawSearchResult {
 }
 struct Frame {
     candidates: Vec<u32>,
-    orbits: OrbitPartition,
+    orbits: Option<OrbitPartition>,
+    sifter: Vec<(usize, u32, Permutation, Permutation)>,
     allowed: Vec<bool>,
+}
+impl Frame {
+    fn memory_bytes(&self, degree: usize) -> usize {
+        self.candidates.capacity() * size_of::<u32>()
+            + self.allowed.capacity() * size_of::<bool>()
+            + self
+                .orbits
+                .as_ref()
+                .map_or(0, |_| degree * (4 * size_of::<usize>() + size_of::<u32>()))
+            + self.sifter.len() * (size_of::<(usize, u32)>() + 2 * degree * size_of::<u32>())
+    }
+}
+fn sift_prefix(
+    mut cur: Permutation,
+    prefix: &[u32],
+    sifter: &mut Vec<(usize, u32, Permutation, Permutation)>,
+) -> Option<Permutation> {
+    for (k, &base_pt) in prefix.iter().enumerate() {
+        let img = cur.images()[base_pt as usize];
+        if img == base_pt {
+            continue;
+        }
+        if let Some((_, _, _, u_inv)) = sifter
+            .iter()
+            .find(|&&(lvl, pt, _, _)| lvl == k && pt == img)
+        {
+            cur = cur.compose(u_inv).ok()?;
+        } else {
+            let inv = cur.inverse();
+            sifter.push((k, img, cur, inv));
+            return None;
+        }
+    }
+    (!cur.is_identity()).then_some(cur)
 }
 struct Search<'a> {
     degree: usize,
@@ -438,6 +512,8 @@ struct Search<'a> {
     config: SearchConfig,
     canonical: bool,
     single: bool,
+    started_at: Instant,
+    refiner_memory_bytes: usize,
     partition: Partition,
     scratch: Scratch,
     tracer: Tracer,
@@ -446,9 +522,10 @@ struct Search<'a> {
     rbase: Option<RBase>,
     generators: Vec<Permutation>,
     representative: Option<Permutation>,
-    best: Option<(Vec<TraceEvent>, Vec<u64>, Vec<u32>)>,
+    best: Option<(Vec<u64>, Vec<u32>)>,
     frames: Vec<Option<Frame>>,
     sessions: Vec<Box<dyn RefinerSession + 'a>>,
+    canonical_action: Option<(usize, Box<dyn CanonicalAction + 'a>)>,
     reference_partitions: Vec<Vec<usize>>,
     frontier: Option<usize>,
     refiner_queue: VecDeque<usize>,
@@ -471,12 +548,15 @@ impl<'a> Search<'a> {
                 });
             }
         }
+        let refiner_memory_bytes = refiners.iter().map(|r| r.memory_bytes()).sum();
         Ok(Self {
             degree,
             refiners,
             config,
             canonical,
             single,
+            started_at: Instant::now(),
+            refiner_memory_bytes,
             partition: Partition::new(&vec![0; degree])?,
             scratch: Scratch::new(degree),
             tracer: Tracer::new(config.trace_pruning, canonical),
@@ -488,11 +568,101 @@ impl<'a> Search<'a> {
             best: None,
             frames: vec![],
             sessions: refiners.iter().map(|r| (*r).session()).collect(),
+            canonical_action: if canonical {
+                refiners
+                    .iter()
+                    .enumerate()
+                    .find_map(|(i, r)| r.canonical_action().map(|action| (i, action)))
+            } else {
+                None
+            },
             reference_partitions: vec![],
             frontier: None,
             refiner_queue: VecDeque::with_capacity(refiners.len()),
             refiner_dirty: vec![false; refiners.len()],
         })
+    }
+    fn current_memory_bytes(&self) -> usize {
+        let session_bytes: usize = self.sessions.iter().map(|s| s.memory_bytes()).sum();
+        let partition_bytes = self.degree * 7 * size_of::<usize>();
+        let scratch_bytes = self.scratch.counts.capacity() * size_of::<u32>()
+            + self.scratch.queued.capacity() * size_of::<u64>()
+            + self.scratch.parts.capacity() * size_of::<usize>()
+            + self.scratch.queue.capacity() * size_of::<usize>()
+            + self
+                .scratch
+                .signatures
+                .iter()
+                .map(|s| s.capacity() * size_of::<(u64, u32)>())
+                .sum::<usize>();
+        let shared_trace = match (&self.tracer.symmetry, &self.tracer.best) {
+            (Some(s), Some(b)) if std::sync::Arc::ptr_eq(s, b) => s.capacity(),
+            (s, b) => {
+                s.as_ref().map_or(0, |v| v.capacity()) + b.as_ref().map_or(0, |v| v.capacity())
+            }
+        };
+        let trace_bytes = (self.tracer.current.capacity() + shared_trace) * size_of::<TraceEvent>();
+        let gen_bytes = self.generators.len() * self.degree * size_of::<u32>();
+        let ref_part_bytes: usize = self
+            .reference_partitions
+            .iter()
+            .map(|p| p.capacity() * size_of::<usize>())
+            .sum();
+        let rbase_bytes = self.rbase.as_ref().map_or(0, |r| {
+            (r.points.capacity() + r.order.capacity()) * size_of::<u32>()
+                + r.trace.capacity() * size_of::<TraceEvent>()
+                + r.partitions
+                    .iter()
+                    .map(|p| p.capacity() * size_of::<usize>())
+                    .sum::<usize>()
+        });
+        let frame_bytes: usize = self
+            .frames
+            .iter()
+            .flatten()
+            .map(|f| f.memory_bytes(self.degree))
+            .sum();
+        let best_bytes = self.best.as_ref().map_or(0, |(code, ord)| {
+            code.capacity() * size_of::<u64>() + ord.capacity() * size_of::<u32>()
+        });
+        self.refiner_memory_bytes
+            + self
+                .canonical_action
+                .as_ref()
+                .map_or(0, |(_, action)| action.memory_bytes())
+            + session_bytes
+            + partition_bytes
+            + scratch_bytes
+            + trace_bytes
+            + gen_bytes
+            + ref_part_bytes
+            + rbase_bytes
+            + frame_bytes
+            + best_bytes
+    }
+    fn check_resource_limits(&mut self) -> Result<()> {
+        if let Some(limit_ms) = self.config.time_limit_ms {
+            let elapsed = self.started_at.elapsed();
+            self.stats.elapsed_ns = elapsed.as_nanos().min(u128::from(u64::MAX)) as u64;
+            let elapsed_ms = elapsed.as_millis().min(u128::from(u64::MAX)) as u64;
+            if elapsed_ms >= limit_ms {
+                return Err(Error::TimeLimit {
+                    elapsed_ms,
+                    limit_ms,
+                });
+            }
+        }
+        if let Some(limit_bytes) = self.config.memory_limit_bytes {
+            let used_bytes = self.current_memory_bytes();
+            self.stats.peak_memory_bytes = self.stats.peak_memory_bytes.max(used_bytes);
+            if used_bytes > limit_bytes {
+                return Err(Error::MemoryLimit {
+                    used_bytes,
+                    limit_bytes,
+                });
+            }
+        }
+        Ok(())
     }
     fn refine(&mut self, side: Side) -> Result<bool> {
         self.refiner_queue.clear();
@@ -514,6 +684,13 @@ impl<'a> Search<'a> {
             };
             if !r.refine(&mut self.partition, side, &mut context) {
                 return Ok(false);
+            }
+            if let Some((action_index, action)) = &mut self.canonical_action {
+                if *action_index == i
+                    && !action.refine(&mut self.partition, &self.prefix, &mut context)?
+                {
+                    return Ok(false);
+                }
             }
             if !self.canonical
                 && self.config.dynamic_constraints
@@ -542,6 +719,7 @@ impl<'a> Search<'a> {
         Ok(self.tracer.emit(TraceEvent::EndRefine))
     }
     fn limit(&mut self, depth: usize) -> Result<()> {
+        self.check_resource_limits()?;
         if self.stats.nodes >= self.config.node_limit {
             return Err(Error::SearchLimit {
                 nodes: self.stats.nodes,
@@ -583,15 +761,22 @@ impl<'a> Search<'a> {
         self.rbase = Some(RBase {
             points: self.prefix.clone(),
             order: self.partition.vertices().to_vec(),
-            trace: self.tracer.current.clone(),
+            trace: Vec::new(),
             partitions: std::mem::take(&mut self.reference_partitions),
         });
         self.tracer.set_symmetry();
         self.tracer.rollback(trace_start);
         if self.config.dynamic_constraints {
+            // RBase's public Vec remains compatible. Lend it the owned trace
+            // only while sessions prepare; the tracer owns it during search.
+            self.rbase.as_mut().unwrap().trace = self.tracer.take_symmetry_trace();
             for session in &mut self.sessions {
                 self.stats.group_preparations += session.prepare(self.rbase.as_ref().unwrap())?;
             }
+            self.tracer.symmetry = Some(std::sync::Arc::new(std::mem::take(
+                &mut self.rbase.as_mut().unwrap().trace,
+            )));
+            self.check_resource_limits()?;
         }
         self.prefix.clear();
         self.partition = Partition::new(&vec![0; self.degree])?;
@@ -616,7 +801,8 @@ impl<'a> Search<'a> {
         }
         let mut frame = self.frames[depth].take().unwrap_or_else(|| Frame {
             candidates: Vec::with_capacity(self.degree),
-            orbits: OrbitPartition::new(self.degree),
+            orbits: None,
+            sifter: Vec::new(),
             allowed: vec![true; self.degree],
         });
         frame.candidates.clear();
@@ -624,7 +810,6 @@ impl<'a> Search<'a> {
             .candidates
             .extend_from_slice(self.partition.cell(cell));
         frame.candidates.sort_unstable();
-        frame.orbits.reset();
         frame.allowed.fill(true);
         if !self.canonical && self.config.dynamic_constraints {
             let rbase = self.rbase.as_ref().unwrap();
@@ -644,10 +829,21 @@ impl<'a> Search<'a> {
                 session.filter_candidates(&context, &mut frame.allowed)?;
             }
         }
+        // A single allowed candidate has no sibling to prune. Delay both
+        // allocation and reset until a frame can actually use orbit pruning.
+        let use_orbits = self.config.orbit_pruning
+            && frame
+                .candidates
+                .iter()
+                .filter(|&&v| frame.allowed[v as usize])
+                .take(2)
+                .count()
+                > 1;
         let on_rbase = self
             .rbase
             .as_ref()
             .is_none_or(|r| r.points.starts_with(&self.prefix));
+        let mut orbits_active = false;
         let mut found = false;
         for i in 0..frame.candidates.len() {
             let candidate = frame.candidates[i];
@@ -655,16 +851,50 @@ impl<'a> Search<'a> {
                 self.stats.constraint_pruned += 1;
                 continue;
             }
-            if self.config.orbit_pruning {
-                while frame.orbits.processed < self.generators.len() {
-                    let g = &self.generators[frame.orbits.processed];
-                    frame.orbits.processed += 1;
+            if orbits_active {
+                let orbits = frame.orbits.as_mut().unwrap();
+                while orbits.processed < self.generators.len() {
+                    let g_idx = orbits.processed;
+                    let g = &self.generators[g_idx];
+                    orbits.processed += 1;
                     if self.prefix.iter().all(|&v| g.images()[v as usize] == v) {
-                        frame.orbits.union_permutation(g);
+                        orbits.union_permutation(g);
                         self.stats.orbit_updates += 1;
+                    } else {
+                        for &(lvl, _, ref a, ref a_inv) in &frame.sifter {
+                            if lvl == 0
+                                && self.prefix.iter().all(|&pt| {
+                                    let t = a.images()[pt as usize];
+                                    g.images()[t as usize] == t
+                                })
+                            {
+                                orbits.union_conjugated(a, g, a_inv);
+                                self.stats.orbit_updates += 1;
+                            }
+                        }
+                        for cand in [g.clone(), g.inverse()] {
+                            let old_len = frame.sifter.len();
+                            if let Some(stab) = sift_prefix(cand, &self.prefix, &mut frame.sifter) {
+                                orbits.union_permutation(&stab);
+                                self.stats.orbit_updates += 1;
+                            } else if frame.sifter.len() > old_len {
+                                let &(lvl, _, ref a, ref a_inv) = frame.sifter.last().unwrap();
+                                if lvl == 0 {
+                                    for b in &self.generators[..g_idx] {
+                                        if self.prefix.iter().all(|&pt| {
+                                            let t = a.images()[pt as usize];
+                                            b.images()[t as usize] == t
+                                        }) {
+                                            orbits.union_conjugated(a, b, a_inv);
+                                            self.stats.orbit_updates += 1;
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
-                if !frame.orbits.needs_search(candidate) {
+                if !orbits.needs_search(candidate) {
                     self.stats.orbit_pruned += 1;
                     continue;
                 }
@@ -698,12 +928,22 @@ impl<'a> Search<'a> {
                     return Err(error);
                 }
             }
-            frame.orbits.mark_searched(candidate);
             if found && (self.single || (self.config.coset_pruning && !on_rbase)) {
                 if !self.single {
                     self.stats.coset_returns += 1;
                 }
                 break;
+            }
+            if use_orbits {
+                if !orbits_active {
+                    frame
+                        .orbits
+                        .get_or_insert_with(|| OrbitPartition::new(self.degree))
+                        .reset();
+                    frame.sifter.clear();
+                    orbits_active = true;
+                }
+                frame.orbits.as_mut().unwrap().mark_searched(candidate);
             }
         }
         self.frames[depth] = Some(frame);
@@ -719,7 +959,7 @@ impl<'a> Search<'a> {
             let rbase = RBase {
                 points: self.prefix.clone(),
                 order: self.partition.vertices().to_vec(),
-                trace: self.tracer.current.clone(),
+                trace: Vec::new(),
                 partitions: std::mem::take(&mut self.reference_partitions),
             };
             self.tracer.set_symmetry();
@@ -729,7 +969,7 @@ impl<'a> Search<'a> {
         let order = self.partition.vertices();
         let symmetry_candidate = self.single
             || (self.tracer.symmetry_possible()
-                && reference.trace.len() == self.tracer.current.len()
+                && self.tracer.symmetry.as_ref().unwrap().len() == self.tracer.current.len()
                 && reference.points.len() == self.prefix.len());
         let valid = if symmetry_candidate {
             let mut images = vec![0; self.degree];
@@ -737,11 +977,12 @@ impl<'a> Search<'a> {
                 images[from as usize] = to;
             }
             let prefix_aligned = self.single
-                || reference
-                    .points
-                    .iter()
-                    .zip(&self.prefix)
-                    .all(|(&from, &to)| images[from as usize] == to);
+                || (reference.points.len() == self.prefix.len()
+                    && reference
+                        .points
+                        .iter()
+                        .zip(&self.prefix)
+                        .all(|(&from, &to)| images[from as usize] == to));
             let p = Permutation::new(images)?;
             let ok = prefix_aligned && self.sessions.iter_mut().all(|r| r.check(&p));
             if ok {
@@ -770,23 +1011,56 @@ impl<'a> Search<'a> {
             false
         };
         if self.canonical {
+            let normalized;
+            let order = if let Some((_, action)) = &self.canonical_action {
+                normalized = action.normalize_order(order)?;
+                normalized.as_slice()
+            } else {
+                order
+            };
             let mut code = Vec::new();
             for r in self.refiners {
                 r.append_code(order, Side::Left, &mut code);
             }
-            let better = self.best.as_ref().is_none_or(|(trace, best, _)| {
-                (self.tracer.current.as_slice(), code.as_slice())
-                    < (trace.as_slice(), best.as_slice())
-            });
-            if better {
-                self.tracer.set_best();
-                self.best = Some((self.tracer.current.clone(), code, order.to_vec()));
+            let cmp = self
+                .best
+                .as_ref()
+                .map(|(best, _)| self.tracer.canonical_cmp().then_with(|| code.cmp(best)));
+            match cmp {
+                None | Some(Ordering::Less) => {
+                    self.tracer.set_best();
+                    self.best = Some((code, order.to_vec()));
+                }
+                Some(Ordering::Equal) if !self.single => {
+                    if let Some((_, best_order)) = &self.best {
+                        let mut images = vec![0; self.degree];
+                        for (&from, &to) in best_order.iter().zip(order) {
+                            images[from as usize] = to;
+                        }
+                        let p = Permutation::new(images)?;
+                        if !p.is_identity()
+                            && self.sessions.iter_mut().all(|r| r.check(&p))
+                            && !self.generators.contains(&p)
+                        {
+                            self.generators.push(p);
+                        }
+                    }
+                }
+                _ => {}
             }
         }
         Ok(valid)
     }
-    fn finish(self) -> RawSearchResult {
-        let (_, canonical_code, canonical_order) = self.best.unwrap_or_default();
+    fn finish(mut self) -> RawSearchResult {
+        let elapsed = self.started_at.elapsed();
+        self.stats.elapsed_ns = elapsed.as_nanos().min(u128::from(u64::MAX)) as u64;
+        let used = self.current_memory_bytes();
+        self.stats.peak_memory_bytes = self.stats.peak_memory_bytes.max(used);
+        let (canonical_code, canonical_order) = self.best.unwrap_or_default();
+        // Drop the possibly shared best before moving the reference into the
+        // public result, avoiding a final trace copy as well.
+        self.tracer.best = None;
+        self.rbase.as_mut().expect("RBase built").trace = self.tracer.take_symmetry_trace();
         RawSearchResult {
             generators: self.generators,
             representative: self.representative,
@@ -804,16 +1078,22 @@ pub fn canonical_search(
     refiners: &[&dyn Refiner],
     config: SearchConfig,
 ) -> Result<RawSearchResult> {
-    if refiners
+    let actions = refiners
         .iter()
-        .any(|r| !r.is_stabilizer() || !r.supports_canonicalization())
+        .filter(|r| r.canonical_action().is_some())
+        .count();
+    if actions > 1
+        || refiners.iter().any(|r| {
+            !r.is_stabilizer() || (!r.supports_canonicalization() && r.canonical_action().is_none())
+        })
     {
         return Err(Error::InvalidConstraint(
-            "canonical search requires structural stabilizer refiners".into(),
+            "canonical search requires structural stabilizer refiners and at most one ambient action".into(),
         ));
     }
     let mut s = Search::new(degree, refiners, config, true, false)?;
     s.visit(0)?;
+    s.check_resource_limits()?;
     Ok(s.finish())
 }
 pub fn subgroup_search(
@@ -845,6 +1125,58 @@ pub fn transporter_search(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reference_trace_is_complete_for_sessions_and_public_results() {
+        struct TestRefiner;
+        struct TestSession;
+        impl Refiner for TestRefiner {
+            fn degree(&self) -> usize {
+                3
+            }
+            fn refine(&self, _: &mut Partition, _: Side, _: &mut RefinementContext<'_>) -> bool {
+                true
+            }
+            fn is_satisfied(&self, _: &Permutation) -> bool {
+                true
+            }
+            fn supports_canonicalization(&self) -> bool {
+                true
+            }
+            fn session(&self) -> Box<dyn RefinerSession + '_> {
+                Box::new(TestSession)
+            }
+        }
+        impl RefinerSession for TestSession {
+            fn prepare(&mut self, rbase: &RBase) -> Result<u64> {
+                assert_eq!(rbase.trace.first(), Some(&TraceEvent::Refiner(0)));
+                assert_eq!(rbase.trace.last(), Some(&TraceEvent::Leaf));
+                Ok(1)
+            }
+            fn check(&mut self, _: &Permutation) -> bool {
+                true
+            }
+        }
+        let refiners: &[&dyn Refiner] = &[&TestRefiner];
+        for dynamic_constraints in [false, true] {
+            let config = SearchConfig {
+                dynamic_constraints,
+                ..SearchConfig::default()
+            };
+            for search in [subgroup_search, transporter_search, canonical_search] {
+                let result = search(3, refiners, config).unwrap();
+                assert_eq!(result.rbase.trace.first(), Some(&TraceEvent::Refiner(0)));
+                assert_eq!(result.rbase.trace.last(), Some(&TraceEvent::Leaf));
+            }
+            assert_eq!(
+                subgroup_search(3, refiners, config)
+                    .unwrap()
+                    .stats
+                    .group_preparations,
+                u64::from(dynamic_constraints)
+            );
+        }
+    }
     fn apply(
         p: &mut Partition,
         offsets: &[usize],

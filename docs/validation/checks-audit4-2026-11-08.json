@@ -1,0 +1,165 @@
+{
+  "passed": true,
+  "engine_version": 5,
+  "canonical_code_version": 5,
+  "version": "caylex 0.5.0 (engine 5; canonical code 5)",
+  "timestamp_utc": "2026-11-08T10:45:02.534119+00:00",
+  "checks": [
+    {
+      "command": [
+        "cargo",
+        "+stable-x86_64-pc-windows-gnu",
+        "fmt",
+        "--all",
+        "--",
+        "--check"
+      ],
+      "exit_code": 0,
+      "passed_tests": 0
+    },
+    {
+      "command": [
+        "cargo",
+        "+stable-x86_64-pc-windows-gnu",
+        "clippy",
+        "--workspace",
+        "--all-targets",
+        "--locked",
+        "--offline",
+        "--",
+        "-D",
+        "warnings"
+      ],
+      "exit_code": 0,
+      "passed_tests": 0
+    },
+    {
+      "command": [
+        "cargo",
+        "+stable-x86_64-pc-windows-gnu",
+        "test",
+        "--workspace",
+        "--locked",
+        "--offline"
+      ],
+      "exit_code": 0,
+      "passed_tests": 150
+    },
+    {
+      "command": [
+        "cargo",
+        "+stable-x86_64-pc-windows-gnu",
+        "test",
+        "--release",
+        "--workspace",
+        "--locked",
+        "--offline"
+      ],
+      "exit_code": 0,
+      "passed_tests": 150
+    },
+    {
+      "command": [
+        "cargo",
+        "+stable-x86_64-pc-windows-gnu",
+        "build",
+        "--release",
+        "--workspace",
+        "--locked",
+        "--offline"
+      ],
+      "exit_code": 0,
+      "passed_tests": 0
+    }
+  ],
+  "engine_executable_sha256": "8dc85b0001d0c6034bc6dd30e406f43d2cc1b3cd47fbf2de26ebbb2dd675b380",
+  "condense_executable_sha256": "56e26b1430e300c674692ba1aabdc5bb4455ad923db272e51b313ae39b7a2c6d",
+  "source_sha256": {
+    "benches/audit2.rs": "72e4a755f3cbd701f3d3197d727e661989deb95be11ba3d79c9445b94dfd8572",
+    "benches/engine.rs": "56f76974691721be86c22e22967fddc60f2518899133e172ac43223420d328cd",
+    "benches/workloads.rs": "3973badd271b8a37e641d610c44b59e5b3d436bc96fed3f4f0f17538135a68a8",
+    "Cargo.lock": "a91aa3c8d5d1d3aec876ea3cb699a8eaef301738897542a9a9ce3953b34278ed",
+    "Cargo.toml": "1b81bb22db0e77ed6f2e55810fba5d1dc3eabb2249b5fbfd1736a89e91869316",
+    "crates/caylex-backtrack/Cargo.toml": "660368d34a7fbaa307d73b919737b7f3a0586436990e565cce5cc32c5ae14ea2",
+    "crates/caylex-backtrack/src/lib.rs": "a84afe219f784dca2a19edc9fc93b281bd4b646adf63313b19b27030a67b3d26",
+    "crates/caylex-backtrack/src/orbits.rs": "ae379e8fdc6eb84d2eebb70edca510915679a12d7809556d68beb2a78f304ae9",
+    "crates/caylex-backtrack/src/search.rs": "176627481d94473eaaa952e1e634eb5f003df9bf8d685e96791660401c8852b3",
+    "crates/caylex-backtrack/src/trace.rs": "e1904bb8feda3e5a16cb59081d101be7290fb330ae10957e0804e26bd428862b",
+    "crates/caylex-bsgs/Cargo.toml": "137e110ab90953739b830b10d80a658cda93af9db1b4b145524e38d78991115b",
+    "crates/caylex-bsgs/src/lib.rs": "81468bb288012d86fb1342e71379958f2f0c3febd38100afc26d77b749b8fbfd",
+    "crates/caylex-bsgs/src/slp.rs": "60f854b3b44c79c57e8806416b2e42cf399bb16d3fef8a1aabb95ee03a49eb93",
+    "crates/caylex-cli/Cargo.toml": "d1dccc097153e90ab71db5132a4f4c24bfae2d0a732b7fee944ee2c883263e60",
+    "crates/caylex-cli/src/main.rs": "7023d8312e1e228eea66a2fe05882210cf02f4a6914e155983b27ef9f03de2a9",
+    "crates/caylex-cli/tests/cli.rs": "4d171db3f34150273e77f0660e2a054ca161b3a1f4ddf333fc79079d885fed1c",
+    "crates/caylex-core/Cargo.toml": "fe91efd97ad9f83edc9cbad92c68b71dee2c7f560e7764a67c09477801b92ca6",
+    "crates/caylex-core/src/lib.rs": "7c228f94c422bd5f6f3c76a65f62526bd7ef6bb33e1b44b66fa0cd88bef750f0",
+    "crates/caylex-graph/Cargo.toml": "5c8a4939b68631c234ef11a8b305a6e81bab04bd52da07ec6af69c2ff0f2d061",
+    "crates/caylex-graph/src/colored.rs": "584ff88ecf7e7d203e3e2236d5d070ff23cec970d282cf955925720cf6ab0d28",
+    "crates/caylex-graph/src/lib.rs": "e219405d967d27030e8d5b90dde82f65df4b36a6318d83b33bfefd45f7fa47d1",
+    "crates/caylex-permutation/Cargo.toml": "17000efa7056c3721e483b9979a08f1dc51f9f83617faef6a20a433e6320ff2d",
+    "crates/caylex-permutation/src/lib.rs": "400c544a2958e4fcc5fbd9294ea6d43a688413949cb34f71b1eebbd002ba2f89",
+    "crates/caylex-realization/Cargo.toml": "8224a591c3ef0bd4adbc12386b706b4f1efb6d71677d4be8a03bf89dbd0af389",
+    "crates/caylex-realization/src/lib.rs": "42a75d638114b5e793d6d88f2d53f769ea41959b50c6e86de444ea1d29fe5ff4",
+    "crates/caylex-search/Cargo.toml": "9665fc8a7ed4722911cd9f208a91e75ef05ff304af4d8fba9c15d2e9fc1071a7",
+    "crates/caylex-search/src/lib.rs": "8d3872780c015d48b3fb1af0633c642e7d2d4807cc4aec4fd8c1e88eaaee9eeb",
+    "crates/condense/Cargo.toml": "13cb2c8b3893bd0203dac1f758f9b34b6fd9cb7f804b779693e756a28e211bea",
+    "crates/condense/src/lib.rs": "5d9f0ed3d5bdd7fc64d741fc4d496b49c1144e3da956a09de16ccab39bc727bd",
+    "crates/condense/src/main.rs": "817caabe72ae8c60ab1e0e15e788f5d404f764e76164a1216bac89bb9cef25cd",
+    "crates/condense/src/realize/graph.rs": "059bf0804a023e92b75c008a45db12932fa1a3d61a1d30402dd4fee3c0088433",
+    "crates/condense/src/realize/mod.rs": "671d5c40e552a22873a5747fd409ce18b9dab7d841b22e12ab7822f254b3079d",
+    "crates/condense/src/realize/native_engine.rs": "0d881d52b441d3fa9bb329d98dc0a36a415752ae882365574ca20e877f83bb90",
+    "crates/condense/src/realize/realization.rs": "5dd9d6d31b8aedb4ef76d7031f7629fb5e9d6c9f32802af96efbb44d9411c61c",
+    "crates/condense/src/realize/realization_type.rs": "70a478cd490bea1a812104a3221fb06023f16549d93e3e7a828fecd563f43037",
+    "crates/drlib/benches/category_profile.rs": "f5bb495cbdbb4edfede8e230c2bda478b4afe8648ce9ecd71c1adb66567688d3",
+    "crates/drlib/Cargo.toml": "98773e4a1de903e75542aebe9d736c91ca06c19e993c7efc499ee1dec0574686",
+    "crates/drlib/examples/bench_big.rs": "0ff1177880734f58465ec63cdebdce59ea176a1c256a95a166805ec24c813ecb",
+    "crates/drlib/src/interface/cli.rs": "30b26979b4abc005f4600a1e44f55704111e188328459fc13ec27b6d368ab8af",
+    "crates/drlib/src/interface/io.rs": "8bc3ccd7c1285b5e63a03e6f0307960bf583e31661dd4cc9b0794109ba2ecb84",
+    "crates/drlib/src/kernel/aut.rs": "029c05ef00914108654e96cb4efe31b4d061a93cbc2c647312c8c18e23173c77",
+    "crates/drlib/src/kernel/graph.rs": "7dc6fd223077293db24e5ddc6a5e71d4a007b5e8eea342458879f1b0aba577fa",
+    "crates/drlib/src/kernel/perm.rs": "8445ed670f07a06d1570cbec90c9ae1697a75b9d6b9b9b7fef77387a9fc1085e",
+    "crates/drlib/src/lib.rs": "ab78af474592903742ae6ea0c61a197df528c2f37954c19a6a8d12a04eddcae3",
+    "crates/drlib/src/search/config.rs": "6937ab501292f31b35eb3ea32f6ebb36668ae439baf7a66aab2c302afbebc670",
+    "crates/drlib/src/search/coset.rs": "e55ae2506a7081120676428be099fd53d67eae9ebcbdfb224fd1a346e7a3ca13",
+    "crates/drlib/src/search/dpll.rs": "9567d2d61345c1e4da8037f2383d3bdba80c7f45af2bab3979198fc96616010b",
+    "crates/drlib/src/search/gprofile.rs": "63522200fad69daa1638e3bf5d8f28ac86a2acf735b72ce43b24c2f56fd29d70",
+    "crates/drlib/src/search/groups.rs": "e7d93924c500b3b7957fe90ce31e422994d234f8f736eac855584c913d5c8f3b",
+    "crates/drlib/src/search/scan.rs": "6ef1497417a90231e55e5450e78d9acca117ad8a9b0a3b3fef045493fa86a69d",
+    "crates/drlib/src/theory/analyse.rs": "ba3ca305607a17d0809b61ead263598e73498c5490519cc570c24031d21008d7",
+    "crates/drlib/src/theory/category.rs": "d4268fc9466926b40166ca596c33e75c4e6f1bc16c4730901e8b9804e48d1d2e",
+    "crates/drlib/src/theory/copies.rs": "a07fd690bd7425b6675773ca5c38e77b495fd089817bd5ea6b0f1407bb766272",
+    "crates/drlib/src/theory/joint.rs": "78f75463d897d8250d7eaa7ffb8f42b3eac8b066de1cd5f950271e4669dde6ae",
+    "crates/drlib/src/theory/tuple_orbits.rs": "65d83ae2ce0fd282928fb751410a463d6f595d7529ee52e985c001de459b983f",
+    "crates/drlib/src/theory/types.rs": "d6f27456886021b2f4853a4c39aae594a30717323365892acd6465b7511f7ad5",
+    "src/lib.rs": "3c8e4bb6f928157a9b5d9822e3f46438e39cc5c794549dfa013e1ef4e4d2a75e",
+    "tests/audit2.rs": "f5d0b44d74ab96acb57737c0595be31c19307c80333bad3d7c14dea06b18c12f",
+    "tests/audit3.rs": "694543684ea286d1b49f378e4bbdcd7de4240441e3a18502d24e063504c5ed05",
+    "tests/engine.rs": "7e239c80fec3c3723327b1318d766813babea550a9d7e6cbed1290c2cd107b35",
+    "tests/realization.rs": "6c512e399c28c8ed0342d891c10030414efb18e12eb321adb81fb2cc702cfb75",
+    "tests/refiners.rs": "9ab7a1695eb95311ff503be8f91f352a5d46de318822e56d4616081c4eafb0d8",
+    "tests/v5.rs": "941293ea9294ef294dd6fa29ac1c18cefccbc96e55de03fb928b4f2d999ff2a1"
+  },
+  "reports": [
+    {
+      "path": "docs/validation/gap-audit4-2026-11-08.json",
+      "sha256": "3a7fdad0b16c867220102f7653c27712504db5e7c55eee133e9e29007acca56b"
+    },
+    {
+      "path": "docs/validation/refiners-gap-audit4-2026-11-08.json",
+      "sha256": "f0bc4ecd945d58f42f9eac91e54bc66443d319c37bc46ba0954e21f22b4c5617"
+    },
+    {
+      "path": "docs/validation/transitive-gap-audit4-2026-11-08.json",
+      "sha256": "12f1b69168bf9d63ceb9f235ab8fb529a1ba717ff1c3be8123dd4ce1b0626996"
+    },
+    {
+      "path": "docs/validation/realization-gap-audit4-2026-11-08.json",
+      "sha256": "b3e38dbab0e32b8580cb4d9b316c6fb403637dbcaef8f51bf950610ddf4f0ae1"
+    },
+    {
+      "path": "docs/validation/v5-gap-audit4-2026-11-08.json",
+      "sha256": "3a58afab7e09ac4d04dbf43af8fd88656ff176407983c1eaa0960e99e710d5bc"
+    }
+  ],
+  "clippy_scope": "Whole workspace/all targets, with explicit existing compatibility style allowances in imported crates."
+}

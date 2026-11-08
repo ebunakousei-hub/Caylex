@@ -1,0 +1,159 @@
+{
+  "passed": true,
+  "timestamp_utc": "2026-11-08T03:40:08.267814+00:00",
+  "gap_version": "4.16.1",
+  "group_equalities": 10,
+  "engine_executable_sha256": "88e0a87b489a3d676df12b67470855b4d105cd0ed9c26d43f7cb8536e60dc3fc",
+  "cases": [
+    {
+      "degree": 14,
+      "operation": "intersection",
+      "order": "1",
+      "stats": {
+        "constraint_pruned": 247,
+        "coset_returns": 0,
+        "group_preparations": 2,
+        "group_rebuilds": 1,
+        "leaves": 1,
+        "nodes": 41,
+        "orbit_pruned": 0,
+        "trace_pruned": 0
+      }
+    },
+    {
+      "degree": 14,
+      "operation": "normalizer",
+      "order": "84",
+      "stats": {
+        "constraint_pruned": 192,
+        "coset_returns": 23,
+        "group_preparations": 1,
+        "group_rebuilds": 1,
+        "leaves": 3,
+        "nodes": 56,
+        "orbit_pruned": 21,
+        "trace_pruned": 0
+      }
+    },
+    {
+      "degree": 5,
+      "operation": "intersection",
+      "order": "5",
+      "stats": {
+        "constraint_pruned": 9,
+        "coset_returns": 3,
+        "group_preparations": 2,
+        "group_rebuilds": 1,
+        "leaves": 2,
+        "nodes": 14,
+        "orbit_pruned": 3,
+        "trace_pruned": 0
+      }
+    },
+    {
+      "degree": 5,
+      "operation": "normalizer",
+      "order": "20",
+      "stats": {
+        "constraint_pruned": 8,
+        "coset_returns": 5,
+        "group_preparations": 1,
+        "group_rebuilds": 1,
+        "leaves": 3,
+        "nodes": 17,
+        "orbit_pruned": 5,
+        "trace_pruned": 0
+      }
+    },
+    {
+      "degree": 7,
+      "operation": "intersection",
+      "order": "7",
+      "stats": {
+        "constraint_pruned": 20,
+        "coset_returns": 5,
+        "group_preparations": 2,
+        "group_rebuilds": 1,
+        "leaves": 2,
+        "nodes": 20,
+        "orbit_pruned": 5,
+        "trace_pruned": 0
+      }
+    },
+    {
+      "degree": 7,
+      "operation": "normalizer",
+      "order": "42",
+      "stats": {
+        "constraint_pruned": 32,
+        "coset_returns": 13,
+        "group_preparations": 1,
+        "group_rebuilds": 1,
+        "leaves": 4,
+        "nodes": 30,
+        "orbit_pruned": 8,
+        "trace_pruned": 0
+      }
+    },
+    {
+      "degree": 9,
+      "operation": "intersection",
+      "order": "9",
+      "stats": {
+        "constraint_pruned": 35,
+        "coset_returns": 7,
+        "group_preparations": 2,
+        "group_rebuilds": 1,
+        "leaves": 2,
+        "nodes": 26,
+        "orbit_pruned": 7,
+        "trace_pruned": 0
+      }
+    },
+    {
+      "degree": 9,
+      "operation": "normalizer",
+      "order": "54",
+      "stats": {
+        "constraint_pruned": 58,
+        "coset_returns": 13,
+        "group_preparations": 1,
+        "group_rebuilds": 1,
+        "leaves": 3,
+        "nodes": 34,
+        "orbit_pruned": 12,
+        "trace_pruned": 0
+      }
+    },
+    {
+      "degree": 12,
+      "operation": "intersection",
+      "order": "12",
+      "stats": {
+        "constraint_pruned": 65,
+        "coset_returns": 10,
+        "group_preparations": 2,
+        "group_rebuilds": 1,
+        "leaves": 2,
+        "nodes": 35,
+        "orbit_pruned": 10,
+        "trace_pruned": 0
+      }
+    },
+    {
+      "degree": 12,
+      "operation": "normalizer",
+      "order": "48",
+      "stats": {
+        "constraint_pruned": 174,
+        "coset_returns": 28,
+        "group_preparations": 1,
+        "group_rebuilds": 1,
+        "leaves": 4,
+        "nodes": 59,
+        "orbit_pruned": 14,
+        "trace_pruned": 0
+      }
+    }
+  ]
+}

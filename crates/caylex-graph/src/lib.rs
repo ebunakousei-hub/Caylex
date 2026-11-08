@@ -242,21 +242,26 @@ impl Graph {
     fn certificate(&self, order: &[u32], out: &mut Vec<u64>) {
         out.push(order.len() as u64);
         out.extend(order.iter().map(|&v| u64::from(self.colors[v as usize])));
-        let mut word = 0;
-        let mut bits = 0;
+        let n = order.len();
+        let mut positions = vec![0; n];
         for (i, &v) in order.iter().enumerate() {
-            for &w in &order[i + 1..] {
-                word = (word << 1) | u64::from(self.adjacency.adjacent(v, w));
-                bits += 1;
-                if bits == 64 {
-                    out.push(word);
-                    word = 0;
-                    bits = 0;
+            positions[v as usize] = i;
+        }
+        let pairs = n * n.saturating_sub(1) / 2;
+        let offset = out.len();
+        out.resize(offset + pairs.div_ceil(64), 0);
+        let mut row_start = 0;
+        for (i, &v) in order.iter().enumerate() {
+            for &w in self.adjacency.row(v) {
+                let j = positions[w as usize];
+                if j > i {
+                    // Preserve the row-major upper triangle and MSB-first
+                    // packing, including zero padding of the final word.
+                    let bit = row_start + j - i - 1;
+                    out[offset + bit / 64] |= 1u64 << (63 - bit % 64);
                 }
             }
-        }
-        if bits != 0 {
-            out.push(word << (64 - bits));
+            row_start += n - i - 1;
         }
     }
     pub fn analyze(&self, config: SearchConfig) -> Result<GraphResult> {
@@ -282,6 +287,11 @@ impl Graph {
                 .compose(&right.canonical_label.inverse())?,
         ))
     }
+    pub fn storage_bytes_lower_bound(&self) -> usize {
+        self.colors.len() * std::mem::size_of::<u32>()
+            + self.adjacency.offsets.len() * std::mem::size_of::<usize>()
+            + self.adjacency.neighbors.len() * std::mem::size_of::<u32>()
+    }
 }
 impl Refiner for Graph {
     fn reaches_fixpoint(&self) -> bool {
@@ -292,6 +302,9 @@ impl Refiner for Graph {
     }
     fn degree(&self) -> usize {
         self.degree()
+    }
+    fn memory_bytes(&self) -> usize {
+        self.storage_bytes_lower_bound()
     }
     fn refine(&self, p: &mut Partition, _side: Side, ctx: &mut RefinementContext<'_>) -> bool {
         (!ctx.is_root() || ctx.split_by_labels(p, &self.colors, 0))
@@ -330,6 +343,9 @@ impl Refiner for GraphTransporter<'_> {
     }
     fn degree(&self) -> usize {
         self.left.degree()
+    }
+    fn memory_bytes(&self) -> usize {
+        self.left.storage_bytes_lower_bound() + self.right.storage_bytes_lower_bound()
     }
     fn refine(&self, p: &mut Partition, side: Side, ctx: &mut RefinementContext<'_>) -> bool {
         if side == Side::Left {
@@ -377,6 +393,17 @@ fn analyze(degree: usize, refiner: &dyn Refiner, config: SearchConfig) -> Result
     }
     let mut stats = raw.stats;
     stats.group_rebuilds = 1;
+    stats.peak_memory_bytes = stats
+        .peak_memory_bytes
+        .max(refiner.memory_bytes() + automorphisms.storage_bytes_lower_bound());
+    if let Some(limit_bytes) = config.memory_limit_bytes {
+        if stats.peak_memory_bytes > limit_bytes {
+            return Err(Error::MemoryLimit {
+                used_bytes: stats.peak_memory_bytes,
+                limit_bytes,
+            });
+        }
+    }
     Ok(GraphResult {
         automorphisms,
         canonical_label: Permutation::new(images)?,
@@ -422,4 +449,50 @@ pub fn analyze_parallel(
         }
         Ok(results)
     })
+}
+
+#[cfg(test)]
+mod certificate_tests {
+    use super::*;
+
+    #[test]
+    fn csr_certificate_matches_pairwise_oracle_and_preserves_output_prefix() {
+        // n=128 gives exactly 127 words; neighboring sizes exercise padding.
+        for n in [0usize, 1, 2, 11, 12, 63, 64, 65, 127, 128, 129] {
+            for density in [0, 1, 4, 7] {
+                let edges: Vec<_> = (0..n as u32)
+                    .flat_map(|v| {
+                        (v + 1..n as u32)
+                            .filter(move |&w| (v * 17 + w * 13) % 7 < density)
+                            .map(move |w| (v, w))
+                    })
+                    .collect();
+                let graph = Graph::new((0..n as u32).map(|v| v % 3).collect(), &edges).unwrap();
+                let mut order: Vec<_> = (0..n as u32).rev().collect();
+                for _ in 0..3 {
+                    let mut expected = vec![0x1234, n as u64];
+                    expected.extend(order.iter().map(|&v| u64::from(graph.colors[v as usize])));
+                    let bits: Vec<_> = order
+                        .iter()
+                        .enumerate()
+                        .flat_map(|(i, &v)| order[i + 1..].iter().map(move |&w| (v, w)))
+                        .map(|(v, w)| graph.adjacency.adjacent(v, w))
+                        .collect();
+                    for chunk in bits.chunks(64) {
+                        let word = chunk
+                            .iter()
+                            .enumerate()
+                            .fold(0u64, |word, (i, &bit)| word | (u64::from(bit) << (63 - i)));
+                        expected.push(word);
+                    }
+                    let mut actual = vec![0x1234];
+                    graph.certificate(&order, &mut actual);
+                    assert_eq!(actual, expected, "n={n}, density={density}");
+                    if n > 0 {
+                        order.rotate_left(1);
+                    }
+                }
+            }
+        }
+    }
 }

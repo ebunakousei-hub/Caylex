@@ -39,8 +39,8 @@ pub fn from_native_graph(graph: &native::graph::Graph) -> Result<Graph> {
 }
 
 pub fn from_graph6(graph6: &str) -> Result<Graph> {
-    let validated = model::graph::FiniteGraph::from_graph6(graph6)?;
-    from_native_graph(&native::graph::Graph::from_graph6(&validated.graph6()?)?)
+    let _validated = model::graph::FiniteGraph::from_graph6(graph6)?;
+    Ok(Graph::from_graph6(graph6)?)
 }
 
 pub fn from_native_group(group: &native::perm::PermGroup) -> Result<PermutationGroup> {

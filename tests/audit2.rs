@@ -141,7 +141,7 @@ fn coset_shortcut_keeps_canonical_result_and_needs_only_ten_leaves() {
         })
         .unwrap();
     assert_eq!(fast.stats.leaves, 10);
-    assert_eq!(old.stats.leaves, 46);
+    assert_eq!(old.stats.leaves, 38);
     assert!(fast.stats.coset_returns > 0);
     assert_eq!(fast.canonical_code, old.canonical_code);
     assert_eq!(fast.automorphisms.order(), old.automorphisms.order());

@@ -1,4 +1,5 @@
 use std::cmp::Ordering;
+use std::sync::Arc;
 
 /// Exact, collision-free refinement events. No vertex IDs occur in the trace.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -29,54 +30,6 @@ pub enum TraceEvent {
     Leaf,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    fn assert_restored(t: &Tracer) {
-        let symmetry = t
-            .symmetry
-            .as_ref()
-            .is_none_or(|s| t.current.len() <= s.len() && t.current == s[..t.current.len()]);
-        let canonical = t.best.as_ref().map_or(Ordering::Less, |best| {
-            let common = t.current.len().min(best.len());
-            t.current[..common].cmp(&best[..common]).then_with(|| {
-                if t.current.len() > best.len() {
-                    Ordering::Greater
-                } else {
-                    Ordering::Equal
-                }
-            })
-        });
-        assert_eq!(t.symmetry_possible, symmetry);
-        assert_eq!(t.canonical_cmp, canonical);
-    }
-    fn explore(t: &mut Tracer, depth: usize, seed: usize) {
-        if depth == 0 {
-            t.emit(TraceEvent::Leaf);
-            if t.symmetry.is_none() {
-                t.set_symmetry();
-            }
-            if t.best.as_ref().is_none_or(|best| t.current < *best) {
-                t.set_best();
-            }
-            return;
-        }
-        for branch in 0..3 {
-            let mark = t.checkpoint();
-            t.emit(TraceEvent::Refiner((seed + branch * 7) % 11));
-            explore(t, depth - 1, seed * 3 + branch);
-            t.rollback(mark);
-            assert_restored(t);
-        }
-    }
-    #[test]
-    fn constant_time_marks_match_full_slice_oracle_across_best_updates() {
-        let mut tracer = Tracer::new(false, true);
-        explore(&mut tracer, 6, 5);
-        assert!(tracer.best_version > 1);
-        assert_eq!(tracer.symmetry_version, 1);
-    }
-}
 #[derive(Clone, Debug)]
 pub struct RBase {
     pub points: Vec<u32>,
@@ -97,8 +50,8 @@ pub(crate) struct TraceMark {
 
 pub(crate) struct Tracer {
     pub current: Vec<TraceEvent>,
-    pub symmetry: Option<Vec<TraceEvent>>,
-    pub best: Option<Vec<TraceEvent>>,
+    pub symmetry: Option<Arc<Vec<TraceEvent>>>,
+    pub best: Option<Arc<Vec<TraceEvent>>>,
     pub enabled: bool,
     pub canonical_mode: bool,
     symmetry_possible: bool,
@@ -148,12 +101,37 @@ impl Tracer {
         self.symmetry_possible
     }
     pub fn set_symmetry(&mut self) {
-        self.symmetry = Some(self.current.clone());
+        self.symmetry = Some(Arc::new(self.current.clone()));
+        self.symmetry_possible = true;
         self.symmetry_version += 1;
     }
+    /// Full lexicographic comparison at a leaf. During refinement Equal means
+    /// an equal prefix, so lengths must also be compared here.
+    pub fn canonical_cmp(&self) -> Ordering {
+        self.canonical_cmp.then_with(|| {
+            self.best
+                .as_ref()
+                .map_or(Ordering::Less, |best| self.current.len().cmp(&best.len()))
+        })
+    }
     pub fn set_best(&mut self) {
-        self.best = Some(self.current.clone());
+        self.best =
+            Some(
+                if let Some(reference) = self.symmetry.as_ref().filter(|reference| {
+                    self.symmetry_possible && reference.len() == self.current.len()
+                }) {
+                    Arc::clone(reference)
+                } else {
+                    Arc::new(self.current.clone())
+                },
+            );
+        self.canonical_cmp = Ordering::Equal;
         self.best_version += 1;
+    }
+    pub fn take_symmetry_trace(&mut self) -> Vec<TraceEvent> {
+        self.symmetry.take().map_or_else(Vec::new, |trace| {
+            Arc::try_unwrap(trace).unwrap_or_else(|trace| (*trace).clone())
+        })
     }
     pub fn rollback(&mut self, mark: TraceMark) {
         self.current.truncate(mark.len);
@@ -169,5 +147,84 @@ impl Tracer {
         } else {
             mark.canonical_cmp
         };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn assert_restored(t: &Tracer) {
+        let symmetry = t
+            .symmetry
+            .as_ref()
+            .is_none_or(|s| t.current.len() <= s.len() && t.current == s[..t.current.len()]);
+        let canonical = t.best.as_ref().map_or(Ordering::Less, |best| {
+            let common = t.current.len().min(best.len());
+            t.current[..common].cmp(&best[..common]).then_with(|| {
+                if t.current.len() > best.len() {
+                    Ordering::Greater
+                } else {
+                    Ordering::Equal
+                }
+            })
+        });
+        assert_eq!(t.symmetry_possible, symmetry);
+        assert_eq!(t.canonical_cmp, canonical);
+    }
+    fn explore(t: &mut Tracer, depth: usize, seed: usize) {
+        if depth == 0 {
+            t.emit(TraceEvent::Leaf);
+            assert_eq!(
+                t.canonical_cmp(),
+                t.best.as_ref().map_or(Ordering::Less, |best| t
+                    .current
+                    .as_slice()
+                    .cmp(best.as_slice()))
+            );
+            if t.symmetry.is_none() {
+                t.set_symmetry();
+            }
+            if t.best
+                .as_ref()
+                .is_none_or(|best| t.current.as_slice() < best.as_slice())
+            {
+                t.set_best();
+            }
+            return;
+        }
+        for branch in 0..3 {
+            let mark = t.checkpoint();
+            t.emit(TraceEvent::Refiner((seed + branch * 7) % 11));
+            explore(t, depth - 1, seed * 3 + branch);
+            t.rollback(mark);
+            assert_restored(t);
+        }
+    }
+    #[test]
+    fn constant_time_marks_match_full_slice_oracle_across_best_updates() {
+        let mut tracer = Tracer::new(false, true);
+        explore(&mut tracer, 6, 5);
+        assert!(tracer.best_version > 1);
+        assert_eq!(tracer.symmetry_version, 1);
+    }
+
+    #[test]
+    fn full_comparison_handles_prefix_lengths_and_shared_reference() {
+        let mut t = Tracer::new(false, true);
+        t.emit(TraceEvent::Refiner(1));
+        t.emit(TraceEvent::Leaf);
+        t.set_symmetry();
+        t.set_best();
+        assert!(Arc::ptr_eq(
+            t.symmetry.as_ref().unwrap(),
+            t.best.as_ref().unwrap()
+        ));
+        assert_eq!(t.canonical_cmp(), Ordering::Equal);
+        let mark = t.checkpoint();
+        t.emit(TraceEvent::Leaf);
+        assert_eq!(t.canonical_cmp(), Ordering::Greater);
+        t.rollback(mark);
+        t.current.pop();
+        assert_eq!(t.canonical_cmp(), Ordering::Less);
     }
 }

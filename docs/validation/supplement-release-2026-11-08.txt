@@ -1,0 +1,351 @@
+   Compiling caylex-permutation v0.5.0 (C:\Users\feruy\Desktop\Caylex\crates\caylex-permutation)
+   Compiling caylex-core v0.5.0 (C:\Users\feruy\Desktop\Caylex\crates\caylex-core)
+   Compiling caylex-bsgs v0.5.0 (C:\Users\feruy\Desktop\Caylex\crates\caylex-bsgs)
+   Compiling caylex-backtrack v0.5.0 (C:\Users\feruy\Desktop\Caylex\crates\caylex-backtrack)
+   Compiling rust_drlib v0.1.0 (C:\Users\feruy\Desktop\Caylex\crates\drlib)
+   Compiling caylex-graph v0.5.0 (C:\Users\feruy\Desktop\Caylex\crates\caylex-graph)
+   Compiling caylex-search v0.5.0 (C:\Users\feruy\Desktop\Caylex\crates\caylex-search)
+   Compiling condense v0.1.0 (C:\Users\feruy\Desktop\Caylex\crates\condense)
+   Compiling caylex-realization v0.5.0 (C:\Users\feruy\Desktop\Caylex\crates\caylex-realization)
+   Compiling caylex v0.5.0 (C:\Users\feruy\Desktop\Caylex)
+   Compiling caylex-cli v0.5.0 (C:\Users\feruy\Desktop\Caylex\crates\caylex-cli)
+    Finished `release` profile [optimized] target(s) in 49.53s
+     Running unittests src\lib.rs (target\release\deps\caylex-007ce69196281eb0.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\audit2.rs (target\release\deps\audit2-1d471e1c869e76a8.exe)
+
+running 8 tests
+test cyclic_coordinates_survive_conjugation_and_cache_compaction_survives_growth ... ok
+test combined_colored_csr_is_linear_in_edges_and_colors_are_exact ... ok
+test regular_cyclic_normalizer_uses_partial_orbital_constraints ... ok
+test transitive_intersection_avoids_factorial_search ... ok
+test refiners_and_shared_search_problem_are_send_sync ... ok
+test coset_shortcut_keeps_canonical_result_and_needs_only_ten_leaves ... ok
+test parallel_structural_batch_matches_serial_order_and_limits ... ok
+test partial_images_match_brute_force_extensions_and_backtracking ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests\audit3.rs (target\release\deps\audit3-ce911e55982789ba.exe)
+
+running 4 tests
+test generators_fixing_the_root_must_still_extend_its_group ... ok
+test coloured_directed_transporters_compose_with_group_constraints ... ok
+test normalizer_constraints_match_the_definition_across_sibling_branches ... ok
+test large_regular_cyclic_search_has_a_short_reference_base ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests\engine.rs (target\release\deps\engine-793e84d30ca6535b.exe)
+
+running 19 tests
+test nonisomorphic_regular_graphs_are_distinguished ... ok
+test discovered_group_orbits_prune_symmetric_graph_search ... ok
+test right_action_is_explicit ... ok
+test search_limits_never_return_partial_exact_answers ... ok
+test proposal_s4_example ... ok
+test rebase_sifts_existing_sgs_and_uses_known_exact_order ... ok
+test preferred_base_and_redundant_generators_preserve_group ... ok
+test trivial_and_empty_domains ... ok
+test alternating_cyclic_dihedral_and_disjoint_product ... ok
+test cyclic_deep_transversals_and_rejections_have_exact_membership ... ok
+test trace_prunes_regular_graph_before_leaves_without_changing_results ... ok
+test seeded_permutation_group_axioms_and_signed_powers ... ok
+test validated_boundaries_work_in_release_too ... ok
+test symmetric_order_exceeds_u128_without_overflow ... ok
+test bounded_cache_and_tree_words_build_the_same_exact_chain ... ok
+test colored_graphs_and_explicit_isomorphisms ... ok
+test all_graphs_through_five_vertices_match_exhaustive_automorphisms ... ok
+test exact_bsgs_matches_independent_breadth_first_enumeration ... ok
+test incremental_insertions_reuse_trees_and_never_repeat_a_relation_pair ... ok
+
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+
+     Running tests\realization.rs (target\release\deps\realization-d5ba52e1bf3875a5.exe)
+
+running 4 tests
+test all_four_realization_classes_and_simultaneous_marking_are_preserved ... ok
+test caylex_groups_feed_orbit_presheaves_and_errors_remain_explicit ... ok
+test graph6_models_agree_on_every_label_of_small_graphs ... ok
+test realization_analysis_matches_native_engine_and_independent_subset_scan ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests\refiners.rs (target\release\deps\refiners-26b9eaeae2729981.exe)
+
+running 5 tests
+test transporter_constraints_cannot_be_misreported_as_subgroups ... ok
+test graph_and_group_membership_and_set_constraints_compose ... ok
+test set_tuple_stabilizers_and_transporters_are_exact ... ok
+test directed_edge_colors_and_loops_match_all_permutations ... ok
+test composed_group_constraints_match_independent_enumeration ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\supplement.rs (target\release\deps\supplement-21d9562b3c8d4ad6.exe)
+
+running 5 tests
+test relative_canonicalization_refines_asymmetric_graph_before_leaves ... ok
+test relative_trace_prunes_regular_graph_in_the_same_search ... ok
+test general_rebase_uses_local_swaps_and_keeps_slp_lineage ... ok
+test tuple_repetition_patterns_have_exact_transports_and_distinct_codes ... ok
+test relative_graph_codes_and_stabilizers_match_all_small_group_orbits ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests\v5.rs (target\release\deps\v5-4420a6803baf4123.exe)
+
+running 11 tests
+test arbitrary_u128_order_factors_do_not_overflow_intermediates ... ok
+test graph6_core_supports_large_orders_and_rejects_noncanonical_headers ... ok
+test loop_colours_refine_the_root_and_transporters_keep_stabilizer_semantics ... ok
+test resource_limits_enforce_time_and_memory_bounds ... ok
+test centralizers_separate_generator_cycle_lengths_at_the_root ... ok
+test jerrum_filter_bounds_generator_count_and_forms_acyclic_forest ... ok
+test right_cosets_and_relative_canonicalization_match_brute_force ... ok
+test input_generator_slps_and_adjacent_base_swaps_preserve_lineage ... ok
+test words_and_tuple_witnesses_match_independent_group_closure ... ok
+test realization_above_u128_order_uses_exact_stabilizer_comparison ... ok
+test coset_shortcuts_without_trace_pruning_match_unpruned_small_graphs ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+     Running unittests src\lib.rs (target\release\deps\caylex_backtrack-59dc8b8fed09e963.exe)
+
+running 9 tests
+test orbits::tests::reset_clears_marks_and_merges_across_frame_reuse ... ok
+test search::tests::reference_trace_is_complete_for_sessions_and_public_results ... ok
+test search::tests::colored_refinement_stops_tracing_after_discrete_split ... ok
+test tests::rollback_restores_cells_not_irrelevant_internal_order ... ok
+test tests::uniform_cell_does_not_grow_scratch_or_undo ... ok
+test trace::tests::full_comparison_handles_prefix_lengths_and_shared_reference ... ok
+test trace::tests::constant_time_marks_match_full_slice_oracle_across_best_updates ... ok
+test tests::two_vertex_splits_preserve_positions_and_rollback ... ok
+test search::tests::changed_cell_frontier_matches_full_equitable_refinement ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\release\deps\caylex_bsgs-55615962a4afdbca.exe)
+
+running 3 tests
+test local_rebase_tests::untouched_levels_and_compacted_caches_stay_shared ... ok
+test slp::tests::extracts_only_reachable_nodes_with_sharing_and_ordered_roots ... ok
+test slp::tests::deep_expression_extraction_is_iterative ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\main.rs (target\release\deps\caylex-36c2eb212b9e92a0.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\cli.rs (target\release\deps\cli-8e4c57fc676a5353.exe)
+
+running 6 tests
+test batch_permutations_preserve_right_action_and_empty_domain ... ok
+test demo_has_proposal_results ... ok
+test graph_limit_is_an_error_and_completed_cycle_has_order_twelve ... ok
+test directed_graph_and_group_search_commands_return_exact_results ... ok
+test invalid_group_input_exits_with_diagnostic_and_no_partial_output ... ok
+test realization_json_and_native_commands_are_available ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.16s
+
+     Running unittests src\lib.rs (target\release\deps\caylex_core-30ed58430d8f648b.exe)
+
+running 1 test
+test tests::factorial_beyond_machine_integer ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\release\deps\caylex_graph-5d09286c8b5a547b.exe)
+
+running 1 test
+test certificate_tests::csr_certificate_matches_pairwise_oracle_and_preserves_output_prefix ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\release\deps\caylex_permutation-48be829c5cac4dac.exe)
+
+running 2 tests
+test tests::validation_crosses_stack_bitset_boundary ... ok
+test tests::cycle_powers_match_independent_squaring_including_signed_extremes ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\release\deps\caylex_realization-3e92fd841ebc4e8e.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\release\deps\caylex_search-927ca0ee14b11c43.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\release\deps\condense-752bb5a1ef5013d0.exe)
+
+running 24 tests
+test realize::graph::tests::constructors_reject_malformed_graphs ... ok
+test realize::graph::tests::graph6_parses_and_round_trips_supported_graphs ... ok
+test realize::graph::tests::induced_embeddings_form_a_category ... ok
+test realize::graph::tests::graph6_round_trips_the_supported_long_order_encoding ... ok
+test realize::native_engine::tests::combination_iterator_visits_each_subset_once ... ok
+test realize::native_engine::tests::counts_all_induced_paths_in_a_four_cycle_and_covers_every_vertex ... ok
+test realize::native_engine::tests::counts_no_triangle_inside_a_four_cycle ... ok
+test realize::native_engine::tests::permutation_iterator_visits_all_labelings_once ... ok
+test realize::native_engine::tests::rejects_zero_budget_and_oversized_probe ... ok
+test realize::native_engine::tests::reports_budget_exhaustion_as_incomplete_without_false_negative ... ok
+test realize::realization::tests::canonicalizes_isomorphic_graphs_and_type_data_together ... ok
+test realize::realization::tests::parses_full_backend_group_elements ... ok
+test realize::realization::tests::parses_graph6_examples ... ok
+test realize::realization::tests::rejects_invalid_group_or_partition_data ... ok
+test realize::graph::tests::graph6_rejects_bad_padding_and_trailing_data ... ok
+test realize::realization::tests::graph6_rejects_nonzero_padding ... ok
+test realize::realization_type::tests::class_without_fusion_can_omit_partition_in_json ... ok
+test realize::realization::tests::reports_inconclusive_search_limits ... ok
+test realize::realization_type::tests::parses_type_spec_as_validated_graph_object ... ok
+test realize::realization_type::tests::permutation_group_and_fusion_validate_together ... ok
+test realize::realization_type::tests::permutation_image_rejects_vertex_from_another_degree ... ok
+test realize::realization_type::tests::realization_classes_keep_coverage_and_fusion_distinct ... ok
+test realize::realization_type::tests::realization_request_preserves_class_distinctions ... ok
+test realize::realization_type::tests::rejects_non_automorphisms_and_non_closed_groups ... ok
+
+test result: ok. 24 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\main.rs (target\release\deps\condense-22f5fa15139d256e.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\release\deps\rust_drlib-ac1d428456fde23b.exe)
+
+running 55 tests
+test analyse::tests::cycle_realizes_edge_probe ... ok
+test analyse::tests::path_is_not_edge_transitive ... ok
+test analyse::tests::k33_with_p3_probe_and_disconnected_probe ... ok
+test analyse::tests::many_orbits_do_not_overflow_block_labels ... ok
+test aut::tests::coloured_automorphisms ... ok
+test aut::tests::edge_coloured_complete_graphs ... ok
+test aut::tests::canonical_forms_agree_on_relabelings ... ok
+test analyse::tests::brute_force_agreement_on_small_graphs ... ok
+test aut::tests::known_group_orders ... ok
+test category::tests::restriction_is_independent_of_representative ... ok
+test aut::tests::order_from_search_matches_schreier_sims ... ok
+test category::tests::naturality_and_profile ... ok
+test category::tests::k1_level_recovers_drlib_pi_and_t_is_surjectivity_at_y ... ok
+test category::tests::embedding_index_falls_back_when_a_packed_key_would_overflow ... ok
+test category::tests::subobject_order_bound_is_respected ... ok
+test copies::tests::copy_counts ... ok
+test gprofile::tests::rejects_known_non_realizations ... ok
+test gprofile::tests::orbits_of_generators ... ok
+test copies::tests::weighted_total_matches_enumeration ... ok
+test graph::tests::graph6_roundtrip_and_ops ... ok
+test groups::tests::epimorphism_reduction_merges_equivalent_maps ... ok
+test config::tests::reproduces_documented_counts ... ok
+test groups::tests::automorphism_groups_of_small_groups ... ok
+test groups::tests::group_tables_and_epimorphisms ... ok
+test groups::tests::group_prefilters ... ok
+test io::tests::row_roundtrip_and_type_transport ... ok
+test groups::tests::two_closure_rejects_actions_whose_closure_is_too_large ... ok
+test joint::tests::diamond_and_butterfly_differ_only_in_the_joint_fusion ... ok
+test category::tests::symmetric_subobject_enumeration_matches_all_subsets ... ok
+test groups::tests::random_search_and_checkpoint ... ok
+test perm::tests::product_of_groups ... ok
+test perm::tests::cyclic_and_dihedral ... ok
+test groups::tests::semidirect_and_graph_groups_are_valid ... ok
+test groups::tests::finds_realizations_of_known_types ... ok
+test scan::tests::edge_probe_realizations_are_edge_transitive_graphs ... ok
+test perm::tests::symmetric_group_orders ... ok
+test scan::tests::native_generator_counts ... ok
+test tuple_orbits::tests::canonical_images_match_explicit_orbits ... ok
+test types::tests::key_is_conjugation_invariant ... ok
+test types::tests::type_counts_small_probes ... ok
+test joint::tests::k3_c4_gluings_up_to_seven_vertices ... ok
+test io::tests::scan_missing_finds_all_but_the_half_arc_transitive_type ... ok
+test config::tests::s4_times_c2_matches_documented_count ... ok
+test joint::tests::family_scan_filter_is_sound ... ok
+test scan::tests::filter_is_sound_exhaustively ... ok
+test joint::tests::joint_key_is_invariant ... ok
+test aut::tests::canonical_form_is_a_complete_invariant ... ok
+test scan::tests::matches_original_drlib_scan ... ok
+test aut::tests::exhaustive_small_graphs_against_brute_force ... ok
+test joint::tests::geng_family_scan_matches_native ... ok
+test groups::tests::spectator_orbits_reach_new_hosts ... ok
+test groups::tests::dpll_keeps_the_realizations_with_aut_b_in_range ... ok
+test scan::tests::target_filter_is_sound ... ok
+test dpll::tests::matches_brute_force_on_cyclic_actions ... ok
+test gprofile::tests::never_rejects_a_realization ... ok
+
+test result: ok. 55 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.68s
+
+   Doc-tests caylex
+
+running 1 test
+test src\lib.rs - (line 3) ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+all doctests ran in 2.07s; merged doctests compilation took 1.64s
+   Doc-tests caylex_backtrack
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests caylex_bsgs
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests caylex_core
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests caylex_graph
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests caylex_permutation
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests caylex_realization
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests caylex_search
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests condense
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests rust_drlib
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

@@ -14,8 +14,8 @@
 //! # Ok(()) }
 //! ```
 pub use caylex_bsgs::{
-    BuildOptions, BuildStats, MembershipWorkspace, PermutationGroup, PrefixSifter,
-    VerificationReport,
+    BuildOptions, BuildStats, InputGeneratorSlp, MembershipWorkspace, PermutationGroup,
+    PrefixSifter, RightCoset, SlpInstruction, VerificationReport, jerrum_filter,
 };
 pub use caylex_core::{ENGINE_VERSION, Error, GroupOrder, Result};
 pub use caylex_graph::{
@@ -25,9 +25,9 @@ pub use caylex_graph::{
 pub use caylex_permutation::Permutation;
 pub use caylex_realization as realization;
 pub use caylex_search::{
-    BranchContext, CanonicalInGroupResult, CentralizerRefiner, ColoredCsrView, GroupRefiner,
-    NormalizerRefiner, Partition, RBase, RefinementContext, Refiner, RefinerSession, SearchProblem,
-    SetRefiner, Side, SubgroupResult, TransporterResult, TupleRefiner, canonical_in_group,
-    centralizer, intersection, normalizer, set_stabilizer, set_transporter, tuple_stabilizer,
-    tuple_transporter,
+    BranchContext, CanonicalAction, CanonicalInGroupResult, CentralizerRefiner, ColoredCsrView,
+    GroupRefiner, NormalizerRefiner, Partition, RBase, RELATIVE_CANONICAL_CODE_VERSION,
+    RefinementContext, Refiner, RefinerSession, SearchProblem, SetRefiner, Side, SubgroupResult,
+    TransporterResult, TupleRefiner, canonical_in_group, center, centralizer, intersection,
+    normalizer, set_stabilizer, set_transporter, tuple_stabilizer, tuple_transporter,
 };

@@ -4,7 +4,7 @@ mod orbits;
 mod search;
 mod trace;
 use caylex_core::{Result, validate_degree};
-pub use search::{BranchContext, ColoredCsrView, RefinerSession};
+pub use search::{BranchContext, CanonicalAction, ColoredCsrView, RefinerSession};
 pub use search::{
     RawSearchResult, RefinementContext, Refiner, SearchConfig, SearchStats, Side, canonical_search,
     subgroup_search, transporter_search,
@@ -144,6 +144,16 @@ impl Partition {
         if self.cell(start).iter().all(|&v| &keys[v as usize] == key) {
             return;
         }
+        if len == 2 {
+            if keys[self.vertices[start] as usize] > keys[self.vertices[start + 1] as usize] {
+                self.vertices.swap(start, start + 1);
+            }
+            self.positions[self.vertices[start] as usize] = start;
+            self.positions[self.vertices[start + 1] as usize] = start + 1;
+            self.split_at(start, start + 1);
+            parts.extend([start, start + 1]);
+            return;
+        }
         self.vertices[start..start + len]
             .sort_unstable_by(|&a, &b| keys[a as usize].cmp(&keys[b as usize]));
         for pos in start..start + len {
@@ -258,6 +268,26 @@ mod tests {
             assert!(p.cell(p.cell_of(v)).contains(&v));
         }
         assert_eq!(p.cells().count(), p.cell_count());
+    }
+    #[test]
+    fn two_vertex_splits_preserve_positions_and_rollback() {
+        for keys in [[1, 2], [2, 1], [1, 1]] {
+            let mut p = Partition::new(&[0, 0]).unwrap();
+            let mark = p.checkpoint();
+            let mut parts = vec![];
+            p.split_by_key_into(0, &keys, &mut parts);
+            if keys[0] == keys[1] {
+                assert!(parts.is_empty());
+            } else {
+                assert_eq!(parts, [0, 1]);
+                assert!(keys[p.vertices[0] as usize] < keys[p.vertices[1] as usize]);
+            }
+            p.rollback(mark);
+            assert_eq!(logical(&p), vec![vec![0, 1]]);
+            p.individualize(0);
+            assert_eq!(p.cell(0), [0]);
+            assert_eq!(p.cell(1), [1]);
+        }
     }
     #[test]
     fn uniform_cell_does_not_grow_scratch_or_undo() {

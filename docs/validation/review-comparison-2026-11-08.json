@@ -1,0 +1,145 @@
+{
+  "timestamp_utc": "2026-11-08T02:33:38.146529+00:00",
+  "platform": "Windows-11-10.0.26300-SP0",
+  "rust_toolchain": "1.99.1 x86_64-pc-windows-gnu",
+  "repeats": 7,
+  "method": "Same release profile and shared workload harness; before and after run sequentially in separate processes.",
+  "caveats": [
+    "Seven-sample medians on one machine; no confidence interval or universal speed guarantee.",
+    "Before source is the pre-review snapshot; old reports are preserved.",
+    "Retained caches trade build time and memory for deep-query speed.",
+    "Orbit pruning uses only discovered generators that individually fix the prefix; it can visit more nodes."
+  ],
+  "results": [
+    {
+      "name": "S12",
+      "kind": "build",
+      "before_ns": 116300,
+      "after_ns": 14600,
+      "before_relations": 1318,
+      "after_relations": 85,
+      "before_storage_bytes": 4248,
+      "after_storage_bytes": 12056
+    },
+    {
+      "name": "S24",
+      "kind": "build",
+      "before_ns": 2954200,
+      "after_ns": 75200,
+      "before_relations": 29318,
+      "after_relations": 319,
+      "before_storage_bytes": 17184,
+      "after_storage_bytes": 75440
+    },
+    {
+      "name": "A16",
+      "kind": "build",
+      "before_ns": 488300,
+      "after_ns": 24600,
+      "before_relations": 6645,
+      "after_relations": 143,
+      "before_storage_bytes": 9708,
+      "after_storage_bytes": 24596
+    },
+    {
+      "name": "C257",
+      "kind": "build",
+      "before_ns": 30800,
+      "after_ns": 51100,
+      "before_relations": 2,
+      "after_relations": 1,
+      "before_storage_bytes": 6228,
+      "after_storage_bytes": 536668
+    },
+    {
+      "name": "D128",
+      "kind": "build",
+      "before_ns": 110700,
+      "after_ns": 88600,
+      "before_relations": 130,
+      "after_relations": 129,
+      "before_storage_bytes": 5232,
+      "after_storage_bytes": 140408
+    },
+    {
+      "name": "S8^3",
+      "kind": "build",
+      "before_ns": 743300,
+      "after_ns": 62300,
+      "before_relations": 4736,
+      "after_relations": 417,
+      "before_storage_bytes": 14088,
+      "after_storage_bytes": 36816
+    },
+    {
+      "name": "C257-deep-positive",
+      "kind": "membership",
+      "before_ns": 5812,
+      "after_ns": 133,
+      "before_nodes": 0,
+      "after_nodes": 0,
+      "before_leaves": 0,
+      "after_leaves": 0
+    },
+    {
+      "name": "C257-deep-mixed",
+      "kind": "membership",
+      "before_ns": 5085,
+      "after_ns": 117,
+      "before_nodes": 0,
+      "after_nodes": 0,
+      "before_leaves": 0,
+      "after_leaves": 0
+    },
+    {
+      "name": "A16-nonprefix-stabilizer",
+      "kind": "stabilizer",
+      "before_ns": 746300,
+      "after_ns": 39900,
+      "before_nodes": 0,
+      "after_nodes": 0,
+      "before_leaves": 0,
+      "after_leaves": 0
+    },
+    {
+      "name": "edgeless-10",
+      "kind": "graph",
+      "before_ns": 4069000,
+      "after_ns": 124700,
+      "before_nodes": 55,
+      "after_nodes": 175,
+      "before_leaves": 10,
+      "after_leaves": 46
+    },
+    {
+      "name": "cycle-20",
+      "kind": "graph",
+      "before_ns": 52400,
+      "after_ns": 23800,
+      "before_nodes": 6,
+      "after_nodes": 7,
+      "before_leaves": 3,
+      "after_leaves": 4
+    },
+    {
+      "name": "regular-12",
+      "kind": "graph",
+      "before_ns": 47900,
+      "after_ns": 14500,
+      "before_nodes": 13,
+      "after_nodes": 13,
+      "before_leaves": 12,
+      "after_leaves": 4
+    },
+    {
+      "name": "grid-4x4",
+      "kind": "graph",
+      "before_ns": 28000,
+      "after_ns": 19500,
+      "before_nodes": 6,
+      "after_nodes": 7,
+      "before_leaves": 3,
+      "after_leaves": 4
+    }
+  ]
+}

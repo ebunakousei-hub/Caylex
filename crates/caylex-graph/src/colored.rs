@@ -180,6 +180,9 @@ impl Refiner for ColoredDigraphTransporter<'_> {
     fn degree(&self) -> usize {
         self.left.degree()
     }
+    fn memory_bytes(&self) -> usize {
+        self.left.storage_bytes_lower_bound() + self.right.storage_bytes_lower_bound()
+    }
     fn is_stabilizer(&self) -> bool {
         self.left == self.right
     }
@@ -219,6 +222,9 @@ impl Refiner for ColoredDigraphTransporter<'_> {
 impl Refiner for ColoredDigraph {
     fn degree(&self) -> usize {
         self.degree()
+    }
+    fn memory_bytes(&self) -> usize {
+        self.storage_bytes_lower_bound()
     }
     fn supports_canonicalization(&self) -> bool {
         true

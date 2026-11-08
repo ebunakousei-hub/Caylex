@@ -283,3 +283,246 @@ fn graph6_core_supports_large_orders_and_rejects_noncanonical_headers() {
             .is_err()
     );
 }
+
+#[test]
+fn input_generator_slps_and_adjacent_base_swaps_preserve_lineage() {
+    let n = 5;
+    let id = Permutation::identity(n).unwrap();
+    let g0 = Permutation::from_cycles(n, &[&[0, 1, 2, 3]]).unwrap();
+    let g1 = Permutation::from_cycles(n, &[&[0, 1]]).unwrap();
+    let mut g =
+        PermutationGroup::with_base(n, vec![id.clone(), g0.clone(), g0.clone()], &[2, 0]).unwrap();
+    let g2 = Permutation::from_cycles(n, &[&[3, 4]]).unwrap();
+    assert!(g.adjoin_generator(g1.clone()).unwrap());
+    assert!(g.adjoin_generator(g2.clone()).unwrap());
+    assert_eq!(g.input_generators().len(), 5);
+    g.verify().unwrap();
+
+    let swapped = g.with_adjacent_base_swap(0).unwrap();
+    assert_eq!(swapped.base()[..2], [0, 2]);
+    assert_eq!(swapped.order(), g.order());
+    assert!(swapped.stats().adjacent_base_swaps >= 1);
+    swapped.verify().unwrap();
+    for idx in 0..swapped.base().len().saturating_sub(1) {
+        let s = swapped.with_adjacent_base_swap(idx).unwrap();
+        assert_eq!(s.order(), g.order());
+        assert_eq!(s.base()[idx], swapped.base()[idx + 1]);
+        assert_eq!(s.base()[idx + 1], swapped.base()[idx]);
+        s.verify().unwrap();
+    }
+    assert!(g.with_adjacent_base_swap(g.base().len()).is_err());
+
+    let rebased = swapped.rebased(&[4, 2, 0]).unwrap();
+    assert!(rebased.base().starts_with(&[4, 2, 0]));
+    rebased.verify().unwrap();
+    let stab = rebased.point_stabilizer(4).unwrap();
+    stab.verify().unwrap();
+
+    let inputs: Vec<_> = g.input_generators().cloned().collect();
+    for p in all_permutations(n) {
+        for group in [&g, &swapped, &rebased] {
+            let slp = group.factorize_in_input_generators(&p).unwrap().unwrap();
+            assert_eq!(slp.degree(), n);
+            assert_eq!(slp.input_count(), inputs.len());
+            assert!(!slp.instructions().is_empty());
+            assert!(slp.output() < slp.instructions().len());
+            assert_eq!(group.evaluate_input_slp(&slp).unwrap(), p);
+            assert_eq!(slp.evaluate(&inputs).unwrap(), p);
+        }
+        let in_stab = p.images()[4] == 4;
+        let stab_slp = stab.factorize_in_input_generators(&p).unwrap();
+        assert_eq!(stab_slp.is_some(), in_stab);
+        if let Some(slp) = stab_slp {
+            assert_eq!(stab.evaluate_input_slp(&slp).unwrap(), p);
+            assert!(slp.evaluate(&inputs[..1]).is_err());
+            assert!(
+                slp.evaluate(&vec![Permutation::identity(n + 1).unwrap(); inputs.len()])
+                    .is_err()
+            );
+        }
+    }
+}
+
+#[test]
+fn jerrum_filter_bounds_generator_count_and_forms_acyclic_forest() {
+    assert!(jerrum_filter(3, &[Permutation::identity(4).unwrap()]).is_err());
+    for n in [0, 1, 2, 5, 8] {
+        let mut redundant = Vec::new();
+        if n >= 2 {
+            for i in 0..n as u32 {
+                for j in i + 1..n as u32 {
+                    redundant.push(Permutation::from_cycles(n, &[&[i, j]]).unwrap());
+                }
+            }
+        }
+        let filtered = jerrum_filter(n, &redundant).unwrap();
+        assert!(filtered.len() <= n.saturating_sub(1));
+        let original = PermutationGroup::new(n, redundant).unwrap();
+        let reduced_group = PermutationGroup::new(n, filtered.clone()).unwrap();
+        assert_eq!(reduced_group.order(), original.order());
+        for p in original.generators() {
+            assert!(reduced_group.contains(p).unwrap());
+        }
+        let via_method = original.jerrum_reduced_generators().unwrap();
+        assert!(via_method.len() <= n.saturating_sub(1));
+        assert_eq!(
+            PermutationGroup::new(n, via_method).unwrap().order(),
+            original.order()
+        );
+        // Verify that the undirected edges (u, u^g) form an acyclic forest.
+        let mut parent: Vec<usize> = (0..n).collect();
+        fn find(p: &mut [usize], x: usize) -> usize {
+            if p[x] != x {
+                p[x] = find(p, p[x]);
+            }
+            p[x]
+        }
+        for g in &filtered {
+            let u = g.first_moved_point().unwrap() as usize;
+            let v = g.images()[u] as usize;
+            assert!(u < v);
+            let ru = find(&mut parent, u);
+            let rv = find(&mut parent, v);
+            assert_ne!(ru, rv);
+            parent[rv] = ru;
+        }
+    }
+}
+
+#[test]
+fn right_cosets_and_relative_canonicalization_match_brute_force() {
+    let n = 5;
+    let all = all_permutations(n);
+    let g = PermutationGroup::new(
+        n,
+        vec![
+            Permutation::from_cycles(n, &[&[0, 1, 2, 3, 4]]).unwrap(),
+            Permutation::from_cycles(n, &[&[1, 4], &[2, 3]]).unwrap(),
+        ],
+    )
+    .unwrap();
+    assert!(
+        g.right_coset(Permutation::identity(n + 1).unwrap())
+            .is_err()
+    );
+    let g_elems = g.elements(200).unwrap().unwrap();
+    for rep in [
+        Permutation::identity(n).unwrap(),
+        Permutation::from_cycles(n, &[&[0, 1]]).unwrap(),
+        Permutation::from_cycles(n, &[&[0, 2, 4, 1]]).unwrap(),
+    ] {
+        let coset = g.right_coset(rep.clone()).unwrap();
+        assert_eq!(coset.degree(), n);
+        assert_eq!(coset.representative(), &rep);
+        assert_eq!(coset.group().order(), g.order());
+        let expected_set: Vec<Permutation> =
+            g_elems.iter().map(|x| x.compose(&rep).unwrap()).collect();
+        let expected_min = expected_set.iter().min().unwrap().clone();
+        assert_eq!(coset.canonical_representative(), &expected_min);
+        assert!(g.contains(coset.witness()).unwrap());
+        assert_eq!(
+            coset.witness().compose(&rep).unwrap(),
+            *coset.canonical_representative()
+        );
+        assert_eq!(coset.order(), g.order());
+        let listed = coset.elements(200).unwrap().unwrap();
+        assert_eq!(listed.len(), expected_set.len());
+        assert!(coset.elements(expected_set.len() - 1).unwrap().is_none());
+        for p in &all {
+            assert_eq!(coset.contains(p).unwrap(), expected_set.contains(p));
+        }
+        for other in &expected_set {
+            assert_eq!(coset, g.right_coset(other.clone()).unwrap());
+        }
+    }
+
+    let base_edges = [(0, 1), (1, 2), (0, 3)];
+    let graph = Graph::new(vec![0; n], &base_edges).unwrap();
+    let canon = canonical_in_group(&g, &graph, SearchConfig::default()).unwrap();
+    let unpruned = canonical_in_group(
+        &g,
+        &graph,
+        SearchConfig {
+            orbit_pruning: false,
+            ..SearchConfig::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(canon.canonical_code, unpruned.canonical_code);
+    assert_eq!(canon.stabilizer.order(), unpruned.stabilizer.order());
+    assert!(g.contains(&canon.canonical_label).unwrap());
+
+    for step in &g_elems {
+        let moved_edges: Vec<_> = base_edges
+            .iter()
+            .map(|&(a, b)| (step.images()[a as usize], step.images()[b as usize]))
+            .collect();
+        let moved = Graph::new(vec![0; n], &moved_edges).unwrap();
+        let moved_canon = canonical_in_group(&g, &moved, SearchConfig::default()).unwrap();
+        assert_eq!(moved_canon.canonical_code, canon.canonical_code);
+        let transporter = canon
+            .canonical_label
+            .compose(&moved_canon.canonical_label.inverse())
+            .unwrap();
+        assert!(g.contains(&transporter).unwrap());
+        assert!(
+            GraphTransporter::new(&graph, &moved)
+                .unwrap()
+                .is_satisfied(&transporter)
+        );
+    }
+    // Invariant graph (stabilizer == whole group) takes the fast path.
+    let cycle5 = Graph::new(vec![0; n], &[(0, 1), (1, 2), (2, 3), (3, 4), (4, 0)]).unwrap();
+    let inv_canon = canonical_in_group(&g, &cycle5, SearchConfig::default()).unwrap();
+    assert_eq!(inv_canon.stabilizer.order(), g.order());
+    assert!(inv_canon.canonical_label.is_identity());
+}
+
+#[test]
+fn resource_limits_enforce_time_and_memory_bounds() {
+    let graph = Graph::new(vec![0; 8], &[]).unwrap();
+    let ok = graph.analyze(SearchConfig::default()).unwrap();
+    assert!(ok.stats.peak_memory_bytes > 0);
+    assert!(matches!(
+        graph.analyze(SearchConfig {
+            time_limit_ms: Some(0),
+            ..SearchConfig::default()
+        }),
+        Err(Error::TimeLimit { .. })
+    ));
+    assert!(matches!(
+        graph.analyze(SearchConfig {
+            memory_limit_bytes: Some(1),
+            ..SearchConfig::default()
+        }),
+        Err(Error::MemoryLimit { .. })
+    ));
+    let g = PermutationGroup::new(
+        5,
+        vec![Permutation::from_cycles(5, &[&[0, 1, 2, 3, 4]]).unwrap()],
+    )
+    .unwrap();
+    let path_graph = Graph::new(vec![0; 5], &[(0, 1), (1, 2)]).unwrap();
+    assert!(matches!(
+        canonical_in_group(
+            &g,
+            &path_graph,
+            SearchConfig {
+                time_limit_ms: Some(0),
+                ..SearchConfig::default()
+            }
+        ),
+        Err(Error::TimeLimit { .. })
+    ));
+    assert!(matches!(
+        canonical_in_group(
+            &g,
+            &path_graph,
+            SearchConfig {
+                memory_limit_bytes: Some(1),
+                ..SearchConfig::default()
+            }
+        ),
+        Err(Error::MemoryLimit { .. })
+    ));
+}

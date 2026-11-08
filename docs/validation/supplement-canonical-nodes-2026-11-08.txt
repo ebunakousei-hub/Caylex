@@ -1,0 +1,12 @@
+    Finished `release` profile [optimized] target(s) in 0.15s
+     Running tests\supplement.rs (target\release\deps\supplement-21d9562b3c8d4ad6.exe)
+
+running 3 tests
+relative-asymmetric-10: nodes=1, leaves=1, refinements=2
+test relative_canonicalization_refines_asymmetric_graph_before_leaves ... ok
+relative-regular-12: nodes=13, leaves=4, trace_pruned=8, unpruned_leaves=12
+test relative_trace_prunes_regular_graph_in_the_same_search ... ok
+test relative_graph_codes_and_stabilizers_match_all_small_group_orbits ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s
+

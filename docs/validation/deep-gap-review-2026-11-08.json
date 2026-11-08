@@ -1,0 +1,53 @@
+{
+  "gap_version": "4.16.1",
+  "repeats": 7,
+  "caveats": [
+    "Elapsed time; process startup, input parsing and input group construction excluded.",
+    "GAP query batches include interpreted loop and generic dispatch costs.",
+    "GAP uses OnTuples for the same pointwise stabilizer; internal algorithms differ."
+  ],
+  "results": [
+    {
+      "name": "C257-deep-positive",
+      "rust_ns": 133,
+      "gap_ns": 13826,
+      "gap_samples_ns": [
+        16080,
+        15560,
+        14782,
+        13826,
+        12566,
+        13775,
+        13608
+      ]
+    },
+    {
+      "name": "C257-deep-mixed",
+      "rust_ns": 117,
+      "gap_ns": 13667,
+      "gap_samples_ns": [
+        15538,
+        12709,
+        13656,
+        14559,
+        12511,
+        13667,
+        14290
+      ]
+    },
+    {
+      "name": "A16-nonprefix-stabilizer",
+      "rust_ns": 39900,
+      "gap_ns": 17500,
+      "gap_samples_ns": [
+        32000,
+        22600,
+        19100,
+        17500,
+        17300,
+        15800,
+        15600
+      ]
+    }
+  ]
+}

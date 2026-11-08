@@ -2,10 +2,10 @@
 //! The first implementation uses conservative orbit/structure refiners and exact
 //! leaf checks; it does not claim Vole's full set of specialized refiners.
 pub use caylex_backtrack::{
-    BranchContext, ColoredCsrView, Partition, RBase, RefinementContext, Refiner, RefinerSession,
-    SearchConfig, SearchStats, Side,
+    BranchContext, CanonicalAction, ColoredCsrView, Partition, RBase, RefinementContext, Refiner,
+    RefinerSession, SearchConfig, SearchStats, Side,
 };
-use caylex_backtrack::{subgroup_search, transporter_search};
+use caylex_backtrack::{canonical_search, subgroup_search, transporter_search};
 use caylex_bsgs::{MembershipWorkspace, PermutationGroup, PrefixSifter};
 use caylex_core::{Error, Result, validate_degree};
 use caylex_graph::ColoredDigraph;
@@ -83,6 +83,9 @@ impl Refiner for GroupRefiner<'_> {
     fn degree(&self) -> usize {
         self.group.degree()
     }
+    fn memory_bytes(&self) -> usize {
+        self.group.storage_bytes_lower_bound() + self.colors.len() * std::mem::size_of::<u32>()
+    }
     fn refine(&self, p: &mut Partition, _side: Side, ctx: &mut RefinementContext<'_>) -> bool {
         !ctx.is_root() || ctx.split_by_labels(p, &self.colors, 0)
     }
@@ -91,6 +94,67 @@ impl Refiner for GroupRefiner<'_> {
     }
     fn session(&self) -> Box<dyn RefinerSession + '_> {
         Box::new(GroupSession::new(self.group))
+    }
+    fn canonical_action(&self) -> Option<Box<dyn CanonicalAction + '_>> {
+        Some(Box::new(GroupCanonicalAction {
+            group: self.group,
+            prefix: Vec::new(),
+            labels: self.colors.clone(),
+            aligned: None,
+        }))
+    }
+}
+struct GroupCanonicalAction<'a> {
+    group: &'a PermutationGroup,
+    prefix: Vec<u32>,
+    labels: Vec<u32>,
+    aligned: Option<PermutationGroup>,
+}
+impl CanonicalAction for GroupCanonicalAction<'_> {
+    fn refine(
+        &mut self,
+        partition: &mut Partition,
+        prefix: &[u32],
+        ctx: &mut RefinementContext<'_>,
+    ) -> Result<bool> {
+        if prefix.is_empty() {
+            return Ok(true);
+        } // Static root orbit colors already applied.
+        if self.prefix != prefix {
+            // A witness maps the ordered prefix into its canonical G-image.
+            // Different witnesses differ by the canonical prefix stabilizer,
+            // so pulling its orbit colors back gives G-equivariant colors.
+            let (canonical_prefix, witness) = self.group.canonical_tuple(prefix)?;
+            let source = self.aligned.as_ref().unwrap_or(self.group);
+            let aligned = source.rebased(&canonical_prefix)?;
+            let colors = aligned.stabilizer_orbit_labels(prefix.len())?;
+            self.labels.clear();
+            self.labels
+                .extend(witness.images().iter().map(|&v| colors[v as usize]));
+            self.aligned = Some(aligned);
+            self.prefix.clear();
+            self.prefix.extend_from_slice(prefix);
+        }
+        Ok(ctx.split_by_labels(partition, &self.labels, 0))
+    }
+    fn normalize_order(&self, order: &[u32]) -> Result<Vec<u32>> {
+        let label = Permutation::new(order.to_vec())?.inverse();
+        if self.group.contains(&label)? {
+            return Ok(order.to_vec());
+        }
+        // Under X -> X^h (h in G), a leaf label becomes h^-1*label;
+        // its right coset G*label is unchanged. Normalizing that coset turns
+        // every structural leaf into a label in G without enumerating G.
+        let coset = self.group.right_coset(label.clone())?;
+        let allowed = label.compose(&coset.canonical_representative().inverse())?;
+        Ok(allowed.inverse().images().to_vec())
+    }
+    fn memory_bytes(&self) -> usize {
+        (self.prefix.capacity() + self.labels.capacity()) * std::mem::size_of::<u32>()
+            + self
+                .aligned
+                .as_ref()
+                .map_or(0, PermutationGroup::storage_bytes_lower_bound)
     }
 }
 struct GroupSession<'a> {
@@ -114,6 +178,21 @@ impl<'a> GroupSession<'a> {
     }
 }
 impl RefinerSession for GroupSession<'_> {
+    fn memory_bytes(&self) -> usize {
+        self.aligned
+            .as_ref()
+            .map_or(0, PermutationGroup::storage_bytes_lower_bound)
+            + self
+                .sifter
+                .as_ref()
+                .map_or(0, |s| s.group().storage_bytes_lower_bound())
+            + self
+                .labels
+                .iter()
+                .map(|v| v.len() * std::mem::size_of::<u32>())
+                .sum::<usize>()
+            + self.right_labels.len() * std::mem::size_of::<u32>()
+    }
     fn refine(
         &mut self,
         p: &mut Partition,
@@ -225,16 +304,17 @@ impl Refiner for SetRefiner {
         self.left.len()
     }
     fn refine(&self, p: &mut Partition, side: Side, ctx: &mut RefinementContext<'_>) -> bool {
-        !ctx.is_root()
-            || ctx.split_by_labels(
-                p,
-                if side == Side::Left {
-                    &self.left
-                } else {
-                    &self.right
-                },
-                0,
-            )
+        (side == Side::Left || self.same_size)
+            && (!ctx.is_root()
+                || ctx.split_by_labels(
+                    p,
+                    if side == Side::Left {
+                        &self.left
+                    } else {
+                        &self.right
+                    },
+                    0,
+                ))
     }
     fn is_satisfied(&self, p: &Permutation) -> bool {
         self.same_size
@@ -259,6 +339,7 @@ pub struct TupleRefiner {
     right: Vec<u32>,
     left_labels: Vec<u32>,
     right_labels: Vec<u32>,
+    same_pattern: bool,
 }
 impl TupleRefiner {
     pub fn new(degree: usize, left: &[u32], right: &[u32]) -> Result<Self> {
@@ -275,12 +356,20 @@ impl TupleRefiner {
             }
             Ok(labels)
         }
+        let left_labels = labels(degree, left)?;
+        let right_labels = labels(degree, right)?;
+        let same_pattern = left.len() == right.len()
+            && left
+                .iter()
+                .zip(right)
+                .all(|(&a, &b)| left_labels[a as usize] == right_labels[b as usize]);
         Ok(Self {
             degree,
             left: left.to_vec(),
             right: right.to_vec(),
-            left_labels: labels(degree, left)?,
-            right_labels: labels(degree, right)?,
+            left_labels,
+            right_labels,
+            same_pattern,
         })
     }
     pub fn stabilizer(degree: usize, tuple: &[u32]) -> Result<Self> {
@@ -297,29 +386,43 @@ impl Refiner for TupleRefiner {
     fn is_stabilizer(&self) -> bool {
         self.left == self.right
     }
+    fn supports_canonicalization(&self) -> bool {
+        self.is_stabilizer()
+    }
     fn degree(&self) -> usize {
         self.degree
     }
     fn refine(&self, p: &mut Partition, side: Side, ctx: &mut RefinementContext<'_>) -> bool {
-        !ctx.is_root()
-            || ctx.split_by_labels(
-                p,
-                if side == Side::Left {
-                    &self.left_labels
-                } else {
-                    &self.right_labels
-                },
-                0,
-            )
+        (side == Side::Left || self.same_pattern)
+            && (!ctx.is_root()
+                || ctx.split_by_labels(
+                    p,
+                    if side == Side::Left {
+                        &self.left_labels
+                    } else {
+                        &self.right_labels
+                    },
+                    0,
+                ))
     }
     fn is_satisfied(&self, p: &Permutation) -> bool {
-        p.degree() == self.degree
-            && self.left.len() == self.right.len()
+        self.same_pattern
+            && p.degree() == self.degree
             && self
                 .left
                 .iter()
                 .zip(&self.right)
                 .all(|(&a, &b)| p.images()[a as usize] == b)
+    }
+    fn append_code(&self, order: &[u32], side: Side, out: &mut Vec<u64>) {
+        let (tuple, keys) = if side == Side::Left {
+            (&self.left, &self.left_labels)
+        } else {
+            (&self.right, &self.right_labels)
+        };
+        out.push(tuple.len() as u64);
+        out.extend(tuple.iter().map(|&v| u64::from(keys[v as usize])));
+        out.extend(order.iter().map(|&v| u64::from(keys[v as usize])));
     }
 }
 
@@ -432,6 +535,7 @@ impl Refiner for NormalizerRefiner<'_> {
             return Box::new(GroupSession::new(group));
         }
         let count = self.orbitals.as_ref().map_or(0, |r| r.classes);
+        let degree = self.group.degree();
         Box::new(NormalizerSession {
             group: self.group,
             orbitals: self.orbitals.as_ref(),
@@ -442,6 +546,13 @@ impl Refiner for NormalizerRefiner<'_> {
             left_path: vec![],
             right_path: vec![],
             marks: vec![0],
+            left_levels: vec![],
+            refine_forward: vec![0; count],
+            refine_inverse: vec![u32::MAX; count + 1],
+            refine_log: Vec::with_capacity(count.min(1024)),
+            seen_cells: vec![false; degree],
+            points_buf: Vec::with_capacity(degree),
+            label_buf: vec![0; degree],
         })
     }
 }
@@ -473,6 +584,7 @@ fn normalizes(
 struct OrbitalRelation {
     degree: usize,
     labels: Vec<usize>,
+    class_sizes: Vec<u32>,
     classes: usize,
 }
 impl OrbitalRelation {
@@ -513,12 +625,14 @@ impl OrbitalRelation {
             }
         }
         let mut ids = vec![usize::MAX; entries];
+        let mut class_sizes = Vec::new();
         let mut classes = 0;
         let labels = (0..entries)
             .map(|i| {
                 let r = root(&mut parent, i);
                 if ids[r] == usize::MAX {
                     ids[r] = classes;
+                    class_sizes.push(size[r] as u32);
                     classes += 1;
                 }
                 ids[r]
@@ -527,12 +641,25 @@ impl OrbitalRelation {
         Some(Self {
             degree: n,
             labels,
+            class_sizes,
             classes,
         })
     }
     fn at(&self, a: u32, b: u32) -> usize {
         self.labels[a as usize * self.degree + b as usize]
     }
+    fn code(&self, class: usize, mapped_id: u32) -> u32 {
+        if mapped_id > 0 {
+            1_000_001 + mapped_id
+        } else {
+            self.class_sizes[class]
+        }
+    }
+}
+#[derive(Default)]
+struct NormalizerLevel {
+    cascade_cells: Vec<usize>,
+    expected_pairs: Vec<(u32, u32)>,
 }
 struct NormalizerSession<'a> {
     group: &'a PermutationGroup,
@@ -544,6 +671,13 @@ struct NormalizerSession<'a> {
     left_path: Vec<u32>,
     right_path: Vec<u32>,
     marks: Vec<usize>,
+    left_levels: Vec<NormalizerLevel>,
+    refine_forward: Vec<u32>,
+    refine_inverse: Vec<u32>,
+    refine_log: Vec<(usize, u32)>,
+    seen_cells: Vec<bool>,
+    points_buf: Vec<u32>,
+    label_buf: Vec<u32>,
 }
 impl NormalizerSession<'_> {
     fn record(&mut self, a: usize, b: usize) -> bool {
@@ -565,8 +699,238 @@ impl NormalizerSession<'_> {
             self.inverse[b] = usize::MAX;
         }
     }
+    fn clear_refine(&mut self) {
+        while let Some((class, id)) = self.refine_log.pop() {
+            self.refine_forward[class] = 0;
+            self.refine_inverse[id as usize] = u32::MAX;
+        }
+    }
+    fn record_left_orbital(
+        &mut self,
+        relation: &OrbitalRelation,
+        u: u32,
+        v: u32,
+        next_id: &mut u32,
+        expected_pairs: &mut Vec<(u32, u32)>,
+    ) {
+        let class = relation.at(u, v);
+        let id = if self.refine_forward[class] == 0 {
+            let assigned = *next_id;
+            *next_id += 1;
+            self.refine_forward[class] = assigned;
+            self.refine_log.push((class, assigned));
+            assigned
+        } else {
+            self.refine_forward[class]
+        };
+        expected_pairs.push((id, relation.class_sizes[class]));
+    }
+    fn verify_right_orbital(
+        &mut self,
+        relation: &OrbitalRelation,
+        u: u32,
+        v: u32,
+        expected: (u32, u32),
+    ) -> bool {
+        let class = relation.at(u, v);
+        let (expected_id, expected_size) = expected;
+        if relation.class_sizes[class] != expected_size {
+            return false;
+        }
+        let existing = self.refine_forward[class];
+        if existing != 0 {
+            return existing == expected_id;
+        }
+        if self.refine_inverse[expected_id as usize] != u32::MAX {
+            return false;
+        }
+        self.refine_forward[class] = expected_id;
+        self.refine_inverse[expected_id as usize] = class as u32;
+        self.refine_log.push((class, expected_id));
+        true
+    }
+    fn split_from_point(
+        &mut self,
+        relation: &OrbitalRelation,
+        u: u32,
+        p: &mut Partition,
+        ctx: &mut RefinementContext<'_>,
+    ) -> bool {
+        let n = relation.degree;
+        for v in 0..n {
+            let v_u32 = v as u32;
+            let c_out = relation.at(u, v_u32);
+            let c_in = relation.at(v_u32, u);
+            let code_out = relation.code(c_out, self.refine_forward[c_out]);
+            self.label_buf[v] = (code_out << 1) | u32::from(c_out == c_in);
+        }
+        if !ctx.split_by_labels_and_trace(p, &self.label_buf, 2) {
+            return false;
+        }
+        for v in 0..n {
+            let c_in = relation.at(v as u32, u);
+            self.label_buf[v] = relation.code(c_in, self.refine_forward[c_in]);
+        }
+        ctx.split_by_labels_and_trace(p, &self.label_buf, 3)
+    }
 }
 impl RefinerSession for NormalizerSession<'_> {
+    fn memory_bytes(&self) -> usize {
+        (self.forward.capacity() + self.inverse.capacity() + self.marks.capacity())
+            * std::mem::size_of::<usize>()
+            + self.log.capacity() * std::mem::size_of::<(usize, usize)>()
+            + (self.refine_forward.capacity()
+                + self.refine_inverse.capacity()
+                + self.points_buf.capacity()
+                + self.label_buf.capacity())
+                * std::mem::size_of::<u32>()
+            + self.refine_log.capacity() * std::mem::size_of::<(usize, u32)>()
+            + self
+                .left_levels
+                .iter()
+                .map(|l| {
+                    l.cascade_cells.capacity() * std::mem::size_of::<usize>()
+                        + l.expected_pairs.capacity() * std::mem::size_of::<(u32, u32)>()
+                })
+                .sum::<usize>()
+    }
+    fn refine(
+        &mut self,
+        p: &mut Partition,
+        side: Side,
+        prefix: &[u32],
+        ctx: &mut RefinementContext<'_>,
+    ) -> Result<bool> {
+        let Some(relation) = self.orbitals else {
+            return Ok(true);
+        };
+        let depth = prefix.len();
+        if depth == 0 {
+            return Ok(true);
+        }
+        self.clear_refine();
+        self.points_buf.clear();
+        self.points_buf.extend_from_slice(prefix);
+
+        if side == Side::Left {
+            let mut next_id = 1u32;
+            let mut expected_pairs = Vec::new();
+            let mut cascade_cells = Vec::new();
+            self.seen_cells.fill(false);
+            for &pt in prefix {
+                self.seen_cells[p.cell_of(pt)] = true;
+            }
+            for i in 0..depth {
+                let a = prefix[i];
+                for &b in &prefix[..=i] {
+                    self.record_left_orbital(relation, a, b, &mut next_id, &mut expected_pairs);
+                    self.record_left_orbital(relation, b, a, &mut next_id, &mut expected_pairs);
+                }
+            }
+            let mut mark = p.checkpoint();
+            for &u in prefix {
+                if !self.split_from_point(relation, u, p, ctx) {
+                    self.clear_refine();
+                    return Ok(false);
+                }
+            }
+            let mut queue = std::collections::VecDeque::new();
+            while !p.is_discrete() && cascade_cells.len() < 64 {
+                for (a, b) in p.split_events_since(mark) {
+                    for cell in [a, b] {
+                        if p.cell(cell).len() == 1 && !self.seen_cells[cell] {
+                            self.seen_cells[cell] = true;
+                            queue.push_back(cell);
+                        }
+                    }
+                }
+                mark = p.checkpoint();
+                let Some(cell) = queue.pop_front() else {
+                    break;
+                };
+                if p.cell(cell).len() != 1 {
+                    continue;
+                }
+                let u = p.cell(cell)[0];
+                cascade_cells.push(cell);
+                self.points_buf.push(u);
+                for idx in 0..self.points_buf.len() {
+                    let prev = self.points_buf[idx];
+                    self.record_left_orbital(relation, prev, u, &mut next_id, &mut expected_pairs);
+                    self.record_left_orbital(relation, u, prev, &mut next_id, &mut expected_pairs);
+                }
+                if !self.split_from_point(relation, u, p, ctx) {
+                    self.clear_refine();
+                    return Ok(false);
+                }
+            }
+            if self.left_levels.len() <= depth {
+                self.left_levels
+                    .resize_with(depth + 1, NormalizerLevel::default);
+            }
+            self.left_levels[depth] = NormalizerLevel {
+                cascade_cells,
+                expected_pairs,
+            };
+            self.clear_refine();
+            return Ok(true);
+        }
+
+        let Some(cascade_len) = self.left_levels.get(depth).map(|l| l.cascade_cells.len()) else {
+            return Ok(false);
+        };
+        let mut cursor = 0;
+        for i in 0..depth {
+            let x = prefix[i];
+            for &y in &prefix[..=i] {
+                let exp_ab = self.left_levels[depth].expected_pairs[cursor];
+                let exp_ba = self.left_levels[depth].expected_pairs[cursor + 1];
+                cursor += 2;
+                if !self.verify_right_orbital(relation, x, y, exp_ab)
+                    || !self.verify_right_orbital(relation, y, x, exp_ba)
+                {
+                    self.clear_refine();
+                    return Ok(false);
+                }
+            }
+        }
+        for &u in prefix {
+            if !self.split_from_point(relation, u, p, ctx) {
+                self.clear_refine();
+                return Ok(false);
+            }
+        }
+        for step in 0..cascade_len {
+            let cell = self.left_levels[depth].cascade_cells[step];
+            if cell >= p.degree()
+                || p.cell_of(p.vertices()[cell]) != cell
+                || p.cell(cell).len() != 1
+            {
+                self.clear_refine();
+                return Ok(false);
+            }
+            let u = p.cell(cell)[0];
+            self.points_buf.push(u);
+            for idx in 0..self.points_buf.len() {
+                let prev = self.points_buf[idx];
+                let exp_ab = self.left_levels[depth].expected_pairs[cursor];
+                let exp_ba = self.left_levels[depth].expected_pairs[cursor + 1];
+                cursor += 2;
+                if !self.verify_right_orbital(relation, prev, u, exp_ab)
+                    || !self.verify_right_orbital(relation, u, prev, exp_ba)
+                {
+                    self.clear_refine();
+                    return Ok(false);
+                }
+            }
+            if !self.split_from_point(relation, u, p, ctx) {
+                self.clear_refine();
+                return Ok(false);
+            }
+        }
+        self.clear_refine();
+        Ok(true)
+    }
     fn filter_candidates(&mut self, ctx: &BranchContext<'_>, allowed: &mut [bool]) -> Result<()> {
         let Some(relation) = self.orbitals else {
             return Ok(());
@@ -707,6 +1071,9 @@ pub fn centralizer(
         .with_refiner(&b)?
         .subgroup(config)
 }
+pub fn center(g: &PermutationGroup, config: SearchConfig) -> Result<SubgroupResult> {
+    centralizer(g, g, config)
+}
 pub fn normalizer(
     g: &PermutationGroup,
     h: &PermutationGroup,
@@ -770,6 +1137,11 @@ pub fn tuple_transporter(
         .transporter(config)
 }
 
+/// Version 2 orders leaves by exact refinement trace and then structural code.
+/// Relative keys from the earlier coset-enumeration algorithm must be regenerated.
+/// This does not change Graph's CANONICAL_CODE_VERSION.
+pub const RELATIVE_CANONICAL_CODE_VERSION: u32 = 2;
+
 #[derive(Clone, Debug)]
 pub struct CanonicalInGroupResult {
     pub stabilizer: PermutationGroup,
@@ -784,6 +1156,10 @@ pub struct CanonicalInGroupResult {
 /// Two objects in the same `g`-orbit receive the same `canonical_code`, and
 /// `left.canonical_label.compose(&right.canonical_label.inverse())` is an
 /// element of `g` transporting `left` to `right`.
+/// Uses one partition/refinement/trace search, with equivariant orbit colors
+/// from prefix stabilizers and exact right-coset normalization at leaves.
+/// Canonical orbit refinement remains enabled with dynamic_constraints=false
+/// so pruning switches do not change the canonical-ordering convention.
 pub fn canonical_in_group(
     g: &PermutationGroup,
     refiner: &dyn Refiner,
@@ -802,111 +1178,26 @@ pub fn canonical_in_group(
         ));
     }
     let in_group = GroupRefiner::new(g);
-    let mut sub = SearchProblem::new(n)
-        .with_refiner(&in_group)?
-        .with_refiner(refiner)?
-        .subgroup(config)?;
-    if sub.group.order() == g.order() {
-        let order: Vec<u32> = (0..n as u32).collect();
-        let mut canonical_code = Vec::new();
-        refiner.append_code(&order, Side::Left, &mut canonical_code);
-        return Ok(CanonicalInGroupResult {
-            stabilizer: sub.group,
-            canonical_label: Permutation::identity(n)?,
-            canonical_code,
-            stats: sub.stats,
-            rbase: sub.rbase,
-        });
-    }
-    struct CosetSearch<'a> {
-        n: usize,
-        base_len: usize,
-        sifter: PrefixSifter,
-        stab: &'a PermutationGroup,
-        refiner: &'a dyn Refiner,
-        config: SearchConfig,
-        stats: &'a mut SearchStats,
-        path: Vec<u32>,
-        code_buf: Vec<u64>,
-        best: Option<(Vec<u64>, Vec<u32>)>,
-    }
-    impl CosetSearch<'_> {
-        fn visit(&mut self, depth: usize) -> Result<()> {
-            if self.stats.nodes >= self.config.node_limit {
-                return Err(Error::SearchLimit {
-                    nodes: self.stats.nodes,
-                    limit: self.config.node_limit,
-                });
-            }
-            if depth > self.config.depth_limit {
-                return Err(Error::DepthLimit {
-                    depth,
-                    limit: self.config.depth_limit,
-                });
-            }
-            self.stats.nodes += 1;
-            if depth == self.base_len {
-                self.stats.leaves += 1;
-                if !self.sifter.set_images(&self.path)? {
-                    return Ok(());
-                }
-                let order = self.sifter.representative();
-                self.code_buf.clear();
-                self.refiner
-                    .append_code(order, Side::Left, &mut self.code_buf);
-                let better = self.best.as_ref().is_none_or(|(best_code, best_order)| {
-                    (self.code_buf.as_slice(), order)
-                        < (best_code.as_slice(), best_order.as_slice())
-                });
-                if better {
-                    self.best = Some((self.code_buf.clone(), order.to_vec()));
-                }
-                return Ok(());
-            }
-            if !self.sifter.set_images(&self.path)? {
-                return Ok(());
-            }
-            let stab_d = self.stab.rebased(&self.path)?;
-            let labels = stab_d.stabilizer_orbit_labels(depth)?;
-            let mut seen_orbit = vec![false; self.n];
-            for candidate in 0..self.n as u32 {
-                if !self.sifter.allows_next(candidate) {
-                    self.stats.constraint_pruned += 1;
-                    continue;
-                }
-                let orb = labels[candidate as usize] as usize;
-                if std::mem::replace(&mut seen_orbit[orb], true) {
-                    self.stats.orbit_pruned += 1;
-                    continue;
-                }
-                self.path.push(candidate);
-                self.visit(depth + 1)?;
-                self.path.pop();
-            }
-            Ok(())
-        }
-    }
-    let base_len = g.base().len();
-    let mut search = CosetSearch {
-        n,
-        base_len,
-        sifter: PrefixSifter::new(g.clone()),
-        stab: &sub.group,
-        refiner,
-        config,
-        stats: &mut sub.stats,
-        path: Vec::with_capacity(base_len),
-        code_buf: Vec::new(),
-        best: None,
+    let raw = canonical_search(n, &[&in_group, refiner], config)?;
+    let stabilizer = PermutationGroup::with_base(n, raw.generators, &raw.rbase.points)?;
+    let mut stats = raw.stats;
+    stats.group_rebuilds += 1;
+    let (canonical_label, canonical_code) = if stabilizer.order() == g.order() {
+        let order: Vec<_> = (0..n as u32).collect();
+        let mut code = Vec::new();
+        refiner.append_code(&order, Side::Left, &mut code);
+        (Permutation::identity(n)?, code)
+    } else {
+        (
+            Permutation::new(raw.canonical_order)?.inverse(),
+            raw.canonical_code,
+        )
     };
-    search.visit(0)?;
-    let (canonical_code, best_order) = search.best.expect("group contains identity");
-    let canonical_label = Permutation::new(best_order)?.inverse();
     Ok(CanonicalInGroupResult {
-        stabilizer: sub.group,
+        stabilizer,
         canonical_label,
         canonical_code,
-        stats: sub.stats,
-        rbase: sub.rbase,
+        stats,
+        rbase: raw.rbase,
     })
 }

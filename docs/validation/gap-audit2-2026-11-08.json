@@ -1,0 +1,577 @@
+{
+  "passed": true,
+  "timestamp_utc": "2026-11-08T03:40:28.859456+00:00",
+  "seed": 20261108,
+  "gap_version": "4.16.1",
+  "group_cases": 139,
+  "stabilizer_equalities": 392,
+  "membership_queries": 1112,
+  "permutation_cases": 128,
+  "graph_cases": 134,
+  "cache_budgets": [
+    0,
+    8192,
+    8388608
+  ],
+  "gap_random_seed": 20261108,
+  "engine_executable_sha256": "88e0a87b489a3d676df12b67470855b4d105cd0ed9c26d43f7cb8536e60dc3fc",
+  "graph_checks_skipped": false,
+  "groups": [
+    {
+      "name": "S12",
+      "order": "479001600"
+    },
+    {
+      "name": "S24",
+      "order": "620448401733239439360000"
+    },
+    {
+      "name": "A16",
+      "order": "10461394944000"
+    },
+    {
+      "name": "C257",
+      "order": "257"
+    },
+    {
+      "name": "D128",
+      "order": "256"
+    },
+    {
+      "name": "S8^3",
+      "order": "65548320768000"
+    },
+    {
+      "name": "empty",
+      "order": "1"
+    },
+    {
+      "name": "trivial",
+      "order": "1"
+    },
+    {
+      "name": "S4",
+      "order": "24"
+    },
+    {
+      "name": "S40",
+      "order": "815915283247897734345611269596115894272000000000"
+    },
+    {
+      "name": "C3xC4",
+      "order": "12"
+    },
+    {
+      "name": "random-0",
+      "order": "39916800"
+    },
+    {
+      "name": "random-1",
+      "order": "1307674368000"
+    },
+    {
+      "name": "random-2",
+      "order": "20160"
+    },
+    {
+      "name": "random-3",
+      "order": "6"
+    },
+    {
+      "name": "random-4",
+      "order": "20160"
+    },
+    {
+      "name": "random-5",
+      "order": "1"
+    },
+    {
+      "name": "random-6",
+      "order": "2"
+    },
+    {
+      "name": "random-7",
+      "order": "1"
+    },
+    {
+      "name": "random-8",
+      "order": "479001600"
+    },
+    {
+      "name": "random-9",
+      "order": "5"
+    },
+    {
+      "name": "random-10",
+      "order": "1"
+    },
+    {
+      "name": "random-11",
+      "order": "1"
+    },
+    {
+      "name": "random-12",
+      "order": "1"
+    },
+    {
+      "name": "random-13",
+      "order": "24"
+    },
+    {
+      "name": "random-14",
+      "order": "10"
+    },
+    {
+      "name": "random-15",
+      "order": "1814400"
+    },
+    {
+      "name": "random-16",
+      "order": "10461394944000"
+    },
+    {
+      "name": "random-17",
+      "order": "6402373705728000"
+    },
+    {
+      "name": "random-18",
+      "order": "1"
+    },
+    {
+      "name": "random-19",
+      "order": "6402373705728000"
+    },
+    {
+      "name": "random-20",
+      "order": "1"
+    },
+    {
+      "name": "random-21",
+      "order": "1"
+    },
+    {
+      "name": "random-22",
+      "order": "6"
+    },
+    {
+      "name": "random-23",
+      "order": "1"
+    },
+    {
+      "name": "random-24",
+      "order": "6"
+    },
+    {
+      "name": "random-25",
+      "order": "1"
+    },
+    {
+      "name": "random-26",
+      "order": "5040"
+    },
+    {
+      "name": "random-27",
+      "order": "3201186852864000"
+    },
+    {
+      "name": "random-28",
+      "order": "24"
+    },
+    {
+      "name": "random-29",
+      "order": "120"
+    },
+    {
+      "name": "random-30",
+      "order": "1"
+    },
+    {
+      "name": "random-31",
+      "order": "24"
+    },
+    {
+      "name": "random-32",
+      "order": "1814400"
+    },
+    {
+      "name": "random-33",
+      "order": "1"
+    },
+    {
+      "name": "random-34",
+      "order": "39916800"
+    },
+    {
+      "name": "random-35",
+      "order": "1307674368000"
+    },
+    {
+      "name": "random-36",
+      "order": "239500800"
+    },
+    {
+      "name": "random-37",
+      "order": "1"
+    },
+    {
+      "name": "random-38",
+      "order": "1"
+    },
+    {
+      "name": "random-39",
+      "order": "653837184000"
+    },
+    {
+      "name": "random-40",
+      "order": "3113510400"
+    },
+    {
+      "name": "random-41",
+      "order": "9"
+    },
+    {
+      "name": "random-42",
+      "order": "3628800"
+    },
+    {
+      "name": "random-43",
+      "order": "20160"
+    },
+    {
+      "name": "random-44",
+      "order": "1307674368000"
+    },
+    {
+      "name": "random-45",
+      "order": "20"
+    },
+    {
+      "name": "random-46",
+      "order": "1"
+    },
+    {
+      "name": "random-47",
+      "order": "20160"
+    },
+    {
+      "name": "random-48",
+      "order": "1"
+    },
+    {
+      "name": "random-49",
+      "order": "1"
+    },
+    {
+      "name": "random-50",
+      "order": "362880"
+    },
+    {
+      "name": "random-51",
+      "order": "1"
+    },
+    {
+      "name": "random-52",
+      "order": "5040"
+    },
+    {
+      "name": "random-53",
+      "order": "1"
+    },
+    {
+      "name": "random-54",
+      "order": "39916800"
+    },
+    {
+      "name": "random-55",
+      "order": "720"
+    },
+    {
+      "name": "random-56",
+      "order": "2"
+    },
+    {
+      "name": "random-57",
+      "order": "1"
+    },
+    {
+      "name": "random-58",
+      "order": "1"
+    },
+    {
+      "name": "random-59",
+      "order": "1"
+    },
+    {
+      "name": "random-60",
+      "order": "479001600"
+    },
+    {
+      "name": "random-61",
+      "order": "20922789888000"
+    },
+    {
+      "name": "random-62",
+      "order": "360"
+    },
+    {
+      "name": "random-63",
+      "order": "60"
+    },
+    {
+      "name": "random-64",
+      "order": "6227020800"
+    },
+    {
+      "name": "random-65",
+      "order": "40320"
+    },
+    {
+      "name": "random-66",
+      "order": "30"
+    },
+    {
+      "name": "random-67",
+      "order": "12"
+    },
+    {
+      "name": "random-68",
+      "order": "20922789888000"
+    },
+    {
+      "name": "random-69",
+      "order": "1"
+    },
+    {
+      "name": "random-70",
+      "order": "3"
+    },
+    {
+      "name": "random-71",
+      "order": "120"
+    },
+    {
+      "name": "random-72",
+      "order": "2"
+    },
+    {
+      "name": "random-73",
+      "order": "720"
+    },
+    {
+      "name": "random-74",
+      "order": "1"
+    },
+    {
+      "name": "random-75",
+      "order": "3"
+    },
+    {
+      "name": "random-76",
+      "order": "7"
+    },
+    {
+      "name": "random-77",
+      "order": "5040"
+    },
+    {
+      "name": "random-78",
+      "order": "18"
+    },
+    {
+      "name": "random-79",
+      "order": "1"
+    },
+    {
+      "name": "random-80",
+      "order": "1"
+    },
+    {
+      "name": "random-81",
+      "order": "5040"
+    },
+    {
+      "name": "random-82",
+      "order": "3628800"
+    },
+    {
+      "name": "random-83",
+      "order": "1"
+    },
+    {
+      "name": "random-84",
+      "order": "5040"
+    },
+    {
+      "name": "random-85",
+      "order": "1"
+    },
+    {
+      "name": "random-86",
+      "order": "6402373705728000"
+    },
+    {
+      "name": "random-87",
+      "order": "1307674368000"
+    },
+    {
+      "name": "random-88",
+      "order": "239500800"
+    },
+    {
+      "name": "random-89",
+      "order": "479001600"
+    },
+    {
+      "name": "random-90",
+      "order": "20922789888000"
+    },
+    {
+      "name": "random-91",
+      "order": "24"
+    },
+    {
+      "name": "random-92",
+      "order": "1"
+    },
+    {
+      "name": "random-93",
+      "order": "3"
+    },
+    {
+      "name": "random-94",
+      "order": "3628800"
+    },
+    {
+      "name": "random-95",
+      "order": "14"
+    },
+    {
+      "name": "random-96",
+      "order": "20922789888000"
+    },
+    {
+      "name": "random-97",
+      "order": "1"
+    },
+    {
+      "name": "random-98",
+      "order": "3"
+    },
+    {
+      "name": "random-99",
+      "order": "19958400"
+    },
+    {
+      "name": "random-100",
+      "order": "479001600"
+    },
+    {
+      "name": "random-101",
+      "order": "1"
+    },
+    {
+      "name": "random-102",
+      "order": "15"
+    },
+    {
+      "name": "random-103",
+      "order": "1"
+    },
+    {
+      "name": "random-104",
+      "order": "39"
+    },
+    {
+      "name": "random-105",
+      "order": "6"
+    },
+    {
+      "name": "random-106",
+      "order": "1"
+    },
+    {
+      "name": "random-107",
+      "order": "87178291200"
+    },
+    {
+      "name": "random-108",
+      "order": "6402373705728000"
+    },
+    {
+      "name": "random-109",
+      "order": "24"
+    },
+    {
+      "name": "random-110",
+      "order": "20922789888000"
+    },
+    {
+      "name": "random-111",
+      "order": "1"
+    },
+    {
+      "name": "random-112",
+      "order": "177843714048000"
+    },
+    {
+      "name": "random-113",
+      "order": "1"
+    },
+    {
+      "name": "random-114",
+      "order": "10"
+    },
+    {
+      "name": "random-115",
+      "order": "4"
+    },
+    {
+      "name": "random-116",
+      "order": "4"
+    },
+    {
+      "name": "random-117",
+      "order": "12"
+    },
+    {
+      "name": "random-118",
+      "order": "120"
+    },
+    {
+      "name": "random-119",
+      "order": "720"
+    },
+    {
+      "name": "random-120",
+      "order": "1"
+    },
+    {
+      "name": "random-121",
+      "order": "720"
+    },
+    {
+      "name": "random-122",
+      "order": "1"
+    },
+    {
+      "name": "random-123",
+      "order": "20922789888000"
+    },
+    {
+      "name": "random-124",
+      "order": "1307674368000"
+    },
+    {
+      "name": "random-125",
+      "order": "105"
+    },
+    {
+      "name": "random-126",
+      "order": "2"
+    },
+    {
+      "name": "random-127",
+      "order": "2"
+    }
+  ]
+}

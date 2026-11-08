@@ -116,6 +116,17 @@ fn config(request: &Value) -> Result<SearchConfig> {
     if let Some(limit) = request.get("depth_limit") {
         config.depth_limit = uint(limit, "depth_limit")? as usize;
     }
+    if let Some(limit) = request.get("time_limit_ms") {
+        config.time_limit_ms = Some(limit.as_u64().ok_or("time_limit_ms must be a u64")?);
+    }
+    if let Some(limit) = request.get("memory_limit_bytes") {
+        config.memory_limit_bytes = Some(
+            limit
+                .as_u64()
+                .and_then(|n| usize::try_from(n).ok())
+                .ok_or("memory_limit_bytes must fit usize")?,
+        );
+    }
     if let Some(prune) = request.get("orbit_pruning") {
         config.orbit_pruning = prune.as_bool().ok_or("orbit_pruning must be boolean")?;
     }
@@ -193,7 +204,8 @@ fn graph_output(
             "orbit_updates": result.stats.orbit_updates,
             "refinement_calls": result.stats.refinement_calls,
             "touched_cells": result.stats.touched_cells,"coset_returns":result.stats.coset_returns,
-            "splitter_visits":result.stats.splitter_visits }
+            "splitter_visits":result.stats.splitter_visits,
+            "peak_memory_bytes":result.stats.peak_memory_bytes }
     });
     if let Some(name) = request.get("name") {
         output["name"] = name.clone();
@@ -238,7 +250,7 @@ fn search(request: &Value) -> Result<Value> {
             };
             return Ok(
                 json!({ "operation": operation,"permutation": result.permutation.as_ref().map(|p| p.images()),
-                "elapsed_ns": start.elapsed().as_nanos() as u64,"stats": { "nodes": result.stats.nodes,"trace_pruned": result.stats.trace_pruned,"group_rebuilds": result.stats.group_rebuilds } }),
+                "elapsed_ns": start.elapsed().as_nanos() as u64,"stats": { "nodes": result.stats.nodes,"trace_pruned": result.stats.trace_pruned,"group_rebuilds": result.stats.group_rebuilds,"peak_memory_bytes": result.stats.peak_memory_bytes } }),
             );
         }
         _ => return Err("unknown group search operation".into()),
@@ -251,7 +263,7 @@ fn search(request: &Value) -> Result<Value> {
         "stats": { "nodes": result.stats.nodes,"leaves": result.stats.leaves,"trace_pruned": result.stats.trace_pruned,
             "orbit_pruned": result.stats.orbit_pruned,"group_rebuilds": result.stats.group_rebuilds,
             "constraint_pruned":result.stats.constraint_pruned,"group_preparations":result.stats.group_preparations,
-            "coset_returns":result.stats.coset_returns } }),
+            "coset_returns":result.stats.coset_returns,"peak_memory_bytes":result.stats.peak_memory_bytes } }),
     )
 }
 

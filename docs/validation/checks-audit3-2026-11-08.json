@@ -1,0 +1,94 @@
+{
+  "passed": true,
+  "timestamp_utc": "2026-11-08T05:09:43.405804+00:00",
+  "checks": [
+    {
+      "command": [
+        "cargo",
+        "+stable-x86_64-pc-windows-gnu",
+        "fmt",
+        "--all",
+        "--",
+        "--check"
+      ],
+      "exit_code": 0,
+      "passed_tests": 0
+    },
+    {
+      "command": [
+        "cargo",
+        "+stable-x86_64-pc-windows-gnu",
+        "clippy",
+        "--no-deps",
+        "--all-targets",
+        "--locked",
+        "--offline",
+        "-p",
+        "caylex",
+        "-p",
+        "caylex-realization",
+        "-p",
+        "caylex-backtrack",
+        "-p",
+        "caylex-bsgs",
+        "-p",
+        "caylex-core",
+        "-p",
+        "caylex-cli",
+        "-p",
+        "caylex-graph",
+        "-p",
+        "caylex-permutation",
+        "-p",
+        "caylex-search",
+        "--",
+        "-D",
+        "warnings"
+      ],
+      "exit_code": 0,
+      "passed_tests": 0
+    },
+    {
+      "command": [
+        "cargo",
+        "+stable-x86_64-pc-windows-gnu",
+        "test",
+        "--workspace",
+        "--locked",
+        "--offline"
+      ],
+      "exit_code": 0,
+      "passed_tests": 131
+    },
+    {
+      "command": [
+        "cargo",
+        "+stable-x86_64-pc-windows-gnu",
+        "test",
+        "--release",
+        "--workspace",
+        "--locked",
+        "--offline"
+      ],
+      "exit_code": 0,
+      "passed_tests": 131
+    },
+    {
+      "command": [
+        "cargo",
+        "+stable-x86_64-pc-windows-gnu",
+        "build",
+        "--release",
+        "--workspace",
+        "--locked",
+        "--offline"
+      ],
+      "exit_code": 0,
+      "passed_tests": 0
+    }
+  ],
+  "engine_executable_sha256": "e274eab3be397d1a4c26233010271fc6d4ca0b975c94adda6782a31302e2c1f3",
+  "condense_executable_sha256": "7aebea7d36e313d3fd909f4df3efab22d6e15b8ddd50c781b708edab6afd637c",
+  "imported_tests": 79,
+  "clippy_scope": "Caylex packages with --no-deps; imported condense/rust_drlib retain preexisting style warnings, recorded separately."
+}

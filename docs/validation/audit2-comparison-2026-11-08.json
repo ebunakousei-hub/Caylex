@@ -1,0 +1,644 @@
+{
+  "timestamp_utc": "2026-11-08T03:39:43.703217+00:00",
+  "platform": "Windows-11-10.0.26300-SP0",
+  "toolchain": "rustc 1.99.1 x86_64-pc-windows-gnu; release; thin LTO; codegen-units=1",
+  "repeats": 7,
+  "method": "Prebuilt before/after executables run sequentially, per harness, with identical source and inputs. No concurrent builds or GAP runs. Untimed warmups; seven-sample medians.",
+  "source_sha256": {
+    "before": "3aaa51cb73cdf52237f582f39fb10c95ba738677b2d1158a06143129e8d6d8a8",
+    "after": "b108c8e00b9add9e7af38872966e629c104d0d44c4ea0033fd676590365b4219"
+  },
+  "reference_audit_sha256": "36d210701af149197813b2bfab01560e9a7e61eabedf5640fde100deea3d80a6",
+  "shared_harness_sha256": {
+    "benches\\engine.rs": "56f76974691721be86c22e22967fddc60f2518899133e172ac43223420d328cd",
+    "benches\\workloads.rs": "3973badd271b8a37e641d610c44b59e5b3d436bc96fed3f4f0f17538135a68a8",
+    "benches\\audit2.rs": "72e4a755f3cbd701f3d3197d727e661989deb95be11ba3d79c9445b94dfd8572"
+  },
+  "csv_sha256": {
+    "engine-audit2-before-2026-11-08.csv": "10c0edfc2e52d9dc1d2151e3c0b5664f142f8eaeeea92dfce8aca2932b90b791",
+    "engine-audit2-after-2026-11-08.csv": "e7f19b5be89d0bbf73d7f9c02c2d55f4a7e88c19aea4377140c40afd5e9fa3be",
+    "workloads-audit2-before-2026-11-08.csv": "4e8e606029244ea76524921f6df1acfc4ee9fa4354772c56306fae48621165d4",
+    "workloads-audit2-after-2026-11-08.csv": "e1a4661ff4af2642f482a60206947bd6ffca56262a6f652f76ff600a2b113e52",
+    "audit2-audit2-before-2026-11-08.csv": "ef210cc8ca3cbc918bff79f27fbf450ee244224b35026eea90f69afc74ff731c",
+    "audit2-audit2-after-2026-11-08.csv": "4b7c2e5ed33744c9e86ceae88dd45ac4834a57e88521016aedcf20ad47c74403"
+  },
+  "caveats": [
+    "Short elapsed timings vary with CPU scheduling, allocator and cache state; these are not confidence intervals or universal speed guarantees.",
+    "Node-limit timings measure incomplete searches. No speed ratio is computed against a completed result; missing partial counters are null.",
+    "storage_bytes_lower_bound is the library's main retained array payload, not allocator/Arc/HashMap overhead or process RSS.",
+    "peak_transversal_cache_bytes covers construction-time transversal array payload only, not total peak memory.",
+    "Group preparation is included in search timings. Colored graph construction and analysis are timed separately.",
+    "The colors1024-build order column in the shared harness denotes degree, not a computed group order."
+  ],
+  "colored_csr_calculated_payload": {
+    "degree": 64,
+    "edges": 1024,
+    "edge_colors": 1024,
+    "before_offset_bytes": 1064960,
+    "after_offset_bytes": 1040,
+    "before_total_bytes": 1073408,
+    "after_total_bytes": 17680,
+    "measured_rss": false
+  },
+  "results": [
+    {
+      "case": "S12",
+      "harness": "engine",
+      "before": {
+        "degree": 12,
+        "order": "479001600",
+        "repeats": 7,
+        "build_median_ns": 48700,
+        "membership_median_ns": 68,
+        "storage_bytes_lower_bound": 12056,
+        "peak_transversal_cache_bytes": 7392,
+        "schreier_candidates": 85
+      },
+      "after": {
+        "degree": 12,
+        "order": "479001600",
+        "repeats": 7,
+        "build_median_ns": 15600,
+        "membership_median_ns": 17,
+        "storage_bytes_lower_bound": 7120,
+        "peak_transversal_cache_bytes": 7200,
+        "schreier_candidates": 84
+      },
+      "before_over_after": {
+        "build_median_ns": 3.121794871794872,
+        "membership_median_ns": 4.0
+      }
+    },
+    {
+      "case": "S24",
+      "harness": "engine",
+      "before": {
+        "degree": 24,
+        "order": "620448401733239439360000",
+        "repeats": 7,
+        "build_median_ns": 216500,
+        "membership_median_ns": 73,
+        "storage_bytes_lower_bound": 75440,
+        "peak_transversal_cache_bytes": 57408,
+        "schreier_candidates": 319
+      },
+      "after": {
+        "degree": 24,
+        "order": "620448401733239439360000",
+        "repeats": 7,
+        "build_median_ns": 85400,
+        "membership_median_ns": 22,
+        "storage_bytes_lower_bound": 41392,
+        "peak_transversal_cache_bytes": 57024,
+        "schreier_candidates": 318
+      },
+      "before_over_after": {
+        "build_median_ns": 2.5351288056206087,
+        "membership_median_ns": 3.3181818181818183
+      }
+    },
+    {
+      "case": "A16",
+      "harness": "engine",
+      "before": {
+        "degree": 16,
+        "order": "10461394944000",
+        "repeats": 7,
+        "build_median_ns": 41100,
+        "membership_median_ns": 53,
+        "storage_bytes_lower_bound": 24596,
+        "peak_transversal_cache_bytes": 17024,
+        "schreier_candidates": 143
+      },
+      "after": {
+        "degree": 16,
+        "order": "10461394944000",
+        "repeats": 7,
+        "build_median_ns": 30600,
+        "membership_median_ns": 36,
+        "storage_bytes_lower_bound": 13980,
+        "peak_transversal_cache_bytes": 17024,
+        "schreier_candidates": 143
+      },
+      "before_over_after": {
+        "build_median_ns": 1.3431372549019607,
+        "membership_median_ns": 1.4722222222222223
+      }
+    },
+    {
+      "case": "C257",
+      "harness": "engine",
+      "before": {
+        "degree": 257,
+        "order": "257",
+        "repeats": 7,
+        "build_median_ns": 55800,
+        "membership_median_ns": 118,
+        "storage_bytes_lower_bound": 536668,
+        "peak_transversal_cache_bytes": 528392,
+        "schreier_candidates": 1
+      },
+      "after": {
+        "degree": 257,
+        "order": "257",
+        "repeats": 7,
+        "build_median_ns": 19700,
+        "membership_median_ns": 67,
+        "storage_bytes_lower_bound": 10332,
+        "peak_transversal_cache_bytes": 0,
+        "schreier_candidates": 1
+      },
+      "before_over_after": {
+        "build_median_ns": 2.83248730964467,
+        "membership_median_ns": 1.7611940298507462
+      }
+    },
+    {
+      "case": "D128",
+      "harness": "engine",
+      "before": {
+        "degree": 128,
+        "order": "256",
+        "repeats": 7,
+        "build_median_ns": 90600,
+        "membership_median_ns": 97,
+        "storage_bytes_lower_bound": 140408,
+        "peak_transversal_cache_bytes": 133120,
+        "schreier_candidates": 129
+      },
+      "after": {
+        "degree": 128,
+        "order": "256",
+        "repeats": 7,
+        "build_median_ns": 147000,
+        "membership_median_ns": 146,
+        "storage_bytes_lower_bound": 71800,
+        "peak_transversal_cache_bytes": 131072,
+        "schreier_candidates": 129
+      },
+      "before_over_after": {
+        "build_median_ns": 0.6163265306122448,
+        "membership_median_ns": 0.6643835616438356
+      }
+    },
+    {
+      "case": "S8^3",
+      "harness": "engine",
+      "before": {
+        "degree": 24,
+        "order": "65548320768000",
+        "repeats": 7,
+        "build_median_ns": 56200,
+        "membership_median_ns": 48,
+        "storage_bytes_lower_bound": 36816,
+        "peak_transversal_cache_bytes": 20160,
+        "schreier_candidates": 417
+      },
+      "after": {
+        "degree": 24,
+        "order": "65548320768000",
+        "repeats": 7,
+        "build_median_ns": 77700,
+        "membership_median_ns": 58,
+        "storage_bytes_lower_bound": 21584,
+        "peak_transversal_cache_bytes": 19776,
+        "schreier_candidates": 418
+      },
+      "before_over_after": {
+        "build_median_ns": 0.7232947232947233,
+        "membership_median_ns": 0.8275862068965517
+      }
+    },
+    {
+      "case": "C257-deep-positive",
+      "harness": "workloads",
+      "before": {
+        "kind": "membership",
+        "median_ns": 132,
+        "order": "257",
+        "nodes": 0,
+        "leaves": 0,
+        "samples_ns": [
+          131,
+          131,
+          132,
+          132,
+          132,
+          134,
+          134
+        ]
+      },
+      "after": {
+        "kind": "membership",
+        "median_ns": 75,
+        "order": "257",
+        "nodes": 0,
+        "leaves": 0,
+        "samples_ns": [
+          75,
+          75,
+          75,
+          75,
+          75,
+          75,
+          76
+        ]
+      },
+      "before_over_after": {
+        "median_ns": 1.76
+      }
+    },
+    {
+      "case": "C257-deep-mixed",
+      "harness": "workloads",
+      "before": {
+        "kind": "membership",
+        "median_ns": 116,
+        "order": "257",
+        "nodes": 0,
+        "leaves": 0,
+        "samples_ns": [
+          115,
+          115,
+          116,
+          116,
+          116,
+          116,
+          121
+        ]
+      },
+      "after": {
+        "kind": "membership",
+        "median_ns": 58,
+        "order": "257",
+        "nodes": 0,
+        "leaves": 0,
+        "samples_ns": [
+          58,
+          58,
+          58,
+          58,
+          58,
+          58,
+          59
+        ]
+      },
+      "before_over_after": {
+        "median_ns": 2.0
+      }
+    },
+    {
+      "case": "A16-nonprefix-stabilizer",
+      "harness": "workloads",
+      "before": {
+        "kind": "stabilizer",
+        "median_ns": 42100,
+        "order": "3113510400",
+        "nodes": 0,
+        "leaves": 0,
+        "samples_ns": [
+          37900,
+          38200,
+          39600,
+          42100,
+          50900,
+          51700,
+          58900
+        ]
+      },
+      "after": {
+        "kind": "stabilizer",
+        "median_ns": 48400,
+        "order": "3113510400",
+        "nodes": 0,
+        "leaves": 0,
+        "samples_ns": [
+          43900,
+          44600,
+          45300,
+          48400,
+          55700,
+          60400,
+          66700
+        ]
+      },
+      "before_over_after": {
+        "median_ns": 0.8698347107438017
+      }
+    },
+    {
+      "case": "edgeless-10",
+      "harness": "workloads",
+      "before": {
+        "kind": "graph",
+        "median_ns": 114500,
+        "order": "3628800",
+        "nodes": 175,
+        "leaves": 46,
+        "samples_ns": [
+          110500,
+          111100,
+          112000,
+          114500,
+          122100,
+          131300,
+          134900
+        ]
+      },
+      "after": {
+        "kind": "graph",
+        "median_ns": 42100,
+        "order": "3628800",
+        "nodes": 55,
+        "leaves": 10,
+        "samples_ns": [
+          38600,
+          39100,
+          39200,
+          42100,
+          50900,
+          54000,
+          76000
+        ]
+      },
+      "before_over_after": {
+        "median_ns": 2.7197149643705463
+      }
+    },
+    {
+      "case": "cycle-20",
+      "harness": "workloads",
+      "before": {
+        "kind": "graph",
+        "median_ns": 22200,
+        "order": "40",
+        "nodes": 7,
+        "leaves": 4,
+        "samples_ns": [
+          20400,
+          21600,
+          21900,
+          22200,
+          23800,
+          50500,
+          52900
+        ]
+      },
+      "after": {
+        "kind": "graph",
+        "median_ns": 14200,
+        "order": "40",
+        "nodes": 6,
+        "leaves": 3,
+        "samples_ns": [
+          13100,
+          13100,
+          13300,
+          14200,
+          14900,
+          19100,
+          24200
+        ]
+      },
+      "before_over_after": {
+        "median_ns": 1.5633802816901408
+      }
+    },
+    {
+      "case": "regular-12",
+      "harness": "workloads",
+      "before": {
+        "kind": "graph",
+        "median_ns": 16300,
+        "order": "1",
+        "nodes": 13,
+        "leaves": 4,
+        "samples_ns": [
+          13700,
+          13800,
+          14900,
+          16300,
+          20100,
+          22500,
+          26800
+        ]
+      },
+      "after": {
+        "kind": "graph",
+        "median_ns": 37500,
+        "order": "1",
+        "nodes": 13,
+        "leaves": 4,
+        "samples_ns": [
+          33300,
+          34400,
+          35200,
+          37500,
+          43200,
+          62900,
+          94600
+        ]
+      },
+      "before_over_after": {
+        "median_ns": 0.43466666666666665
+      }
+    },
+    {
+      "case": "grid-4x4",
+      "harness": "workloads",
+      "before": {
+        "kind": "graph",
+        "median_ns": 19300,
+        "order": "8",
+        "nodes": 7,
+        "leaves": 4,
+        "samples_ns": [
+          18700,
+          19100,
+          19200,
+          19300,
+          19800,
+          29100,
+          31700
+        ]
+      },
+      "after": {
+        "kind": "graph",
+        "median_ns": 27900,
+        "order": "8",
+        "nodes": 6,
+        "leaves": 3,
+        "samples_ns": [
+          26300,
+          26700,
+          27400,
+          27900,
+          30700,
+          34400,
+          44000
+        ]
+      },
+      "before_over_after": {
+        "median_ns": 0.6917562724014337
+      }
+    },
+    {
+      "case": "C14-intersection",
+      "harness": "audit2",
+      "before": {
+        "status": "node_limit",
+        "median_ns": 161800,
+        "order": null,
+        "nodes": 1000,
+        "leaves": null,
+        "refinement_calls": null,
+        "samples_ns": [
+          157900,
+          158600,
+          158800,
+          161800,
+          162700,
+          163900,
+          212900
+        ]
+      },
+      "after": {
+        "status": "ok",
+        "median_ns": 68200,
+        "order": "1",
+        "nodes": 41,
+        "leaves": 1,
+        "refinement_calls": 82,
+        "samples_ns": [
+          65000,
+          66700,
+          68000,
+          68200,
+          73300,
+          75000,
+          75500
+        ]
+      }
+    },
+    {
+      "case": "C14-normalizer",
+      "harness": "audit2",
+      "before": {
+        "status": "node_limit",
+        "median_ns": 857600,
+        "order": null,
+        "nodes": 3000,
+        "leaves": null,
+        "refinement_calls": null,
+        "samples_ns": [
+          724900,
+          810600,
+          826100,
+          857600,
+          1011400,
+          1033700,
+          1135900
+        ]
+      },
+      "after": {
+        "status": "ok",
+        "median_ns": 51700,
+        "order": "84",
+        "nodes": 56,
+        "leaves": 3,
+        "refinement_calls": 112,
+        "samples_ns": [
+          49000,
+          49100,
+          50300,
+          51700,
+          54400,
+          66900,
+          75900
+        ]
+      }
+    },
+    {
+      "case": "colors1024-build",
+      "harness": "audit2",
+      "before": {
+        "status": "ok",
+        "median_ns": 819300,
+        "order": "64",
+        "nodes": 0,
+        "leaves": 0,
+        "refinement_calls": 0,
+        "samples_ns": [
+          789000,
+          790100,
+          818000,
+          819300,
+          825500,
+          834400,
+          860000
+        ]
+      },
+      "after": {
+        "status": "ok",
+        "median_ns": 36700,
+        "order": "64",
+        "nodes": 0,
+        "leaves": 0,
+        "refinement_calls": 0,
+        "samples_ns": [
+          32900,
+          33400,
+          35000,
+          36700,
+          39600,
+          43600,
+          49100
+        ]
+      },
+      "before_over_after": {
+        "median_ns": 22.32425068119891
+      }
+    },
+    {
+      "case": "colors1024-analyze",
+      "harness": "audit2",
+      "before": {
+        "status": "ok",
+        "median_ns": 27926600,
+        "order": "1",
+        "nodes": 1,
+        "leaves": 1,
+        "refinement_calls": 2,
+        "samples_ns": [
+          24658200,
+          27152700,
+          27659100,
+          27926600,
+          29914300,
+          30190400,
+          30229700
+        ]
+      },
+      "after": {
+        "status": "ok",
+        "median_ns": 625400,
+        "order": "1",
+        "nodes": 1,
+        "leaves": 1,
+        "refinement_calls": 1,
+        "samples_ns": [
+          565400,
+          615500,
+          623300,
+          625400,
+          663700,
+          671400,
+          728200
+        ]
+      },
+      "before_over_after": {
+        "median_ns": 44.653981451870806
+      }
+    }
+  ]
+}

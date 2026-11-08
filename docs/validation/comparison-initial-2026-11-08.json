@@ -1,0 +1,190 @@
+{
+  "timestamp_utc": "2026-11-08T01:45:05.415515+00:00",
+  "platform": "Windows-11-10.0.26300-SP0",
+  "processor": "Intel64 Family 6 Model 197 Stepping 2, GenuineIntel",
+  "gap_version": "4.16.1",
+  "repeats": 7,
+  "gap_random_seed": 20261108,
+  "gap_chain_options": {
+    "random": 1000
+  },
+  "dataset_sha256": "5d132c39d6366800f13ca4fd56623a388d4c703de8b0cde95dabc93d8e2d8361",
+  "caveats": [
+    "One machine/session; startup and parsing excluded; no universal speed claim.",
+    "Rust Instant and GAP NanosecondsSinceEpoch use different elapsed-time clocks.",
+    "Membership uses one positive generator-product query, not a broad distribution.",
+    "GAP generic dispatch and interpreted loop overhead are included in query batches.",
+    "Storage lower bound excludes hash tables, allocator, temporary and peak process memory.",
+    "GAP uses exact verification (random:=1000), with seeded randomized construction at higher degrees."
+  ],
+  "results": [
+    {
+      "name": "S12",
+      "degree": 12,
+      "order": "479001600",
+      "rust_build_ns": 185500,
+      "gap_build_ns": 255100,
+      "rust_membership_ns": 21,
+      "gap_membership_ns": 1013,
+      "rust_storage_bytes_lower_bound": 4248,
+      "gap_build_samples_ns": [
+        271700,
+        258300,
+        255100,
+        250200,
+        242000,
+        234300,
+        280700
+      ],
+      "gap_membership_samples_ns": [
+        1056,
+        1206,
+        1291,
+        1013,
+        875,
+        648,
+        592
+      ]
+    },
+    {
+      "name": "S24",
+      "degree": 24,
+      "order": "620448401733239439360000",
+      "rust_build_ns": 3389400,
+      "gap_build_ns": 2865700,
+      "rust_membership_ns": 47,
+      "gap_membership_ns": 795,
+      "rust_storage_bytes_lower_bound": 17184,
+      "gap_build_samples_ns": [
+        2720300,
+        2650500,
+        2865700,
+        3396500,
+        2885000,
+        2806000,
+        11150400
+      ],
+      "gap_membership_samples_ns": [
+        868,
+        780,
+        783,
+        795,
+        804,
+        806,
+        788
+      ]
+    },
+    {
+      "name": "A16",
+      "degree": 16,
+      "order": "10461394944000",
+      "rust_build_ns": 774900,
+      "gap_build_ns": 435900,
+      "rust_membership_ns": 47,
+      "gap_membership_ns": 2429,
+      "rust_storage_bytes_lower_bound": 9708,
+      "gap_build_samples_ns": [
+        443100,
+        427800,
+        424400,
+        560700,
+        501600,
+        435900,
+        434300
+      ],
+      "gap_membership_samples_ns": [
+        2652,
+        2332,
+        2865,
+        8629,
+        2429,
+        2262,
+        2227
+      ]
+    },
+    {
+      "name": "C257",
+      "degree": 257,
+      "order": "257",
+      "rust_build_ns": 1835000,
+      "gap_build_ns": 100700,
+      "rust_membership_ns": 124,
+      "gap_membership_ns": 117,
+      "rust_storage_bytes_lower_bound": 6228,
+      "gap_build_samples_ns": [
+        120700,
+        104400,
+        100700,
+        101400,
+        98100,
+        98400,
+        97500
+      ],
+      "gap_membership_samples_ns": [
+        117,
+        117,
+        117,
+        117,
+        116,
+        117,
+        119
+      ]
+    },
+    {
+      "name": "D128",
+      "degree": 128,
+      "order": "256",
+      "rust_build_ns": 437900,
+      "gap_build_ns": 1367500,
+      "rust_membership_ns": 102,
+      "gap_membership_ns": 346,
+      "rust_storage_bytes_lower_bound": 5232,
+      "gap_build_samples_ns": [
+        1167200,
+        1367500,
+        1614400,
+        1665500,
+        1298000,
+        1205600,
+        1696800
+      ],
+      "gap_membership_samples_ns": [
+        349,
+        341,
+        346,
+        347,
+        350,
+        342,
+        346
+      ]
+    },
+    {
+      "name": "S8^3",
+      "degree": 24,
+      "order": "65548320768000",
+      "rust_build_ns": 628100,
+      "gap_build_ns": 430300,
+      "rust_membership_ns": 47,
+      "gap_membership_ns": 1443,
+      "rust_storage_bytes_lower_bound": 14088,
+      "gap_build_samples_ns": [
+        447000,
+        433300,
+        435600,
+        428200,
+        430300,
+        423300,
+        422200
+      ],
+      "gap_membership_samples_ns": [
+        1521,
+        9824,
+        1443,
+        1364,
+        1316,
+        1443,
+        1490
+      ]
+    }
+  ]
+}

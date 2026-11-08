@@ -1,0 +1,169 @@
+{
+  "passed": true,
+  "timestamp_utc": "2026-11-08T10:44:55.979482+00:00",
+  "gap_version": "4.16.1",
+  "group_equalities": 10,
+  "engine_executable_sha256": "8dc85b0001d0c6034bc6dd30e406f43d2cc1b3cd47fbf2de26ebbb2dd675b380",
+  "cases": [
+    {
+      "degree": 14,
+      "operation": "intersection",
+      "order": "1",
+      "stats": {
+        "constraint_pruned": 0,
+        "coset_returns": 0,
+        "group_preparations": 2,
+        "group_rebuilds": 1,
+        "leaves": 1,
+        "nodes": 17,
+        "orbit_pruned": 0,
+        "peak_memory_bytes": 8546,
+        "trace_pruned": 13
+      }
+    },
+    {
+      "degree": 14,
+      "operation": "normalizer",
+      "order": "84",
+      "stats": {
+        "constraint_pruned": 0,
+        "coset_returns": 1,
+        "group_preparations": 2,
+        "group_rebuilds": 1,
+        "leaves": 3,
+        "nodes": 9,
+        "orbit_pruned": 16,
+        "peak_memory_bytes": 33044,
+        "trace_pruned": 0
+      }
+    },
+    {
+      "degree": 5,
+      "operation": "intersection",
+      "order": "5",
+      "stats": {
+        "constraint_pruned": 0,
+        "coset_returns": 0,
+        "group_preparations": 2,
+        "group_rebuilds": 1,
+        "leaves": 2,
+        "nodes": 5,
+        "orbit_pruned": 3,
+        "peak_memory_bytes": 3933,
+        "trace_pruned": 0
+      }
+    },
+    {
+      "degree": 5,
+      "operation": "normalizer",
+      "order": "20",
+      "stats": {
+        "constraint_pruned": 0,
+        "coset_returns": 1,
+        "group_preparations": 2,
+        "group_rebuilds": 1,
+        "leaves": 3,
+        "nodes": 9,
+        "orbit_pruned": 5,
+        "peak_memory_bytes": 6630,
+        "trace_pruned": 0
+      }
+    },
+    {
+      "degree": 7,
+      "operation": "intersection",
+      "order": "7",
+      "stats": {
+        "constraint_pruned": 0,
+        "coset_returns": 0,
+        "group_preparations": 2,
+        "group_rebuilds": 1,
+        "leaves": 2,
+        "nodes": 5,
+        "orbit_pruned": 5,
+        "peak_memory_bytes": 4743,
+        "trace_pruned": 0
+      }
+    },
+    {
+      "degree": 7,
+      "operation": "normalizer",
+      "order": "42",
+      "stats": {
+        "constraint_pruned": 0,
+        "coset_returns": 1,
+        "group_preparations": 2,
+        "group_rebuilds": 1,
+        "leaves": 4,
+        "nodes": 10,
+        "orbit_pruned": 8,
+        "peak_memory_bytes": 10498,
+        "trace_pruned": 0
+      }
+    },
+    {
+      "degree": 9,
+      "operation": "intersection",
+      "order": "9",
+      "stats": {
+        "constraint_pruned": 0,
+        "coset_returns": 0,
+        "group_preparations": 2,
+        "group_rebuilds": 1,
+        "leaves": 2,
+        "nodes": 5,
+        "orbit_pruned": 7,
+        "peak_memory_bytes": 5553,
+        "trace_pruned": 0
+      }
+    },
+    {
+      "degree": 9,
+      "operation": "normalizer",
+      "order": "54",
+      "stats": {
+        "constraint_pruned": 0,
+        "coset_returns": 3,
+        "group_preparations": 2,
+        "group_rebuilds": 1,
+        "leaves": 4,
+        "nodes": 14,
+        "orbit_pruned": 8,
+        "peak_memory_bytes": 18911,
+        "trace_pruned": 0
+      }
+    },
+    {
+      "degree": 12,
+      "operation": "intersection",
+      "order": "12",
+      "stats": {
+        "constraint_pruned": 0,
+        "coset_returns": 0,
+        "group_preparations": 2,
+        "group_rebuilds": 1,
+        "leaves": 2,
+        "nodes": 5,
+        "orbit_pruned": 10,
+        "peak_memory_bytes": 7792,
+        "trace_pruned": 0
+      }
+    },
+    {
+      "degree": 12,
+      "operation": "normalizer",
+      "order": "48",
+      "stats": {
+        "constraint_pruned": 0,
+        "coset_returns": 3,
+        "group_preparations": 2,
+        "group_rebuilds": 1,
+        "leaves": 4,
+        "nodes": 14,
+        "orbit_pruned": 10,
+        "peak_memory_bytes": 28036,
+        "trace_pruned": 0
+      }
+    }
+  ]
+}
