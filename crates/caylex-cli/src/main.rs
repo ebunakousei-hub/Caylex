@@ -325,6 +325,15 @@ struct NativeDrCli {
 
 fn run() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if args == ["--version"] || args == ["-V"] {
+        println!(
+            "caylex {} (engine {}; canonical code {})",
+            env!("CARGO_PKG_VERSION"),
+            caylex_core::ENGINE_VERSION,
+            CANONICAL_CODE_VERSION
+        );
+        return Ok(());
+    }
     if args.first().is_some_and(|s| s == "dr") {
         let cli = NativeDrCli::parse_from(
             std::iter::once("caylex dr".to_string()).chain(args.into_iter().skip(1)),

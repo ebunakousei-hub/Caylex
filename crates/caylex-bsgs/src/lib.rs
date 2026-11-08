@@ -1079,6 +1079,32 @@ impl PermutationGroup {
         }
         Ok((canonical, Permutation::new(witness)?))
     }
+    /// Enumerate the whole group only if its exact order is at most `limit`.
+    /// Never return a truncated enumeration as a complete result.
+    pub fn elements(&self, limit: usize) -> Result<Option<Vec<Permutation>>> {
+        if self
+            .order()
+            .to_u128()
+            .is_none_or(|order| order > limit as u128)
+        {
+            return Ok(None);
+        }
+        let mut elements = vec![Permutation::identity(self.degree)?];
+        let mut representative = Vec::new();
+        let mut word = Vec::new();
+        for level in self.levels.iter().rev() {
+            let mut next = Vec::with_capacity(elements.len() * level.orbit.len());
+            for &point in &level.orbit {
+                level.transversal(point, &self.arena, &mut representative, &mut word);
+                let representative = Permutation::new(representative.clone())?;
+                for element in &elements {
+                    next.push(element.compose(&representative)?);
+                }
+            }
+            elements = next;
+        }
+        Ok(Some(elements))
+    }
 }
 
 /// Caller-owned partial-image sifting against one frozen, aligned BSGS.

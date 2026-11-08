@@ -194,10 +194,7 @@ fn decode_order(bytes: &[u8]) -> Result<(usize, usize)> {
         for &byte in &bytes[2..8] {
             order = (order << 6) | (byte - 63) as u64;
         }
-        ensure!(
-            order > 258_047,
-            "non-canonical 36-bit graph6 vertex count"
-        );
+        ensure!(order > 258_047, "non-canonical 36-bit graph6 vertex count");
         ensure!(
             order <= usize::MAX as u64,
             "graph6 vertex count is too large"

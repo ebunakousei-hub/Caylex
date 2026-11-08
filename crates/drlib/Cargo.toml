@@ -7,6 +7,8 @@ description = "Native Rust port of drlib (defect realization library) with the o
 license = "MIT"
 
 [dependencies]
+caylex-bsgs.workspace = true
+caylex-permutation.workspace = true
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }

@@ -1,7 +1,7 @@
 //! CSR graph refiners for the common partition/trace/orbit search engine.
 mod colored;
 pub use colored::{ColoredDigraph, ColoredDigraphTransporter};
-pub const CANONICAL_CODE_VERSION: u32 = 4;
+pub const CANONICAL_CODE_VERSION: u32 = 5;
 use caylex_backtrack::{Partition, RefinementContext, Refiner, Side, canonical_search};
 pub use caylex_backtrack::{RBase, SearchConfig, SearchStats};
 use caylex_bsgs::PermutationGroup;

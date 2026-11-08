@@ -1,5 +1,6 @@
 //! Shared errors and an exact, unbounded group order.
 use std::fmt;
+pub const ENGINE_VERSION: u32 = 5;
 
 pub type Result<T> = std::result::Result<T, Error>;
 
@@ -105,16 +106,26 @@ impl GroupOrder {
             self.multiply(small);
             return;
         }
-        let mut carry = 0u128;
-        for limb in &mut self.0 {
-            let value = u128::from(*limb) * factor + carry;
-            *limb = (value % 1_000_000_000) as u32;
-            carry = value / 1_000_000_000;
+        // Multiplying a base-1e9 limb directly by an arbitrary u128 can
+        // overflow even though this type's result is unbounded. Split the
+        // coefficient into limbs too; each accumulation then fits in u64.
+        let mut digits = Vec::new();
+        let mut remaining = factor;
+        while remaining != 0 {
+            digits.push((remaining % 1_000_000_000) as u32);
+            remaining /= 1_000_000_000;
         }
-        while carry != 0 {
-            self.0.push((carry % 1_000_000_000) as u32);
-            carry /= 1_000_000_000;
+        let mut product = vec![0u32; self.0.len() + digits.len()];
+        for (i, &left) in self.0.iter().enumerate() {
+            let mut carry = 0u64;
+            for (j, &right) in digits.iter().enumerate() {
+                let value = u64::from(left) * u64::from(right) + u64::from(product[i + j]) + carry;
+                product[i + j] = (value % 1_000_000_000) as u32;
+                carry = value / 1_000_000_000;
+            }
+            product[i + digits.len()] = carry as u32;
         }
+        self.0 = product;
         while self.0.len() > 1 && self.0.last() == Some(&0) {
             self.0.pop();
         }

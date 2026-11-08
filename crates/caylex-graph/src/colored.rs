@@ -68,6 +68,7 @@ impl ColoredCsr {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ColoredDigraph {
     colors: Vec<u32>,
+    loop_labels: Vec<u32>,
     outgoing: ColoredCsr,
     incoming: ColoredCsr,
 }
@@ -86,8 +87,26 @@ impl ColoredDigraph {
         if sorted.windows(2).any(|w| w[0] == w[1]) {
             return Err(Error::InvalidGraph("duplicate colored arc".into()));
         }
+        let loop_labels = if sorted.iter().any(|&(a, b, _)| a == b) {
+            let mut signatures = vec![vec![]; n];
+            for &(a, b, color) in &sorted {
+                if a == b {
+                    signatures[a as usize].push(color);
+                }
+            }
+            let mut unique = signatures.clone();
+            unique.sort_unstable();
+            unique.dedup();
+            signatures
+                .iter()
+                .map(|s| unique.binary_search(s).expect("present") as u32)
+                .collect()
+        } else {
+            vec![]
+        };
         Ok(Self {
             colors,
+            loop_labels,
             outgoing: ColoredCsr::new(n, &sorted, false),
             incoming: ColoredCsr::new(n, &sorted, true),
         })
@@ -136,7 +155,9 @@ impl ColoredDigraph {
         )
     }
     pub fn storage_bytes_lower_bound(&self) -> usize {
-        self.colors.len() * size_of::<u32>() + self.outgoing.bytes() + self.incoming.bytes()
+        (self.colors.len() + self.loop_labels.len()) * size_of::<u32>()
+            + self.outgoing.bytes()
+            + self.incoming.bytes()
     }
 }
 
@@ -207,6 +228,9 @@ impl Refiner for ColoredDigraph {
     }
     fn refine(&self, p: &mut Partition, _side: Side, ctx: &mut RefinementContext<'_>) -> bool {
         (!ctx.is_root() || ctx.split_by_labels(p, &self.colors, 0))
+            && (!ctx.is_root()
+                || self.loop_labels.is_empty()
+                || ctx.split_by_labels(p, &self.loop_labels, 2))
             && ctx.refine_colored_csr(p, self.outgoing.view(), self.incoming.view(), 1)
     }
     fn is_satisfied(&self, p: &Permutation) -> bool {

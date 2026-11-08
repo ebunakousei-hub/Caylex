@@ -142,7 +142,7 @@ fn directed_graph_and_group_search_commands_return_exact_results() {
     assert!(directed.status.success());
     let result: Value = serde_json::from_slice(&directed.stdout).unwrap();
     assert_eq!(result["automorphism_order"], "4");
-    assert_eq!(result["canonical_code_version"], 4);
+    assert_eq!(result["canonical_code_version"], 5);
     let search = invoke(
         "search",
         json!({"degree":4,"generators":[[1,2,3,0],[1,0,2,3]],"operation":"set_stabilizer","points":[0,1]}),

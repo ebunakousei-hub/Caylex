@@ -112,9 +112,31 @@ pub fn analyze(probe: &Graph, host: &Graph, config: SearchConfig) -> Result<Anal
     let mut c1 = true;
     let mut total: u128 = 0;
     let mut f0: Option<Vec<usize>> = None;
+    // In a homogeneous host every k-subset either induces the probe or none
+    // does. Count binomially instead of enumerating rooted embeddings; e.g.
+    // K7 in K35 already has millions of copies. The stabilizer still certifies
+    // the copy action below, with arbitrary-precision host orders.
+    let pairs = n * n.saturating_sub(1) / 2;
+    let uniform = if bw.edge_count() == 0 || bw.edge_count() == pairs {
+        let probe_pairs = k * k.saturating_sub(1) / 2;
+        let matching = if bw.edge_count() == 0 {
+            probe.yw.edge_count() == 0
+        } else {
+            probe.yw.edge_count() == probe_pairs
+        };
+        let mut through = 1u128;
+        if matching {
+            for i in 0..k - 1 {
+                through = through * (n - 1 - i) as u128 / (i + 1) as u128;
+            }
+        }
+        Some(if matching { through } else { 0 })
+    } else {
+        None
+    };
     for o in &orbs {
         let rep = o[0] as usize;
-        let c = native::copies::copies_through(&probe, &bw, rep);
+        let c = uniform.unwrap_or_else(|| native::copies::copies_through(&probe, &bw, rep));
         if c == 0 {
             c1 = false;
         }
