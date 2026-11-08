@@ -1,165 +1,169 @@
-# Caylex 第2回厳格監査レポート（改善後評価 ＋ 対Vole/GAP差別化戦略・優先順位）
+# Caylex Version 3（audit2改修後）第3回厳格監査レポート：技術・アルゴリズム面および実用面の総合評価
 
-## 1. 改善成果の総括（前回P0〜P2の達成状況）
+## 1. Version 3（`audit2`）の到達点と高く評価できる成果
 
-前回の監査で指摘した主要ボトルネックに対し、劇的な改善が確認できました（[review-comparison-2026-11-08.json](file:///c:/Users/feruy/Desktop/Caylex/docs/validation/review-comparison-2026-11-08.json)、[gap-comparison-review-2026-11-08.json](file:///c:/Users/feruy/Desktop/Caylex/docs/validation/gap-comparison-review-2026-11-08.json)）。
+前回の監査（P0〜P2）に対し、アーキテクチャの根幹に関わる5つの大改修がすべて高い品質で実装され、43件のテストとGAP 4.16.1との完全照合（[transitive-gap-audit2-2026-11-08.json](file:///c:/Users/feruy/Desktop/Caylex/docs/validation/transitive-gap-audit2-2026-11-08.json)、[audit2-comparison-2026-11-08.json](file:///c:/Users/feruy/Desktop/Caylex/docs/validation/audit2-comparison-2026-11-08.json)）を通過している点を高く評価します。
 
-| 指標 / ケース | 改善前 (Rust) | **改善後 (Rust)** | GAP 4.16.1 | 監査評価 |
+| 評価項目 | Version 2 (改修前) | **Version 3 (改修後)** | GAP 4.16.1 | 監査評価 |
 | :--- | ---: | ---: | ---: | :--- |
-| **`S12` BSGS構築** | `116.3 µs` (1,318関係) | **`13.7 µs` (85関係)** | `253.1 µs` | **8.5倍高速化（対GAP 18.5倍高速）** |
-| **`S24` BSGS構築** | `2,954.2 µs` (29,318関係) | **`72.2 µs` (319関係)** | `2,677.5 µs` | **40.9倍高速化（対GAP 37.1倍高速）** |
-| **`A16` BSGS構築** | `488.3 µs` (6,645関係) | **`67.7 µs` (143関係)** | `398.6 µs` | **7.2倍高速化（GAPへの敗北を逆転し5.9倍高速）** |
-| **`S8^3` BSGS構築** | `743.3 µs` (4,736関係) | **`56.8 µs` (417関係)** | `393.0 µs` | **13.1倍高速化（対GAP 6.9倍高速）** |
-| **`C257` 深い所属判定** | `5,812 ns` | **`146 ns`** | `14,919 ns` | **39.8倍高速化（対GAP 102倍高速）** |
-| **`A16` 非接頭辞安定化群** | `746.3 µs` | **`45.8 µs`** | `18.3 µs` | **16.3倍高速化**（まだGAPが2.5倍速い） |
-| **`edgeless-10` グラフ探索** | `4,069.0 µs` | **`114.2 µs`** | — | **35.6倍高速化**（ただし葉数が `10` → `46` に増加） |
-
-### 特に高く評価できる設計変更
-1. **真の増分Schreier–Sims ([crates/caylex-bsgs/src/lib.rs](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-bsgs/src/lib.rs#L106-L131), [390-417行目](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-bsgs/src/lib.rs#L390-L417))**:
-   * [`Level::add_generator`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-bsgs/src/lib.rs#L106-L131) が既存のSchreier木の代表元を変えずに新しい辺のみをBFS展開し、`checked: Vec<usize>` カーソルで検査済みペアの再検査を完全に排除できています。
-   * レベル $i$ から生じたSchreier残余を `i + 1..=depth` にのみ追加する不変条件（[409行目](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-bsgs/src/lib.rs#L409)）と、`level.generators` に片方向のみを入れてBFS時に逆元辺も辿る設計（[117-118行目](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-bsgs/src/lib.rs#L117-L118)）により、`S24` のSchreier候補数が `29,318` → `319`（**約1/92**）に激減しています。
-2. **`Partition` のZero-Alloc化と単方向リスト化 ([crates/caylex-backtrack/src/lib.rs](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-backtrack/src/lib.rs#L24-L168))**:
-   * `next: Vec<usize>` によるセル境界の連結リスト化、`Undo::Swap` の廃止、[`SparseSet`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-backtrack/src/lib.rs#L186-L209) を用いた [`Scratch`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-backtrack/src/search.rs#L70-L94) により、ホットループ内のヒープ確保と $O(n)$ ゼロクリアが排除されています。
-3. **BSGS非依存の [`caylex-backtrack`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-backtrack/src/lib.rs) と [`caylex-search`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-search/src/lib.rs) の分離**:
-   * 探索中のBSGS再構築が完全に排除され（`group_rebuilds = 1`）、[`OrbitPartition`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-backtrack/src/orbits.rs#L6-L13) のSmall-to-Large併合による $O(1)$ 判定に置き換わっています。
+| **`C14` 推移群の交差 (`intersection`)** | `1,000` ノード上限破綻 | **`41` ノード / `1` 葉 (`68.2 µs`)** | — | **P0解決（指数爆発を克服・IPCゼロ）** |
+| **`C14` 推移群の正規化群 (`normalizer`)** | `3,000` ノード上限破綻 | **`56` ノード / `3` 葉 (`51.7 µs`)** | — | **P0解決（Orbital双方向整合による枝刈り）** |
+| **`C257` BSGS構築 / 保持メモリ** | `55.8 µs` / `536,668 B` | **`19.7 µs` / `10,332 B`** | `114.7 µs` | **メモリ 1/52 に削減・対GAP 5.8倍高速** |
+| **`S12` / `S24` 所属判定 (`membership`)** | `68 ns` / `73 ns` | **`17 ns` / `22 ns`** | `426 ns` / `845 ns` | **3.3〜4.0倍高速化（対GAP 25〜38倍高速）** |
+| **`C257` 深い所属判定（正例 / 混合）** | `132 ns` / `116 ns` | **`75 ns` / `58 ns`** | `17,853 ns` / `16,181 ns` | **約2倍高速化（対GAP 238〜279倍高速）** |
+| **`edgeless-10` 空グラフ探索** | `114.5 µs` (`175`節/`46`葉) | **`42.1 µs` (`55`節/`10`葉)** | — | **2.7倍高速化・理論最小葉数 `10` に収束** |
+| **`colors1024` 多色有向グラフ構築/解析** | `819 µs` / `27,927 µs` (`1.07 MB`) | **`36.7 µs` / `625 µs` (`17.7 KB`)** | — | **構築22倍・解析45倍高速化、メモリ 1/60** |
+| **スレッド安全性と並列化** | `RefCell` により `!Sync` | **`Refiner: Send + Sync` + [`analyze_parallel`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-graph/src/lib.rs#L262)** | 単一スレッド | **Vole/GAPに不可能なマルチスレッド共有を達成** |
 
 ---
 
-## 2. 今回の改善で新たに露呈した課題・残存ボトルネック（厳格監査）
+## 2. 【厳格監査：アルゴリズム・実装面】Version 3 に残る6つの技術的課題と性能回帰の真因
 
-改善後のコードと実測データを精査すると、**5つの重大な課題（うち2つは性能・メモリの回帰、3つはスケーラビリティの限界）** が見つかりました。
+コードと実測データを厳しく精査すると、**「なぜ一部のベンチマーク（`D128`, `S8^3`, `regular-12`, `grid-4x4`）で速度回帰が起きたのか」**の明確な原因と、**中〜大規模問題で破綻し得るアルゴリズム上のボトルネック**が6点浮かび上がります。
 
 ---
 
-### 【課題1 / 最重要】`caylex-search`: [`GroupRefiner`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-search/src/lib.rs#L37-L63) と [`NormalizerRefiner`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-search/src/lib.rs#L227-L270) が深さ1以降で一切分割を行わない（推移群で $O(n!)$ 爆発）
+### 【技術課題1 / 最重要】[`GroupRefiner`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-search/src/lib.rs#L65) と [`NormalizerRefiner`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-search/src/lib.rs#L326) が `Partition` のセル自体を分割しないため、推移群で RBase 長が常に $n-1$ まで伸びる
 
-* **該当箇所**: [`GroupRefiner::refine`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-search/src/lib.rs#L55-L57)、[`NormalizerRefiner::refine`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-search/src/lib.rs#L245-L247)
+* **該当箇所**: [`Search::build_rbase`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-backtrack/src/search.rs#L487-L527)、[`GroupSession::prepare`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-search/src/lib.rs#L108-L115)、[`GroupSession::filter_candidates`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-search/src/lib.rs#L116-L147)
+* **問題の本質**:
+  * 現在の実装は、左RBase構築時（[`build_rbase`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-backtrack/src/search.rs#L487)）には静的な `GroupRefiner::refine`（深さ0の軌道ラベルのみ）しか呼ばず、RBase確定後に `filter_candidates` で分岐候補をマスクしています。
+  * その結果、推移群（たとえば位数14の巡回群 $C_{14}$）では、1点 $b_0 = 0$ を個別化しても `Partition` の残り13点が一切分割されず、**本来なら基底長 `1`（$G_0 = \{1\}$）で終わるはずの群に対して、RBaseが長さ $n - 1 = 13$（$B = (0, 1, \dots, 12)$）まで無理やり延長**されています。
+* **引き起こされる3つの深刻な問題**:
+  1. **$n > 256$ の推移群で即座に `DepthLimit` エラーになる**:
+     * たとえば $C_{300}$（位数300の正則巡回群、BSGSの段数はたった1段）に対して `intersection` や `normalizer` を呼ぶと、RBaseが深さ299まで作られようとするため、既定の `depth_limit: 256`（[`SearchConfig::default`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-backtrack/src/search.rs#L84)）を超えて **`Error::DepthLimit` で失敗**します。
+  2. **準備フェーズの $O(n^2)$ メモリ・時間コスト**:
+     * RBase長が $n-1$ になるため、[`RBase::partitions`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-backtrack/src/trace.rs#L86) と [`GroupSession::labels`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-search/src/lib.rs#L110-L112) が深さごとに長さ $n$ のベクタを生成し、$\Theta(n^2)$ のヒープ確保とUnion-Find走査を行っています。
+  3. **毎ノードでの `HashMap` 挿入と深さ $n$ の無駄な下降**:
+     * `C14-intersection` で解は単位元1つだけなのに `41` ノードも訪問しているのは、深さ1で残りの候補が1通りに決まっているにもかかわらず、深さ13の葉まで1点ずつ個別化しながら降りているためです。さらにその各深さで [`GroupSession::filter_candidates`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-search/src/lib.rs#L129-L139) が `HashMap<(usize, u32), i32>` に $2n$ 回挿入しています。
+* **解決策**:
+  * **動的セル分割の `refine` への統合**: 左側（`Side::Left`）では現在の個別化プレフィックスに対応する点安定化群 $G^{(d)}$ の軌道ラベル `labels[d][v]` で `Partition` を直接分割し、右側（`Side::Right`）では [`PrefixSifter`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-bsgs/src/lib.rs#L889) の逆代表元 $r^{-1}$ で引き戻した軌道ラベル `labels[d][r_inv[y]]` で `Partition` を直接分割します。
+  * これにより、$C_{14}$ は点 `0` を個別化した瞬間に全セルがサイズ1（離散分割）になり、**RBase長は `13` → `1`、訪問ノード数は `41` → `3`、`HashMap` も不要**になります。
+
+---
+
+### 【技術課題2 / 重要】`S8^3`（+38%遅化）・`A16-nonprefix-stabilizer`（+15%遅化）・`D128`（+62%遅化）の BSGS 性能回帰の真因
+
+Version 3 で `C257` や `S12`/`S24` が高速化した一方、`D128` と `S8^3` と `A16-nonprefix-stabilizer` が遅くなった原因は、[`crates/caylex-bsgs/src/lib.rs`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-bsgs/src/lib.rs) の以下の2箇所にあります。
+
+1. **[`PermutationGroup::seed`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-bsgs/src/lib.rs#L477-L496) が、上段の基底点を動かさない生成元まで無条件に `levels[0]` に追加している**:
+   ```rust
+   // crates/caylex-bsgs/src/lib.rs:483-494
+   let first = if depth > 0 {
+       if !self.strong.contains(&id) && !self.strong.contains(&self.arena.inverse(id)) {
+           self.strong.push(id);
+       }
+       if Arc::make_mut(&mut self.levels[0]).add_generator(id, &self.arena) {
+           self.stats.orbit_extensions += 1;
+       }
+       1
+   } else {
+       0
+   };
+   self.insert_residue(residue, first, depth)?;
+   ```
+   * **何が起きているか**: `S24` のように第2生成元 $g_1 = (0\ 1)$ が `levels[0]`（$b_0 = 0$）で実際に `strip` されて密な残余に変わった場合は、元の疎な $g_1$ を `levels[0]` に入れ、残余を `1..=depth` に入れるのが有効です。
+   * **しかし**、`S8^3` のように第2・第3ブロック $\{8..15\}, \{16..23\}$ のみを動かす生成元や、[`rebased`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-bsgs/src/lib.rs#L676-L695) で既存の強い生成系 `self.strong`（下段の基底点しか動かさない生成元が多数含まれる）を投入する場合、それらは **`levels[0..depth]` の基底点を一切動かさずに（一度も `strip` されずに）素通りして `depth > 0` に到達**します。
+   * このとき `residue` は元の生成元 `id` と完全に同一であるにもかかわらず、上記コードは **`id` を `levels[0]` に入れ、かつ同じ置換を `1..=depth` にも入れています**。つまり「段 `i` の基底点を固定する生成元は段 `0..i` に入れない」というせっかくの不変条件が `seed()` で壊れており、`rebased`（`A16-nonprefix-stabilizer`）や `S8^3` で上段の生成元数が水増しされています。
+   * **修正法**: `sift` が「最初に `image != level.base` となって `strip` が発生した段 `first_moved_level`」を返すようにし、一度も `strip` されずに `depth` に達した場合は `insert_residue(residue, depth, depth)` のみを呼ぶ（`0..depth` には一切入れない）だけで解決します。
+2. **[`Level::compact_cache`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-bsgs/src/lib.rs#L238-L262) が構築完了時に `inverse` テーブルを全行再アロケーション＆メモリコピーしている**:
+   * `D128` の構築時間が `90.6 µs` → `147.0 µs` に増えた主因は、`grow_cache` で128 KiBのテーブルを作った直後に、`finish_storage()` の `compact_cache()` で**もう一度新しい `Vec<u32>`（約63 KiB）をヒープ確保して1行ずつコピー**しているためです。
+   * `forward` は `Vec::new()` でドロップするだけでよく、`inverse` は最初から `grow_cache` 時に深さ2以上の点のみ格納（またはインプレースでコンパクション）すれば、余分なヒープ確保とコピーを完全にゼロにできます。
+
+---
+
+### 【技術課題3 / 重要】無向グラフ `regular-12`（2.3倍遅化）・`grid-4x4`（1.45倍遅化）の回帰原因
+
+ノード数が同じ（または減っている）にもかかわらず、小規模無向グラフの実行時間が `16.3 µs` → `37.5 µs` に増えた原因は、[`caylex-backtrack`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-backtrack/src/search.rs) に追加された3つの固定オーバーヘッドです：
+
+1. **全深さ・全ノードでの冗長な [`split_by_labels(p, &self.colors, 0)`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-graph/src/lib.rs#L168) 走査**:
+   * [`Graph::refine`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-graph/src/lib.rs#L168)、[`ColoredDigraph::refine`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-graph/src/colored.rs#L139)、[`SetRefiner::refine`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-search/src/lib.rs#L201) 等は、初期頂点色 `self.colors` による分割を**探索木のすべてのノードで毎回実行**しています。
+   * 静的な頂点色は根ノード（`frontier.is_none()` のとき）で一度分割すれば、深さ1以降では絶対にそれ以上セルを分割しません。`if ctx.is_root() { ctx.split_by_labels(...) }` に制限するだけで、深さ1以降の全セル走査が消えます。
+2. **無向グラフ探索でも [`Scratch::new`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-backtrack/src/search.rs#L131-L132) が多色グラフ用の `colored_counts: HashMap` と `signatures: Vec<Vec<(u64, u32)>>`（$n$ 個のベクタ）を毎回初期化・クリアしている**:
+   * `signatures` は `refine_colored_csr` が初めて呼ばれたときに遅延初期化（Lazy Init）すべきです。
+3. **Canonical探索（`self.canonical == true`）では使わない [`self.reference_partitions.push(self.partition.cell_assignment())`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-backtrack/src/search.rs#L538-L541) を最初の枝の各深さで毎回クローン確保している**:
+   * `reference_partitions` は `!self.canonical && self.config.dynamic_constraints` のとき（[`build_rbase`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-backtrack/src/search.rs#L494) 内）でのみ必要であり、[`visit`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-backtrack/src/search.rs#L538) 内の `if self.rbase.is_none()` でのクローンは完全に不要です。
+
+---
+
+### 【技術課題4 / 中程度】[`NormalizerSession::filter_candidates`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-search/src/lib.rs#L484-L525) の毎ノード $O(d^2)$ 再計算
+
+* **該当箇所**: [`crates/caylex-search/src/lib.rs` 488-499行目](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-search/src/lib.rs#L488-L499)
 * **問題点**:
-  * [`GroupRefiner::new`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-search/src/lib.rs#L43-L49) は構築時に一度だけ群 $G$ 全体の軌道ラベル `self.colors` を計算し、`refine` では毎回その静的な `self.colors` で分割するだけです。
-  * もし $G, H \le S_n$ が**推移群（transitive group）**（例：巡回群 $C_n$、二面体群 $D_n$、交代群 $A_n$ など）であれば、`self.colors` はすべて `0`（単一軌道）になります。
-  * その結果、探索木で頂点を個別化（individualize）しても、**`GroupRefiner::refine` は深さ $1 \dots n$ で完全にNo-op（何もしない）** になり、葉に到達して初めて `contains_with_workspace` で棄却します。
-  * たとえば $n = 14$ で位数 $14$ の2つの推移群 $G, H$（共通部分が自明群 $\{1\}$）に対して `intersection(&g, &h)` を呼ぶと、枝刈りが一切効かず **$14! = 871\text{億}$ 個の葉を全探索しようとして `SearchLimit` で破綻**します。
-* **本来のRust×BSGS統合設計（Leon / Voleの `InGroup` 相当）**:
-  * Caylexは同一メモリ空間に [`PermutationGroup`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-bsgs/src/lib.rs#L299) を持っています。
-  * `RBase` の構築時に固定点列 $B = (b_0, \dots, b_{k-1})$ が決まったら、[`group.rebased(&rbase.points)`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-bsgs/src/lib.rs#L554) を1回呼ぶだけで、探索木の深さ $d$ とBSGSのレベル $d$ を一致させられます。
-  * 探索木の深さ $d$ で左側の基底点 $b_d$ が右側の点 $y_d$ に写るとき、それまでの部分写像をBSGSの横断元でsiftした剰余 $u$ について **$y_d^{u^{-1}} \in \text{levels}[d].\text{orbit}$ でなければその場で枝刈り（`return false`）** でき、さらに点安定化群 $G^{(d+1)}$ の軌道（またはSchreierグラフ）で残りのセルを細分化できます。これを入れて初めて、GAPやVoleに匹敵・凌駕する部分群探索エンジンになります。
+  * 各ノードで `self.rollback(0)` を呼び、`ctx.left_prefix` の全ペア $(i, j)$ について2重ループ $O(d^2)$ で orbital 対応表 `self.forward` / `self.inverse` を一から再構築しています。
+  * [`PrefixSifter`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-bsgs/src/lib.rs#L918-L924) と同様に、前回の `right_prefix` との共通プレフィックス `common` までだけ `rollback` し、増分された深さだけを登録するようにすれば、ノードあたりの前処理が $O(d^2)$ → **$O(d)$** に削減されます。
 
 ---
 
-### 【課題2 / 重要】`caylex-bsgs`: `Transversals` の無条件永続保持によるメモリ86倍膨張と、`S24` / `A16` 所属判定の2.4〜2.9倍の速度回帰
+### 【技術課題5 / 中程度】[`RefinementContext::refine_colored_csr`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-backtrack/src/search.rs#L278-L358) の `HashMap` ボトルネック
 
-* **該当箇所**: [`Level::grow_cache`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-bsgs/src/lib.rs#L135-L169)、[`PermutationGroup::refresh_caches`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-bsgs/src/lib.rs#L418-L438)、[`Level::strip`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-bsgs/src/lib.rs#L194-L212)
-* **実測データに表れている回帰**:
-  1. **`C257` の構築時間とメモリ**:
-     * 構築時間が `30.8 µs` → **`50.9 µs` に悪化**し、`storage_bytes_lower_bound` が `6,228 B` → **`536,668 B`（86倍）** に膨張しています（[review-comparison-2026-11-08.json](file:///c:/Users/feruy/Desktop/Caylex/docs/validation/review-comparison-2026-11-08.json#L44-L53)）。
-     * 原因1: 以前は「非木辺のSchreier候補数が少ない場合はキャッシュを作らない」分岐がありましたが、新コードの [`refresh_caches`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-bsgs/src/lib.rs#L418-L438) は非木辺がたった1本しかない $C_{257}$ でも $257 \times 257 \times 2 \times 4 = 528\text{ KiB}$ のテーブルを無条件に構築しています。
-     * 原因2: **`cache.forward`（前向き横断元テーブル、全体の半分＝264 KiB）は構築完了後の `contains()` / `sift()` では一切使われない**にもかかわらず、`Level` 内に永続保持されています。
-  2. **`S24` と `A16` の所属判定（`membership`）の悪化**:
-     * `S24` の所属判定が `51 ns` → **`121 ns`（2.4倍悪化）**、`A16` が `40 ns` → **`115 ns`（2.9倍悪化）** しています（[gap-comparison-review-2026-11-08.json](file:///c:/Users/feruy/Desktop/Caylex/docs/validation/gap-comparison-review-2026-11-08.json#L56-L86)）。
-     * 原因: [`seed`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-bsgs/src/lib.rs#L381-L389) で第1生成元 $g_0 = (0\ 1\ \dots\ 23)$ を入れた時点で `levels[0].orbit` のサイズが24に達するため、第2生成元 $g_1 = (0\ 1)$ が `levels[0]` でsiftされてしまい、**元の疎な生成元 $g_1 = (0\ 1)$ ではなく密な残余 $g_1 g_0^{-1}$ が深さ1に追加**されます。その結果、各レベルのSchreier木が深くなり、かつ `sift` 時に `query` が浅いレベルで単位元に落ちず全23レベルで `strip` の配列書き換えが走っています。
-     * さらに、[`sift`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-bsgs/src/lib.rs#L249-L258) において、浅い木（たとえば `edge` 1本で `base` に到達する点）では `arena` 上の生成元1つを参照する方が、各レベル固有の巨大な `cache.inverse`（`S24` で計28.7 KiB）を辿るよりもL1キャッシュヒット率が高くなります。
-
----
-
-### 【課題3 / 重要】`caylex-backtrack`: 非RBase枝（Coset探索）での「1解発見時の早期バックトラック」が欠落している
-
-* **該当箇所**: [`Search::visit`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-backtrack/src/search.rs#L331-L407)
-* **実測データに表れている現象**:
-  * [review-comparison-2026-11-08.json](file:///c:/Users/feruy/Desktop/Caylex/docs/validation/review-comparison-2026-11-08.json#L105-L113) の `edgeless-10`（$S_{10}$）において、訪問ノード数が `55` → **`175`**、訪問葉数が `10` → **`46`（$\binom{10}{2} + 1$）** に増えています。
-* **原因**:
-  * バックトラック探索において、RBase（第1分岐の列 `self.prefix == rbase.points[..depth]`）上のノードは安定化群列 $G^{(d)}$ の「Special Node」です。
-  * Special Node（深さ $d$）において2番目以降の分岐候補 $c$ に進んだ部分木（`on_rbase == false`）の目的は、**「$b_d$ を $c$ に写す剰余類代表元（coset representative）を1つ見つけること（およびCanonical探索では `best` を更新し得る枝だけを見ること）」** です。その剰余類内の他の元は、すでにRBase経路で発見された安定化群 $G^{(d+1)}$ の生成元との積ですべて生成されるため、探索する必要がありません。
-  * Voleの [`simple_search_recurse`](file:///c:/Users/feruy/Desktop/Caylex/.reference/vole/rust/src/vole/search/mod.rs#L190-L194) にある以下の短絡帰還が現在の [`Search::visit`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-backtrack/src/search.rs#L382-L404) にはありません：
-    ```rust
-    // Vole: RBase上から外れた部分木で解が1つ見つかったら、直ちにRBase上の分岐ノードまで戻る
-    if !first_branch_in && ret != SolutionFound::None {
-        state.restore_state();
-        return ret;
-    }
-    ```
-  * また、深さ $d$ で発見された生成元をその深さの `frame.orbits` に反映すれば、`edgeless-10` の葉数は理論最小値の **10葉**（RBase 1葉 + 各深さの互換 9葉）に収束します。
-
----
-
-### 【課題4 / 中程度】`caylex-backtrack`: [`refine_csr`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-backtrack/src/search.rs#L152-L193) の全セル再投入と [`Tracer::rollback`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-backtrack/src/trace.rs#L68-L83) の $O(|T|)$ 再比較
-
-1. **[`RefinementContext::refine_csr`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-backtrack/src/search.rs#L159-L160) と [`Search::refine`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-backtrack/src/search.rs#L261-L285) の重複走査**:
-   * `refine_csr` が呼ばれるたびに `self.scratch.queue.extend(p.cells())` で**既存の全セル**をキューに投入しています。さらに `Search::refine` の外側の `loop` が「セル数が増えなくなるまで」回るため、`refine_csr` 内部のキューが空になって不動点に達した後、**必ずもう1周 `r.refine()` が呼ばれて全セル・全辺をもう一度走査**しています。
-   * 頂点を1つ `individualize` した直後は、すでに前回の不動点で等分割（equitable）だったグラフに対しては「新しく分割されたセル」だけを初期splitterキューに入れれば十分です（ただしトレースの一貫性を保つため、単一Refiner時や新設セル追跡時に無駄な2周目を省く設計が望ましいです）。
-2. **[`Tracer::rollback`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-backtrack/src/trace.rs#L68-L83) のスライス全比較**:
-   * バックトラックのロールバックごとに `self.current == t[..self.current.len()]` と `self.current[..common].cmp(&best[..common])` という **$O(\text{trace\_len})$ のベクタ比較**を行っています。
-   * `symmetry_possible` は単調減少（一度 `false` になったら子孫ではずっと `false`）なので、探索フレームに `(trace_mark, symmetry_possible)` を保存すれば $O(1)$ で復元できます。`best` が部分木内で更新された場合でも、更新された `best` は現在の `self.current[..mark]` を必ずプレフィックスとして共有しているため、ロールバック時点（`mark`）での `canonical_cmp` は常に `Ordering::Equal` になり、スライス再比較は一切不要です。
-
----
-
-### 【課題5 / 中程度】`caylex-graph`: [`ColoredDigraph`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-graph/src/lib.rs#L227-L313) の色別CSR分割による $O(C \cdot n)$ メモリ消費
-
-* **該当箇所**: [`ColoredDigraph::new`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-graph/src/lib.rs#L232-L260)、[`CentralizerRefiner::new`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-search/src/lib.rs#L202-L214)
+* **該当箇所**: [`crates/caylex-backtrack/src/search.rs` 297-313行目](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-backtrack/src/search.rs#L297-L313)
 * **問題点**:
-  * 辺の色ごとに独立した `(u32, Csr, Csr)` を生成しているため、色数が $C$ のとき長さ $n+1$ の `offsets: Vec<usize>` が **$2C$ 本** 確保されます。
-  * また [`ColoredDigraph::refine`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-graph/src/lib.rs#L300-L311) でも色ごとに別々に `refine_csr`（全セルのキュー投入＋走査）を $2C$ 回呼び出しています。
-  * 1つのCSR配列に `(neighbor: u32, color: u32)`（または並列配列 `neighbors: Vec<u32>`, `edge_colors: Vec<u32>`）を持たせれば、`offsets` は出辺・入辺の2本だけで済み、1パスの走査で全色分のハッシュ／カウントを集計できます。
+  * `colors1024-analyze` は1ノード・1葉・1,024辺の精製1回に `625 µs`（1辺あたり約 `610 ns`）かかっています。
+  * 原因は302行目の `*self.scratch.colored_counts.entry((w, color)).or_default() += 1;` で、1辺ごとに標準 `HashMap`（SipHash）を叩いているためです。
+  * `colored_counts: HashMap` を使わず、`self.scratch.signatures[w].push((color, 1))` と直接ベクタに追記し、311行目の `signatures[v].sort_unstable()` の直後に同じ `color` の連続要素をインプレースで合算（`dedup_by` 相当のRun-Length集約）すれば、**ハッシュ計算が完全にゼロになり、定数倍がさらに5〜10倍高速化**します。
 
 ---
 
-## 3. Vole および GAP の構造的欠点と、Caylex が搭載すべき差別化機能
+### 【技術課題6 / 軽微】[`ColoredDigraph::append_code`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-graph/src/colored.rs#L145-L167) の毎葉アロケーション
 
-現行の `.reference/vole` の実装および GAP 4.16.1 のアーキテクチャを監査すると、両者には設計上の明確な欠点・不在機能が存在します。Caylex は**「単一プロセス・Pure Rust（`unsafe` 禁止）・BSGSとグラフ精製バックトラックの同一メモリ空間統合」**という独自の強みを活かし、以下の欠点を解消・凌駕する機能を搭載すべきです。
-
----
-
-### 3.1 Vole の構造的欠点・制限事項（コード監査に基づく）
-
-1. **Rust側にBSGSを持たず、群制約のたびにGAPサブプロセスへJSONパイプ通信（IPC）する致命的ボトルネック**
-   * **根拠箇所**: [`GapRefiner::generic_refine`](file:///c:/Users/feruy/Desktop/Caylex/.reference/vole/rust/src/vole/refiners/gaprefiner.rs#L73-L81)、[`GapRefiner::check`](file:///c:/Users/feruy/Desktop/Caylex/.reference/vole/rust/src/vole/refiners/gaprefiner.rs#L196-L198)、[`GapRefiner::Backtrack`](file:///c:/Users/feruy/Desktop/Caylex/.reference/vole/rust/src/vole/refiners/gaprefiner.rs#L223-L230)
-   * **欠点**: VoleのRustエンジンはグラフと集合/タプルのRefinerしかネイティブ実装しておらず、Schreier–Sims（BSGS）を一切持っていません。そのため、群所属（`InGroup`）や正規化群（`Normaliser`）を扱う際は、探索木の**各ノードの精製（`begin`/`fixed`/`changed`）・葉の検査（`check`）・バックトラック（`save_state`/`restore_state`）のたびにGAPプロセスへJSON文字列をパイプ送受信**しています。
-   * これにより、① GAP環境なしでは単体ライブラリとして動作しない、② ノードごとにIPCとシリアライズの巨大なオーバーヘッドが発生する、という構造的限界があります。
-2. **`VoleFind.Canonical` における生成元指定群（`InGroup`）やTransporter併用の禁止**
-   * **根拠箇所**: [`interface.gi` 114-143行目](file:///c:/Users/feruy/Desktop/Caylex/.reference/vole/gap/interface.gi#L114-L143)
-   * **欠点**: Voleは正準化（`VoleFind.Canonical`）において、`Constraint.InGroup(H)` や `LargestMovedPoint`、さらにはTransporter制約を追加引数に渡すことを明示的にエラーとして拒否しています。また、Caylexの現在の [`canonical_search`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-backtrack/src/search.rs#L482-L498) も対称群 $S_n$ 全体での構造正準化に限定されており、「与えられた部分群 $G \le S_n$ の作用のもとでの正準代表元（$G$-軌道正準化）」を直接求める機能がありません。
-3. **拡張領域（Extended Domain）における重複グラフ排除の未完成**
-   * **根拠箇所**: [`GapRefiner::generic_refine` 111-120行目](file:///c:/Users/feruy/Desktop/Caylex/.reference/vole/rust/src/vole/refiners/gaprefiner.rs#L111-L120)
-   * **欠点**: Voleは集合族（`SetSet`）やGAPからの動的グラフ返却時に分割の領域を拡張（`extend_partition`）して補助頂点を追加しますが、`gaprefiner.rs` 内のコメント（`/* Have to accept all graphs (for now), as we graphs can have ordering of the extra vertices, while being "the same" */`）にある通り、補助頂点の並び順の違いによりハッシュ重複排除（`seen_results`）が機能せずコメントアウトされており、同一構造のグラフが探索中に重複追加され続ける欠点があります。
-4. **`Rc` と単一通信パイプへの依存によるシングルスレッド制限（`!Send`, `!Sync`）**
-   * **根拠箇所**: [`simple.rs`](file:///c:/Users/feruy/Desktop/Caylex/.reference/vole/rust/src/vole/refiners/simple.rs#L9-L14)
-   * **欠点**: Voleはデータ構造に `Rc` を多用し、かつ単一のGAP通信チャネルに依存するため、マルチスレッドでの並列バックトラック探索や大量グラフの並列バッチ処理が不可能です。
+* **該当箇所**: [`crates/caylex-graph/src/colored.rs` 148-166行目](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-graph/src/colored.rs#L148-L166)
+* **問題点**:
+  * 正準化探索の各葉で `position: Vec<u32>` と `edges: Vec<(u32, u32, u32)>` を毎回ヒープ確保してソートしており、また1辺あたり `u64` を3ワード（24バイト）出力しています。$(a, b)$ を1つの `u64` にパック（`((a as u64) << 32) | (b as u64)`）すればコード長とソートコストを33%削減できます。
 
 ---
 
-### 3.2 GAP の構造的欠点・不在機能
+## 3. 【実用面の厳格評価】実戦投入・ユーザー体験（API / CLI / 応用）から見た課題
 
-1. **標準カーネル単体ではグラフ同型・正準化・有向グラフ精製を持たず、外部C/C++/Rustバイナリの継ぎ接ぎに依存**
-   * GAP本体にはグラフのPartition Backtrackがなく、グラフ同型や高度なバックトラックには `Digraphs`（C言語の `bliss`/`nauty`）、`Ferret`（C++）、`Vole`（Rust）を別途ビルド・連携させる必要があります。Windows環境やWasm、組込用途での単一バイナリ配布が極めて困難です。
-2. **深いSchreier木の所属判定（Sift）の遅さと、確率的Schreier–Simsへの依存**
-   * GAPのSchreierベクトルは毎回木をルートまで辿って置換積を計算するため、深い木（`C257` など）の所属判定で **`14.9 µs`（Caylexの `146 ns` と比べて約102倍遅い）** かかります。また高次数では高速化のため乱択アルゴリズム（`random` オプション）に頼ることが多く、決定論的な再現性と最悪ケース保証が犠牲になりがちです。
-3. **探索の安全なリソース制限・中断機構と、ハッシュ可能な正準証明書（Canonical Certificate）の欠如**
-   * GAPは単一巨大ヒープと独自GCで動作するため、「ノード数上限・深さ上限で安全に打ち切って `Result` で返す」機構や、グラフ・組合せ構造の正準形をそのまま `HashMap` / DB のキーとして保存できるコンパクトなバイナリ証明書（Caylexの `canonical_code: Vec<u64>`）を標準提供していません。
+アルゴリズムの正確性・速度だけでなく、**「数学者・アルゴリズムエンジニア・化学/組合せ最適化のユーザーが実際にCaylexをライブラリやCLIとして使うとき」**の実用面から評価すると、以下の4点が不足しています。
 
 ---
 
-### 3.3 Vole / GAP の欠点を突き、両者を凌駕するために Caylex に追加すべき機能
+### 【実用課題A / 最重要】「部分群 $G \le S_n$ 内での相対正準化」と「グラフ×群制約の合成API（および `ColoredDigraphTransporter`）」の不在
 
-| 機能カテゴリ | 搭載すべき具体機能 | 解決する Vole / GAP の欠点・優位性 |
-| :--- | :--- | :--- |
-| **① ゼロIPC・BSGS直結の動的群Refiner** | **[`GroupRefiner`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-search/src/lib.rs#L62) / [`NormalizerRefiner`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-search/src/lib.rs#L252) の深さ同期BSGS化**<br>RBase確定時に `group.rebased(&rbase.points)` を1回構築し、探索深さ $d$ ごとに (a) 部分写像の横断元siftによる即時枝刈り、(b) 安定化群 $G^{(d)}$ の軌道・Schreier有向グラフによる動的セル分割をインプロセスで実行する。 | **Vole最大の欠点（GAPとのIPC通信）を完全解消**。プロセス間通信ゼロ・同一L1/L2キャッシュ内で群の軌道精製とグラフ精製が融合し、推移群の交差・正規化群でも $O(n!)$ 爆発を防ぐ。 |
-| **② 部分群 $G \le S_n$ 相対正準化 & Coset完全対応** | **`canonical_in_group(group, refiners)` および `coset_search` の統合提供**<br>対称群 $S_n$ 全体だけでなく、任意の置換群 $G \le S_n$（または複数の群の交差）の作用のもとでの構造（グラフ・集合・タプル）の正準代表元と安定化群を同時に求めるAPIを追加する。また `intersection` 等の結果として代表元＋部分群の組（右剰余類 `RightCoset`）を直接扱えるようにする。 | **Voleがエラーとして拒否する「`InGroup` 制約付きの正準化」をネイティブ実現**。対称性を持つ代数系や化学異性体・符号理論における「許容変換群 $G$ の下での同値類代表元」を単一APIで計算可能になる。 |
-| **③ 順序非依存の集合族・分割Refiner（ハイパーグラフ対応）** | **`SetSetRefiner`（集合の集合）・`SetTupleRefiner`・`PartitionRefiner`（順序付き/無順序分割の安定化・輸送）**<br>Voleのように補助頂点の順序揺れでハッシュが壊れる動的グラフ追加ではなく、二部グラフCSR（元の頂点 $\leftrightarrow$ ブロック頂点、ブロック頂点はサイズ等で初期色分け）を静的に構築して同時に等分割精製する。 | **Voleの `gaprefiner.rs` にある拡張領域の重複グラフ問題を回避**しつつ、ブロック系（Block System）・ハイパーグラフ・組合せデザイン（BIBD等）の同型判定と安定化群計算をPure Rustで完結させる。 |
-| **④ 完全 `Send + Sync` 化と並列探索 / バッチ処理** | **`Refiner` トレイトからの内部可変性（`RefCell`）排除と並列探索**<br>[`GroupRefiner`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-search/src/lib.rs#L65) 内の `RefCell<MembershipWorkspace>` を探索エンジン側の [`Scratch`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-backtrack/src/search.rs#L70) に移動し、全 `Refiner` と `PermutationGroup`（すでに `Arc` ベース）を完全 `Send + Sync` にする。その上でRBaseのトップレベル分岐の並列探索機能を設ける。 | **Vole（`Rc`＋単一パイプ）やGAP（シングルスレッドGC）では不可能なマルチコア並列化**を実現。数千個のグラフの並列正準化や、巨大対称群での分岐探索がコア数に比例してスケールする。 |
-| **⑤ 生成元積への分解（Factorization / SLP）とSGS簡約** | **Schreier木を用いた元の語表現（Word / Straight-Line Program）抽出とJerrumフィルタ**<br>`contains()` だけでなく、群の元 $g \in G$ を入力生成元の積（またはSLP）として具体的に書き下す `factorize(&self, p)`（ルービックキューブ等のパズル解法や構成的群論に直結）と、各段の生成元数を最大 $n-1$ 個に抑えるJerrumフィルタを追加する。 | GAPでもSLP抽出は重く、Voleにはそもそも存在しない機能。**「所属するかどうか」だけでなく「どの生成元の列で到達できるか（最短に近い構成的証明）」**をナノ〜マイクロ秒で返せるようになる。 |
+* **実用上のボトルネック**:
+  1. **部分群 $G \le S_n$ の作用のもとでの正準化（Relative Canonicalization）がない**:
+     * 現在の [`canonical_search`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-backtrack/src/search.rs#L718-L734) は対称群 $S_n$ 全体での正準化のみをサポートし、`GroupRefiner` を渡すとエラーになります。
+     * しかし実用上（分子のキラル異性体判定、結晶対称性、盤面や回路の許容対称群 $G$ 下での同値類代表元計算）では、**「与えられた群 $G \le S_n$ の元だけを作用させて得られる正準形（$G$-Canonical Labeling）」**が最も求められます。
+     * Version 3 で [`PrefixSifter`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-bsgs/src/lib.rs#L889) と [`RefinerSession`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-backtrack/src/search.rs#L54) が完成したため、`canonical_search` 内でアンビエント群 $G$ の `GroupSession` による候補フィルタ（`sifter.allows_next`）を有効化するだけで、**Voleが明示的にエラーとして諦めている「生成元指定群 $G$ 内での正準化」**を簡単に実現できます。
+  2. **`ColoredDigraphTransporter` が存在しない**:
+     * 無向グラフには [`GraphTransporter`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-graph/src/lib.rs#L180) がありますが、[`ColoredDigraph`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-graph/src/colored.rs#L69) には `isomorphism_to` も `ColoredDigraphTransporter` も実装されていません。これでは有向グラフや辺色付きグラフの同型判定・群制約付きTransporter探索ができません。
 
 ---
 
-## 4. 総合優先順位ロードマップ（既存課題の修正 ＋ Vole/GAP凌駕機能）
+### 【実用課題B / 重要】日常的な群論クエリ（全軌道分解・推移性・原始性・生成元分解 Factorization・ランダム元）の不在
 
-現在の回帰・ボトルネック修正と、Vole/GAPに対する決定的な優位性を確立するための機能追加を統合した優先順位は以下の通りです。
+現在の [`PermutationGroup`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-bsgs/src/lib.rs#L359) はBSGSエンジンとして非常に優秀ですが、実用ライブラリとしてユーザーが群を構築した後に呼びたい以下の基本メソッドが欠けています：
 
-| 優先度 | 区分 | 対象クレート | 実装・改善項目 | 期待される効果・Vole/GAPに対する優位性 |
+1. **`orbits(&self) -> Vec<Vec<u32>>` / `is_transitive(&self) -> bool`**:
+   * 1点の軌道 `orbit(point)` はありますが、領域全体の軌道分解や推移性判定（内部の `orbit_labels` 相当）が公開APIにありません。
+2. **`factorize(&self, p: &Permutation) -> Result<Option<Vec<(usize, i32)>>>`（元の生成元積への分解 / Schreier Word）**:
+   * `contains(p)` が `true` のとき、「どの入力生成元をどの順で掛け合わせれば `p` になるか」を返す機能です。パズル解法（ルービックキューブ等）や構成的群論、変換手順の合成において最も実用価値が高い機能です。
+3. **`is_primitive(&self)` / `minimal_block_system(&self)`（ブロック系・非原始性判定）**:
+   * 推移群が保存する非自明な分割（Block System）をAtkinsonのアルゴリズムで $O(n^2)$ で求める機能と、そのブロック系を保存する [`PartitionRefiner`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-search/src/lib.rs)（または集合族 `SetSetRefiner`）があれば、群の構造解析力が一気にGAP水準に引き上がります。
+4. **`random_element(&self, seed_or_rng)`**:
+   * 完成したBSGSの各段の軌道から1点ずつ選んで横断元の積を作ることで、群の元を完全一様かつ $O(k \cdot n)$ でサンプリングできます。
+
+---
+
+### 【実用課題C / 中程度】CLI・入出力の人間工学（サイクル表記入出力、Transporterの全解＝右剰余類返却）
+
+1. **CLI（[`caylex-cli`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-cli/src/main.rs)）が置換のサイクル表記（Cycle Notation）を受け付けない**:
+   * 現在、Rust APIには [`Permutation::from_cycles`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-permutation/src/lib.rs) があるのに、CLIのJSONパーサー（[`permutation()`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-cli/src/main.rs#L29-L31)）は長さ $n$ の1次元配列 `[1, 2, 3, 0]` しか受け付けません。
+   * 次数 $n = 100$ で互換 `(0, 1)` を1つ入力するのに100要素の配列を書くのは実用上困難です。JSON要素が配列の配列 `[[0, 1], [2, 3, 4]]` であれば `from_cycles(degree, ...)` として解釈するフォールバックを入れるだけで、CLIの使い勝手が劇的に向上します。
+2. **CLIの `search` コマンドにグラフ同型・並列解析・複合制約がない**:
+   * CLIでは単一の `operation`（`"intersection"`, `"normalizer"`, `"set_stabilizer"` 等）しか指定できず、[`SearchProblem`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-search/src/lib.rs#L541) の強みである「複数のRefiner（群＋グラフ＋集合＋タプル）の自由な組み合わせ」や「右剰余類（代表元＋安定化群）の一括取得」がCLIから利用できません。
+
+---
+
+## 4. 次のステップへの優先順位（Version 4 ロードマップ）
+
+技術面のボトルネック・回帰解消と、実用面の機能拡充を合わせた優先順位は以下の通りです。
+
+| 優先度 | カテゴリ | 対象 | 実装・改善項目 | 期待される効果 |
 | :--- | :--- | :--- | :--- | :--- |
-| **P0** | **必須修正 + Vole凌駕** | [`caylex-search`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-search/src/lib.rs)<br>[`caylex-backtrack`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-backtrack/src/search.rs) | **インプロセスBSGS直結の動的 [`GroupRefiner`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-search/src/lib.rs#L62) / [`NormalizerRefiner`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-search/src/lib.rs#L252)**<br>RBase構築後に `rebased` でBSGSの基底を探索木に揃え、深さ $d$ ごとの横断元siftによる中間枝刈りと安定化群 $G^{(d)}$ の軌道分割（および軌道グラフ精製）を実行する。 | 推移群での $O(n!)$ 爆発を解消すると同時に、**Vole最大の弱点であるGAPプロセス間通信（IPC）なしのネイティブ群精製**を達成。 |
-| **P1** | **性能・メモリ回帰修正** | [`caylex-bsgs`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-bsgs/src/lib.rs) | **横断元キャッシュの省メモリ化と浅い木の直接走査**<br>構築完了後に不要な `cache.forward` を破棄（または非木辺数に応じた適応的保持）し、浅い木では `cache.inverse` ではなく直接辺を辿る。また `seed` での初期生成元投入順を改善する。 | `C257` のメモリ膨張（86倍）を解消しつつ、`S24` / `A16` の所属判定を `40–50 ns` 台へ回復（**深・浅すべての所属判定でGAPを圧倒**）。 |
-| **P1** | **探索速度改善** | [`caylex-backtrack`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-backtrack/src/search.rs) | **非RBase枝（Coset探索）での1解発見時早期バックトラックと [`Tracer::rollback`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-backtrack/src/trace.rs#L68) の $O(1)$ 化**<br>RBase上から外れた部分木で解が1つ見つかったら直ちにRBase分岐点まで戻る短絡帰還を入れ、トレース巻き戻しのスライス再比較を廃止する。 | `edgeless-10` の葉数が `46` → 理論最小値 `10` に減少し、高対称グラフ・群探索のノード数が激減。 |
-| **P1** | **スレッド安全化** | [`caylex-search`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-search/src/lib.rs)<br>[`caylex-backtrack`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-backtrack/src/search.rs) | **`RefCell<MembershipWorkspace>` の `Scratch` 移管による全 `Refiner` の `Send + Sync` 化**<br>Refinerを完全不変化し、マルチスレッド環境での共有とトップレベル分岐の並列化を可能にする。 | **Vole（`Rc`・単一IPC）やGAP（単一スレッドGC）には不可能なマルチスレッド並列探索・並列バッチ処理**を解禁。 |
-| **P2** | **Vole/GAPにない機能** | [`caylex-search`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-search/src/lib.rs)<br>[`caylex-backtrack`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-backtrack/src/search.rs) | **部分群 $G \le S_n$ の作用下の相対正準化（`canonical_in_group`）と `RightCoset` API**<br>任意の許容群 $G$ 内でグラフ・集合・タプルを正準化する機能と、Transporter探索で1解だけでなく剰余類全体（代表元＋安定化群）を返す機能を追加する。 | **Voleが `VoleFind.Canonical` で禁止している `InGroup` 制約付き正準化**を単一Rust関数で実現。 |
-| **P2** | **表現力拡張** | [`caylex-search`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-search/src/lib.rs)<br>[`caylex-graph`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-graph/src/lib.rs) | **`SetSetRefiner`（集合族 / ハイパーグラフ）・`PartitionRefiner` の実装と [`ColoredDigraph`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-graph/src/lib.rs#L227) の単一CSR統合**<br>二部グラフ表現による順序非依存の集合族・分割Refinerを追加し、多色有向グラフのCSRを1本に統合する。 | **Voleの拡張頂点重複バグを回避**しつつ、ブロック系やハイパーグラフ、多色有向グラフの高速・省メモリ探索を実現。 |
-| **P2** | **GAP逆転** | [`caylex-bsgs`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-bsgs/src/lib.rs) | **隣接基底交換（Sims Base Swap）または浅い生成元優先の [`rebased`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-bsgs/src/lib.rs#L554) 最適化** | 唯一GAPが先行している `A16-nonprefix-stabilizer`（`45.8 µs` vs GAP `18.3 µs`）でGAPを逆転し、**全ベンチマーク項目での完全勝利**を達成。 |
-| **P3** | **構成的群論機能** | [`caylex-bsgs`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-bsgs/src/lib.rs) | **生成元積への分解（`factorize` / Straight-Line Program）と Jerrum フィルタによる強い生成系（SGS）の最小化** | Voleに存在せずGAPでも高コストな**「元の構成的分解（パズル解法・変換手順導出）」**を超高速提供し、大規模群のSGSサイズも最小化。 |
+| **P0** | **アルゴリズム根本改善** | [`caylex-search`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-search/src/lib.rs)<br>[`caylex-backtrack`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-backtrack/src/search.rs) | **動的群軌道による `Partition` の直接分割（RBase短縮）**<br>`filter_candidates` による事後マスクだけでなく、深さ $d$ の安定化群軌道（右側は $r^{-1}$ 引き戻し）で `Partition` のセル自体を分割する。 | 推移群（$C_n$ 等）でRBase長が $n-1 \to O(\text{base\_len})$ に激減し、**$n > 256$ での `DepthLimit` 破綻と $O(n^2)$ 準備コストを完全解消**。 |
+| **P0** | **性能回帰の解消** | [`caylex-bsgs`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-bsgs/src/lib.rs)<br>[`caylex-backtrack`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-backtrack/src/search.rs) | **BSGSと無向グラフの速度回帰修正**<br>① [`seed()`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-bsgs/src/lib.rs#L477) で上段を動かさない生成元を `levels[0]` に入れない。<br>② [`compact_cache()`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-bsgs/src/lib.rs#L238) の再確保・コピーを廃止。<br>③ `split_by_labels` を根ノード限定にし、`Scratch::signatures` の遅延初期化と `reference_partitions` の不要クローンを排除。 | **`D128`, `S8^3`, `A16-nonprefix-stabilizer`, `regular-12`, `grid-4x4` のすべての速度回帰を解消**し、全ベンチマークで過去最速を更新。 |
+| **P1** | **実用キラー機能** | [`caylex-graph`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-graph/src/colored.rs)<br>[`caylex-search`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-search/src/lib.rs) | **`ColoredDigraphTransporter` / `isomorphism_to` の実装と、部分群 $G \le S_n$ 相対正準化 (`canonical_in_group`)**<br>色付き有向グラフの同型・輸送Refinerを追加し、任意の許容群 $G$ の作用の下での正準代表元計算を解禁する。 | **Voleが禁止している「群 $G$ 制約付き正準化」**を実現し、有向・無向グラフの全操作が対称群でも部分群でも統一的に利用可能になる。 |
+| **P1** | **高速化** | [`caylex-backtrack`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-backtrack/src/search.rs)<br>[`caylex-search`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-search/src/lib.rs) | **[`refine_colored_csr`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-backtrack/src/search.rs#L278) の `HashMap` 廃止（ソート＋Run-Length集約）と、[`NormalizerSession`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-search/src/lib.rs#L484) の差分ロールバック化** | 多色有向グラフ解析（`colors1024-analyze`）を `625 µs` → `100 µs` 以下へさらに高速化し、正規化群探索のノードあたりコストを $O(d^2) \to O(d)$ に削減。 |
+| **P2** | **実用群論API & CLI** | [`caylex-bsgs`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-bsgs/src/lib.rs)<br>[`caylex-cli`](file:///c:/Users/feruy/Desktop/Caylex/crates/caylex-cli/src/main.rs) | **実用API（`orbits`, `is_transitive`, `factorize`, `SetSetRefiner`）と CLI のサイクル表記入力対応** | 構成的群論（生成元積への分解）、ハイパーグラフ・ブロック系探索、および人間・外部ツールからのCLI操作性が大幅に向上。 |

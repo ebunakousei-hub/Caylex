@@ -58,10 +58,13 @@ impl GeneratorArena {
 struct Transversals {
     forward: Vec<u32>,
     inverse: Vec<u32>,
+    // Empty while building dense tables; after completion maps orbit indices
+    // to retained inverse rows (u32::MAX means use the tree directly).
+    inverse_rows: Vec<u32>,
 }
 impl Transversals {
     fn bytes(&self) -> usize {
-        (self.forward.len() + self.inverse.len()) * size_of::<u32>()
+        (self.forward.len() + self.inverse.len() + self.inverse_rows.len()) * size_of::<u32>()
     }
 }
 
@@ -76,6 +79,7 @@ struct Level {
     parent: Vec<u32>,
     edge: Vec<GeneratorId>,
     cache: Transversals,
+    tree_skips: usize,
 }
 impl Level {
     fn new(degree: usize, base: u32) -> Self {
@@ -92,6 +96,7 @@ impl Level {
             parent,
             edge: vec![GeneratorId(usize::MAX); degree],
             cache: Transversals::default(),
+            tree_skips: 0,
         }
     }
     fn discover(&mut self, point: u32, id: GeneratorId, arena: &GeneratorArena) {
@@ -99,6 +104,7 @@ impl Level {
         if self.parent[image as usize] == u32::MAX {
             self.parent[image as usize] = point;
             self.edge[image as usize] = id;
+            self.tree_skips += if arena.inverse(id) == id { 2 } else { 1 };
             self.index[image as usize] = self.orbit.len();
             self.orbit.push(image);
         }
@@ -133,6 +139,9 @@ impl Level {
         self.parent[point as usize] != u32::MAX
     }
     fn grow_cache(&mut self, arena: &GeneratorArena, budget: usize) {
+        if !self.cache.inverse_rows.is_empty() {
+            self.cache = Transversals::default();
+        }
         let n = self.parent.len();
         let row_bytes = n.saturating_mul(2 * size_of::<u32>());
         if row_bytes == 0 {
@@ -195,9 +204,25 @@ impl Level {
         if point == self.base {
             return;
         }
+        // A one-edge representative is already in the shared generator arena.
+        if self.parent[point as usize] == self.base {
+            multiply_images(images, arena.get(arena.inverse(self.edge[point as usize])));
+            return;
+        }
         let n = self.parent.len();
-        let row = self.index[point as usize] * n;
-        if row + n <= self.cache.inverse.len() {
+        let index = self.index[point as usize];
+        let row = if self.cache.inverse_rows.is_empty() {
+            Some(index * n)
+        } else {
+            let r = self
+                .cache
+                .inverse_rows
+                .get(index)
+                .copied()
+                .unwrap_or(u32::MAX);
+            (r != u32::MAX).then_some(r as usize * n)
+        };
+        if let Some(row) = row.filter(|&r| r + n <= self.cache.inverse.len()) {
             let inverse = &self.cache.inverse[row..row + n];
             for x in images {
                 *x = inverse[*x as usize];
@@ -209,6 +234,31 @@ impl Level {
                 point = self.parent[point as usize];
             }
         }
+    }
+    fn compact_cache(&mut self) {
+        if self.cache.forward.is_empty() || self.cache.inverse.is_empty() {
+            return;
+        }
+        let n = self.parent.len();
+        let rows = self.cache.inverse.len() / n;
+        let mut inverse = Vec::new();
+        let mut map = vec![u32::MAX; self.orbit.len()];
+        for (i, &point) in self.orbit.iter().enumerate().take(rows) {
+            if point == self.base || self.parent[point as usize] == self.base {
+                continue;
+            }
+            map[i] = (inverse.len() / n) as u32;
+            inverse.extend_from_slice(&self.cache.inverse[i * n..(i + 1) * n]);
+        }
+        self.cache = if inverse.is_empty() {
+            Transversals::default()
+        } else {
+            Transversals {
+                forward: Vec::new(),
+                inverse,
+                inverse_rows: map,
+            }
+        };
     }
     fn pending(&mut self) -> Option<(u32, GeneratorId)> {
         for j in 0..self.generators.len() {
@@ -246,19 +296,29 @@ fn is_identity(images: &[u32]) -> bool {
 fn fixes(p: &Permutation, points: &[u32]) -> bool {
     points.iter().all(|&x| p.images()[x as usize] == x)
 }
-fn sift(images: &mut [u32], levels: &[Arc<Level>], arena: &GeneratorArena, start: usize) -> usize {
+fn sift(
+    images: &mut [u32],
+    levels: &[Arc<Level>],
+    arena: &GeneratorArena,
+    start: usize,
+    early_identity: bool,
+) -> usize {
     for (i, level) in levels.iter().enumerate().skip(start) {
         let image = images[level.base as usize];
         if !level.contains(image) {
             return i;
         }
         level.strip(images, image, arena);
+        if early_identity && image != level.base && is_identity(images) {
+            return levels.len();
+        }
     }
     levels.len()
 }
 
-/// Total budget for retained forward/inverse transversals across ALL levels.
-/// These tables accelerate construction and later membership. Zero uses trees.
+/// Total dense-transversal budget across all levels during construction.
+/// Completion drops forward rows and one-edge inverse rows. Zero disables
+/// dense tables; regular cyclic coordinates remain an O(n) representation.
 #[derive(Clone, Copy, Debug)]
 pub struct BuildOptions {
     pub transversal_cache_bytes: usize,
@@ -305,6 +365,26 @@ pub struct PermutationGroup {
     levels: Vec<Arc<Level>>,
     stats: BuildStats,
     options: BuildOptions,
+    cyclic: Option<RegularCyclic>,
+}
+
+/// Coordinates for any regular cyclic action, including conjugated n-cycles.
+/// This uses O(n) storage instead of n dense inverse permutations.
+#[derive(Clone, Debug)]
+struct RegularCyclic {
+    cycle: Vec<u32>,
+    index: Vec<u32>,
+}
+impl RegularCyclic {
+    fn contains(&self, p: &Permutation) -> bool {
+        let n = self.cycle.len();
+        let shift = self.index[p.images()[self.cycle[0] as usize] as usize] as usize;
+        self.cycle[..n - shift]
+            .iter()
+            .zip(&self.cycle[shift..])
+            .chain(self.cycle[n - shift..].iter().zip(&self.cycle[..shift]))
+            .all(|(&x, &y)| p.images()[x as usize] == y)
+    }
 }
 impl PermutationGroup {
     pub fn new(degree: usize, generators: Vec<Permutation>) -> Result<Self> {
@@ -346,6 +426,7 @@ impl PermutationGroup {
                 ..BuildStats::default()
             },
             options,
+            cyclic: None,
         })
     }
     pub fn with_base_and_options(
@@ -364,9 +445,24 @@ impl PermutationGroup {
             if !group.original.contains(&id) {
                 group.original.push(id);
             }
+        }
+        let mut seeds = group.original.clone();
+        seeds.sort_by_key(|&id| {
+            let p = group.arena.get(id);
+            (
+                p.first_moved_point(),
+                p.images()
+                    .iter()
+                    .enumerate()
+                    .filter(|&(i, &x)| i != x as usize)
+                    .count(),
+            )
+        });
+        for id in seeds {
             group.seed(id)?;
         }
         group.close(None)?;
+        group.finish_storage();
         Ok(group)
     }
     fn validate_permutation(&self, p: &Permutation) -> Result<()> {
@@ -380,11 +476,22 @@ impl PermutationGroup {
     }
     fn seed(&mut self, id: GeneratorId) -> Result<bool> {
         let mut residue = self.arena.get(id).images().to_vec();
-        let depth = sift(&mut residue, &self.levels, &self.arena, 0);
+        let depth = sift(&mut residue, &self.levels, &self.arena, 0, false);
         if is_identity(&residue) {
             return Ok(false);
         }
-        self.insert_residue(residue, 0, depth)?;
+        let first = if depth > 0 {
+            if !self.strong.contains(&id) && !self.strong.contains(&self.arena.inverse(id)) {
+                self.strong.push(id);
+            }
+            if Arc::make_mut(&mut self.levels[0]).add_generator(id, &self.arena) {
+                self.stats.orbit_extensions += 1;
+            }
+            1
+        } else {
+            0
+        };
+        self.insert_residue(residue, first, depth)?;
         Ok(true)
     }
     fn insert_residue(&mut self, residue: Vec<u32>, first: usize, depth: usize) -> Result<()> {
@@ -418,6 +525,14 @@ impl PermutationGroup {
     fn refresh_caches(&mut self) {
         let mut used: usize = self.levels.iter().map(|l| l.cache.bytes()).sum();
         for level in &mut self.levels {
+            let remaining = level
+                .orbit
+                .len()
+                .saturating_mul(level.generators.len())
+                .saturating_sub(level.tree_skips);
+            if remaining <= level.orbit.len() / 4 || level.generators.is_empty() {
+                continue;
+            }
             let previous = level.cache.bytes();
             let budget = self
                 .options
@@ -471,7 +586,7 @@ impl PermutationGroup {
             if is_identity(&residue) {
                 continue;
             }
-            let depth = sift(&mut residue, &self.levels, &self.arena, i + 1);
+            let depth = sift(&mut residue, &self.levels, &self.arena, i + 1, false);
             if !is_identity(&residue) {
                 self.insert_residue(std::mem::take(&mut residue), i + 1, depth)?;
             }
@@ -492,6 +607,7 @@ impl PermutationGroup {
         if grew {
             self.close(None)?;
         }
+        self.finish_storage();
         Ok(grew)
     }
     pub fn degree(&self) -> usize {
@@ -531,9 +647,15 @@ impl PermutationGroup {
         workspace: &mut MembershipWorkspace,
     ) -> Result<bool> {
         self.validate_permutation(p)?;
+        if let Some(cyclic) = &self.cyclic {
+            return Ok(cyclic.contains(p));
+        }
+        if p.is_identity() {
+            return Ok(true);
+        }
         workspace.images.clear();
         workspace.images.extend_from_slice(p.images());
-        let depth = sift(&mut workspace.images, &self.levels, &self.arena, 0);
+        let depth = sift(&mut workspace.images, &self.levels, &self.arena, 0, true);
         Ok(depth == self.levels.len() && is_identity(&workspace.images))
     }
     pub fn orbit(&self, point: u32) -> Result<Vec<u32>> {
@@ -568,6 +690,7 @@ impl PermutationGroup {
         if group.order() != order {
             return Err(Error::Verification("rebase changed known order".into()));
         }
+        group.finish_storage();
         Ok(group)
     }
     pub fn point_stabilizer(&self, point: u32) -> Result<Self> {
@@ -582,6 +705,7 @@ impl PermutationGroup {
         g.original = g.strong.clone();
         g.base.drain(..points.len());
         g.levels.drain(..points.len());
+        g.finish_storage();
         Ok(g)
     }
     pub fn verify(&self) -> Result<VerificationReport> {
@@ -629,7 +753,7 @@ impl PermutationGroup {
                     let image = self.arena.get(id).images()[point as usize];
                     multiply_images(&mut r, self.arena.get(id));
                     l.strip(&mut r, image, &self.arena);
-                    let end = sift(&mut r, &self.levels, &self.arena, i + 1);
+                    let end = sift(&mut r, &self.levels, &self.arena, i + 1, false);
                     if end != self.levels.len() || !is_identity(&r) {
                         return Err(Error::Verification(format!(
                             "Schreier closure at level {i}"
@@ -664,6 +788,10 @@ impl PermutationGroup {
                 * size_of::<GeneratorId>()
             + self.base.len() * size_of::<u32>()
             + self
+                .cyclic
+                .as_ref()
+                .map_or(0, |c| (c.cycle.len() + c.index.len()) * size_of::<u32>())
+            + self
                 .levels
                 .iter()
                 .map(|l| {
@@ -674,5 +802,172 @@ impl PermutationGroup {
                             * size_of::<usize>()
                 })
                 .sum::<usize>()
+    }
+
+    fn finish_storage(&mut self) {
+        for level in &mut self.levels {
+            if !level.cache.forward.is_empty() {
+                Arc::make_mut(level).compact_cache();
+            }
+        }
+        self.cyclic = None;
+        if self.degree > 1
+            && self
+                .levels
+                .first()
+                .is_some_and(|l| l.orbit.len() == self.degree && l.generators.len() == 1)
+        {
+            let generator = self.arena.get(self.levels[0].generators[0]);
+            let mut cycle = Vec::with_capacity(self.degree);
+            let mut index = vec![0; self.degree];
+            let mut point = 0;
+            loop {
+                index[point as usize] = cycle.len() as u32;
+                cycle.push(point);
+                point = generator.images()[point as usize];
+                if point == 0 {
+                    break;
+                }
+            }
+            if cycle.len() == self.degree {
+                self.cyclic = Some(RegularCyclic { cycle, index });
+            }
+        }
+    }
+    pub fn retained_transversal_bytes(&self) -> usize {
+        self.levels.iter().map(|l| l.cache.bytes()).sum()
+    }
+    /// Exact orbit labels for the pointwise stabilizer at an existing level.
+    pub fn stabilizer_orbit_labels(&self, depth: usize) -> Result<Vec<u32>> {
+        if depth > self.levels.len() {
+            return Err(Error::InvalidConstraint(
+                "stabilizer depth exceeds base".into(),
+            ));
+        }
+        fn root(p: &mut [usize], mut x: usize) -> usize {
+            while p[x] != x {
+                p[x] = p[p[x]];
+                x = p[x];
+            }
+            x
+        }
+        let mut parent: Vec<_> = (0..self.degree).collect();
+        let mut sizes = vec![1; self.degree];
+        if let Some(level) = self.levels.get(depth) {
+            for &id in &level.generators {
+                for (a, &b) in self.arena.get(id).images().iter().enumerate() {
+                    let mut x = root(&mut parent, a);
+                    let mut y = root(&mut parent, b as usize);
+                    if x == y {
+                        continue;
+                    }
+                    if sizes[x] < sizes[y] {
+                        std::mem::swap(&mut x, &mut y);
+                    }
+                    parent[y] = x;
+                    sizes[x] += sizes[y];
+                }
+            }
+        }
+        let mut labels = vec![u32::MAX; self.degree];
+        let mut next = 0;
+        Ok((0..self.degree)
+            .map(|v| {
+                let r = root(&mut parent, v);
+                if labels[r] == u32::MAX {
+                    labels[r] = next;
+                    next += 1;
+                }
+                labels[r]
+            })
+            .collect())
+    }
+}
+
+/// Caller-owned partial-image sifting against one frozen, aligned BSGS.
+/// The set of extensions after d assignments is G_d * representative.
+pub struct PrefixSifter {
+    group: PermutationGroup,
+    path: Vec<u32>,
+    images: Vec<Vec<u32>>,
+    inverses: Vec<Vec<u32>>,
+    transversal: Vec<u32>,
+    word: Vec<GeneratorId>,
+}
+impl PrefixSifter {
+    pub fn new(group: PermutationGroup) -> Self {
+        let identity: Vec<_> = (0..group.degree as u32).collect();
+        Self {
+            group,
+            path: vec![],
+            images: vec![identity.clone()],
+            inverses: vec![identity],
+            transversal: vec![],
+            word: vec![],
+        }
+    }
+    pub fn group(&self) -> &PermutationGroup {
+        &self.group
+    }
+    pub fn set_images(&mut self, targets: &[u32]) -> Result<bool> {
+        if targets.len() > self.group.base.len() {
+            return Err(Error::InvalidConstraint(
+                "partial image list exceeds aligned base".into(),
+            ));
+        }
+        let common = self
+            .path
+            .iter()
+            .zip(targets)
+            .take_while(|(a, b)| a == b)
+            .count();
+        self.path.truncate(common);
+        for &target in &targets[common..] {
+            if target as usize >= self.group.degree {
+                return Err(Error::PointOutOfRange {
+                    point: target,
+                    degree: self.group.degree,
+                });
+            }
+            let depth = self.path.len();
+            let point = self.inverses[depth][target as usize];
+            let level = &self.group.levels[depth];
+            if !level.contains(point) {
+                return Ok(false);
+            }
+            level.transversal(
+                point,
+                &self.group.arena,
+                &mut self.transversal,
+                &mut self.word,
+            );
+            if self.images.len() <= depth + 1 {
+                self.images.push(vec![0; self.group.degree]);
+                self.inverses.push(vec![0; self.group.degree]);
+            }
+            for x in 0..self.group.degree {
+                let image = self.images[depth][self.transversal[x] as usize];
+                self.images[depth + 1][x] = image;
+                self.inverses[depth + 1][image as usize] = x as u32;
+            }
+            self.path.push(target);
+        }
+        Ok(true)
+    }
+    pub fn representative(&self) -> &[u32] {
+        &self.images[self.path.len()]
+    }
+    pub fn inverse_representative(&self) -> &[u32] {
+        &self.inverses[self.path.len()]
+    }
+    pub fn allows_next(&self, target: u32) -> bool {
+        if target as usize >= self.group.degree {
+            return false;
+        }
+        let depth = self.path.len();
+        self.group
+            .levels
+            .get(depth)
+            .is_some_and(|l| l.contains(self.inverses[depth][target as usize]))
     }
 }

@@ -361,11 +361,12 @@ fn all_graphs_through_five_vertices_match_exhaustive_automorphisms() {
                     .canonical_code,
                 "canonical n={n},mask={mask}"
             );
-            if mask % 11 == 0 {
+            {
                 let unpruned = graph
                     .analyze(SearchConfig {
                         orbit_pruning: false,
                         trace_pruning: false,
+                        coset_pruning: false,
                         ..SearchConfig::default()
                     })
                     .unwrap();
@@ -537,7 +538,8 @@ fn cyclic_deep_transversals_and_rejections_have_exact_membership() {
                 .unwrap()
         );
     }
-    assert!(group.stats().peak_transversal_cache_bytes > 0);
+    assert_eq!(group.retained_transversal_bytes(), 0);
+    assert!(group.storage_bytes_lower_bound() < 64 * 257);
 }
 
 #[test]

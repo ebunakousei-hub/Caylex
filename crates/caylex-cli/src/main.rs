@@ -1,5 +1,5 @@
 use caylex_bsgs::{BuildOptions, PermutationGroup};
-use caylex_graph::{ColoredDigraph, Graph, GraphResult, SearchConfig};
+use caylex_graph::{CANONICAL_CODE_VERSION, ColoredDigraph, Graph, GraphResult, SearchConfig};
 use caylex_permutation::Permutation;
 use caylex_search::{
     centralizer, intersection, normalizer, set_stabilizer, set_transporter, tuple_stabilizer,
@@ -80,6 +80,7 @@ fn group(request: &Value) -> Result<Value> {
         "strong_generators": g.strong_generators().map(|p| p.images()).collect::<Vec<_>>(),
         "stabilizers": stabilizers, "build_ns": build_ns,
         "storage_bytes_lower_bound": g.storage_bytes_lower_bound(),
+        "retained_transversal_bytes":g.retained_transversal_bytes(),
         "build_stats": { "schreier_candidates": g.stats().schreier_candidates,
             "tree_edges_skipped": g.stats().tree_edges_skipped,
             "inserted_residues": g.stats().inserted_residues,
@@ -118,6 +119,14 @@ fn config(request: &Value) -> Result<SearchConfig> {
     }
     if let Some(prune) = request.get("trace_pruning") {
         config.trace_pruning = prune.as_bool().ok_or("trace_pruning must be boolean")?;
+    }
+    if let Some(prune) = request.get("coset_pruning") {
+        config.coset_pruning = prune.as_bool().ok_or("coset_pruning must be boolean")?;
+    }
+    if let Some(enabled) = request.get("dynamic_constraints") {
+        config.dynamic_constraints = enabled
+            .as_bool()
+            .ok_or("dynamic_constraints must be boolean")?;
     }
     Ok(config)
 }
@@ -172,7 +181,7 @@ fn graph_output(
     let mut output = json!({ "degree": degree, "automorphism_order": result.automorphisms.order().to_string(),
         "generators": result.automorphisms.generators().map(|p| p.images()).collect::<Vec<_>>(),
         "canonical_label": result.canonical_label.images(), "canonical_code": result.canonical_code,
-        "canonical_code_version": 2,
+        "canonical_code_version": CANONICAL_CODE_VERSION,
         "rbase": result.rbase.points,
         "elapsed_ns": elapsed_ns,
         "stats": { "nodes": result.stats.nodes, "leaves": result.stats.leaves,
@@ -181,7 +190,8 @@ fn graph_output(
             "trace_pruned": result.stats.trace_pruned,
             "orbit_updates": result.stats.orbit_updates,
             "refinement_calls": result.stats.refinement_calls,
-            "touched_cells": result.stats.touched_cells }
+            "touched_cells": result.stats.touched_cells,"coset_returns":result.stats.coset_returns,
+            "splitter_visits":result.stats.splitter_visits }
     });
     if let Some(name) = request.get("name") {
         output["name"] = name.clone();
@@ -237,7 +247,9 @@ fn search(request: &Value) -> Result<Value> {
         "generators": result.group.generators().map(|p| p.images()).collect::<Vec<_>>(),
         "elapsed_ns": start.elapsed().as_nanos() as u64,"rbase": result.rbase.points,
         "stats": { "nodes": result.stats.nodes,"leaves": result.stats.leaves,"trace_pruned": result.stats.trace_pruned,
-            "orbit_pruned": result.stats.orbit_pruned,"group_rebuilds": result.stats.group_rebuilds } }),
+            "orbit_pruned": result.stats.orbit_pruned,"group_rebuilds": result.stats.group_rebuilds,
+            "constraint_pruned":result.stats.constraint_pruned,"group_preparations":result.stats.group_preparations,
+            "coset_returns":result.stats.coset_returns } }),
     )
 }
 

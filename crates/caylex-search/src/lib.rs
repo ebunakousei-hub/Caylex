@@ -1,13 +1,16 @@
 //! Composable exact group constraints over the common backtracking engine.
 //! The first implementation uses conservative orbit/structure refiners and exact
 //! leaf checks; it does not claim Vole's full set of specialized refiners.
-use caylex_backtrack::{Partition, subgroup_search, transporter_search};
-pub use caylex_backtrack::{RBase, RefinementContext, Refiner, SearchConfig, SearchStats, Side};
-use caylex_bsgs::{MembershipWorkspace, PermutationGroup};
+pub use caylex_backtrack::{
+    BranchContext, ColoredCsrView, Partition, RBase, RefinementContext, Refiner, RefinerSession,
+    SearchConfig, SearchStats, Side,
+};
+use caylex_backtrack::{subgroup_search, transporter_search};
+use caylex_bsgs::{MembershipWorkspace, PermutationGroup, PrefixSifter};
 use caylex_core::{Error, Result, validate_degree};
 use caylex_graph::ColoredDigraph;
 use caylex_permutation::Permutation;
-use std::cell::RefCell;
+use std::collections::HashMap;
 
 fn validate_points(n: usize, points: &[u32]) -> Result<()> {
     for &point in points {
@@ -62,18 +65,19 @@ fn orbit_labels(group: &PermutationGroup, sizes: bool) -> Vec<u32> {
 pub struct GroupRefiner<'a> {
     group: &'a PermutationGroup,
     colors: Vec<u32>,
-    workspace: RefCell<MembershipWorkspace>,
 }
 impl<'a> GroupRefiner<'a> {
     pub fn new(group: &'a PermutationGroup) -> Self {
         Self {
             group,
             colors: orbit_labels(group, false),
-            workspace: RefCell::new(MembershipWorkspace::default()),
         }
     }
 }
 impl Refiner for GroupRefiner<'_> {
+    fn reaches_fixpoint(&self) -> bool {
+        true
+    }
     fn degree(&self) -> usize {
         self.group.degree()
     }
@@ -81,8 +85,69 @@ impl Refiner for GroupRefiner<'_> {
         ctx.split_by_labels(p, &self.colors, 0)
     }
     fn is_satisfied(&self, p: &Permutation) -> bool {
+        self.group.contains(p).unwrap_or(false)
+    }
+    fn session(&self) -> Box<dyn RefinerSession + '_> {
+        Box::new(GroupSession {
+            group: self.group,
+            sifter: None,
+            labels: vec![],
+            workspace: MembershipWorkspace::default(),
+            counts: HashMap::with_capacity(2 * self.group.degree()),
+        })
+    }
+}
+struct GroupSession<'a> {
+    group: &'a PermutationGroup,
+    sifter: Option<PrefixSifter>,
+    labels: Vec<Vec<u32>>,
+    workspace: MembershipWorkspace,
+    counts: HashMap<(usize, u32), i32>,
+}
+impl RefinerSession for GroupSession<'_> {
+    fn prepare(&mut self, rbase: &RBase) -> Result<u64> {
+        let aligned = self.group.rebased(&rbase.points)?;
+        self.labels = (0..rbase.points.len())
+            .map(|d| aligned.stabilizer_orbit_labels(d))
+            .collect::<Result<_>>()?;
+        self.sifter = Some(PrefixSifter::new(aligned));
+        Ok(1)
+    }
+    fn filter_candidates(&mut self, ctx: &BranchContext<'_>, allowed: &mut [bool]) -> Result<()> {
+        let sifter = self.sifter.as_mut().expect("prepared group session");
+        if !sifter.set_images(ctx.right_prefix)? {
+            allowed.fill(false);
+            return Ok(());
+        }
+        let depth = ctx.right_prefix.len();
+        debug_assert_eq!(sifter.group().base()[depth], ctx.next_left);
+        let labels = &self.labels[depth];
+        let inverse = sifter.inverse_representative();
+        // Virtual paired refinement by (structural cell, stabilizer orbit).
+        // Keeping this separate from the structural trace preserves its RBase
+        // schedule while enforcing the same necessary orbit-cell counts.
+        self.counts.clear();
+        for (v, &label) in labels.iter().enumerate() {
+            *self.counts.entry((ctx.left_cells[v], label)).or_default() += 1;
+        }
+        for (y, &x) in inverse.iter().enumerate() {
+            *self
+                .counts
+                .entry((ctx.right_partition.cell_of(y as u32), labels[x as usize]))
+                .or_default() -= 1;
+        }
+        if self.counts.values().any(|&count| count != 0) {
+            allowed.fill(false);
+            return Ok(());
+        }
+        for (v, keep) in allowed.iter_mut().enumerate() {
+            *keep &= sifter.allows_next(v as u32);
+        }
+        Ok(())
+    }
+    fn check(&mut self, p: &Permutation) -> bool {
         self.group
-            .contains_with_workspace(p, &mut self.workspace.borrow_mut())
+            .contains_with_workspace(p, &mut self.workspace)
             .unwrap_or(false)
     }
 }
@@ -120,6 +185,9 @@ impl SetRefiner {
     }
 }
 impl Refiner for SetRefiner {
+    fn reaches_fixpoint(&self) -> bool {
+        true
+    }
     fn is_stabilizer(&self) -> bool {
         self.left == self.right
     }
@@ -192,6 +260,9 @@ impl TupleRefiner {
     }
 }
 impl Refiner for TupleRefiner {
+    fn reaches_fixpoint(&self) -> bool {
+        true
+    }
     fn is_stabilizer(&self) -> bool {
         self.left == self.right
     }
@@ -239,6 +310,9 @@ impl CentralizerRefiner {
     }
 }
 impl Refiner for CentralizerRefiner {
+    fn reaches_fixpoint(&self) -> bool {
+        true
+    }
     fn degree(&self) -> usize {
         self.relation.degree()
     }
@@ -252,18 +326,21 @@ impl Refiner for CentralizerRefiner {
 pub struct NormalizerRefiner<'a> {
     group: &'a PermutationGroup,
     colors: Vec<u32>,
-    workspace: RefCell<MembershipWorkspace>,
+    orbitals: Option<OrbitalRelation>,
 }
 impl<'a> NormalizerRefiner<'a> {
     pub fn new(group: &'a PermutationGroup) -> Self {
         Self {
             group,
             colors: orbit_labels(group, true),
-            workspace: RefCell::new(MembershipWorkspace::default()),
+            orbitals: OrbitalRelation::new(group),
         }
     }
 }
 impl Refiner for NormalizerRefiner<'_> {
+    fn reaches_fixpoint(&self) -> bool {
+        true
+    }
     fn degree(&self) -> usize {
         self.group.degree()
     }
@@ -271,26 +348,183 @@ impl Refiner for NormalizerRefiner<'_> {
         ctx.split_by_labels(p, &self.colors, 0)
     }
     fn is_satisfied(&self, p: &Permutation) -> bool {
-        if p.degree() != self.degree() {
+        normalizes(self.group, p, &mut MembershipWorkspace::default())
+    }
+    fn session(&self) -> Box<dyn RefinerSession + '_> {
+        let count = self.orbitals.as_ref().map_or(0, |r| r.classes);
+        Box::new(NormalizerSession {
+            group: self.group,
+            orbitals: self.orbitals.as_ref(),
+            workspace: MembershipWorkspace::default(),
+            forward: vec![usize::MAX; count],
+            inverse: vec![usize::MAX; count],
+            log: Vec::with_capacity(count.min(1024)),
+        })
+    }
+}
+fn normalizes(
+    group: &PermutationGroup,
+    p: &Permutation,
+    workspace: &mut MembershipWorkspace,
+) -> bool {
+    if p.degree() != group.degree() {
+        return false;
+    }
+    let inverse = p.inverse();
+    for g in group.generators() {
+        let conjugate = inverse
+            .compose(g)
+            .and_then(|x| x.compose(p))
+            .expect("validated same degree");
+        if !group
+            .contains_with_workspace(&conjugate, workspace)
+            .unwrap_or(false)
+        {
             return false;
         }
-        let inverse = p.inverse();
-        let mut workspace = self.workspace.borrow_mut();
-        for g in self.group.generators() {
-            let conjugate = inverse
-                .compose(g)
-                .and_then(|x| x.compose(p))
-                .expect("validated same degree");
-            if !self
-                .group
-                .contains_with_workspace(&conjugate, &mut workspace)
-                .unwrap_or(false)
-            {
-                return false;
+    }
+    // Inclusion is equality because conjugation preserves the finite order.
+    true
+}
+
+struct OrbitalRelation {
+    degree: usize,
+    labels: Vec<usize>,
+    classes: usize,
+}
+impl OrbitalRelation {
+    fn new(group: &PermutationGroup) -> Option<Self> {
+        let n = group.degree();
+        let entries = n.checked_mul(n)?;
+        // A bounded, necessary refiner, not a claim to solve all normalizers in
+        // polynomial time. Large instances retain the exact leaf condition.
+        if entries > 1_000_000 {
+            return None;
+        }
+        fn root(p: &mut [usize], mut i: usize) -> usize {
+            while p[i] != i {
+                p[i] = p[p[i]];
+                i = p[i];
+            }
+            i
+        }
+        let mut parent: Vec<_> = (0..entries).collect();
+        let mut size = vec![1; entries];
+        for g in group.generators() {
+            for a in 0..n {
+                for b in 0..n {
+                    let mut x = root(&mut parent, a * n + b);
+                    let mut y = root(
+                        &mut parent,
+                        g.images()[a] as usize * n + g.images()[b] as usize,
+                    );
+                    if x == y {
+                        continue;
+                    }
+                    if size[x] < size[y] {
+                        std::mem::swap(&mut x, &mut y);
+                    }
+                    parent[y] = x;
+                    size[x] += size[y];
+                }
             }
         }
-        // Inclusion is equality because conjugation preserves the finite order.
+        let mut ids = vec![usize::MAX; entries];
+        let mut classes = 0;
+        let labels = (0..entries)
+            .map(|i| {
+                let r = root(&mut parent, i);
+                if ids[r] == usize::MAX {
+                    ids[r] = classes;
+                    classes += 1;
+                }
+                ids[r]
+            })
+            .collect();
+        Some(Self {
+            degree: n,
+            labels,
+            classes,
+        })
+    }
+    fn at(&self, a: u32, b: u32) -> usize {
+        self.labels[a as usize * self.degree + b as usize]
+    }
+}
+struct NormalizerSession<'a> {
+    group: &'a PermutationGroup,
+    orbitals: Option<&'a OrbitalRelation>,
+    workspace: MembershipWorkspace,
+    forward: Vec<usize>,
+    inverse: Vec<usize>,
+    log: Vec<(usize, usize)>,
+}
+impl NormalizerSession<'_> {
+    fn record(&mut self, a: usize, b: usize) -> bool {
+        if self.forward[a] != usize::MAX {
+            return self.forward[a] == b;
+        }
+        if self.inverse[b] != usize::MAX {
+            return false;
+        }
+        self.forward[a] = b;
+        self.inverse[b] = a;
+        self.log.push((a, b));
         true
+    }
+    fn rollback(&mut self, mark: usize) {
+        while self.log.len() > mark {
+            let (a, b) = self.log.pop().unwrap();
+            self.forward[a] = usize::MAX;
+            self.inverse[b] = usize::MAX;
+        }
+    }
+}
+impl RefinerSession for NormalizerSession<'_> {
+    fn filter_candidates(&mut self, ctx: &BranchContext<'_>, allowed: &mut [bool]) -> Result<()> {
+        let Some(relation) = self.orbitals else {
+            return Ok(());
+        };
+        self.rollback(0);
+        for (i, &a) in ctx.left_prefix.iter().enumerate() {
+            for (j, &b) in ctx.left_prefix.iter().enumerate() {
+                if !self.record(
+                    relation.at(a, b),
+                    relation.at(ctx.right_prefix[i], ctx.right_prefix[j]),
+                ) {
+                    allowed.fill(false);
+                    return Ok(());
+                }
+            }
+        }
+        let mark = self.log.len();
+        for (candidate, keep) in allowed.iter_mut().enumerate() {
+            if !*keep {
+                continue;
+            }
+            let y = candidate as u32;
+            let mut valid =
+                self.record(relation.at(ctx.next_left, ctx.next_left), relation.at(y, y));
+            for (i, &b) in ctx.left_prefix.iter().enumerate() {
+                valid &= self.record(
+                    relation.at(b, ctx.next_left),
+                    relation.at(ctx.right_prefix[i], y),
+                );
+                valid &= self.record(
+                    relation.at(ctx.next_left, b),
+                    relation.at(y, ctx.right_prefix[i]),
+                );
+                if !valid {
+                    break;
+                }
+            }
+            *keep = valid;
+            self.rollback(mark);
+        }
+        Ok(())
+    }
+    fn check(&mut self, p: &Permutation) -> bool {
+        normalizes(self.group, p, &mut self.workspace)
     }
 }
 

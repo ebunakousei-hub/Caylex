@@ -1,4 +1,7 @@
 //! CSR graph refiners for the common partition/trace/orbit search engine.
+mod colored;
+pub use colored::ColoredDigraph;
+pub const CANONICAL_CODE_VERSION: u32 = 3;
 use caylex_backtrack::{Partition, RefinementContext, Refiner, Side, canonical_search};
 pub use caylex_backtrack::{RBase, SearchConfig, SearchStats};
 use caylex_bsgs::PermutationGroup;
@@ -152,6 +155,9 @@ impl Graph {
     }
 }
 impl Refiner for Graph {
+    fn reaches_fixpoint(&self) -> bool {
+        true
+    }
     fn supports_canonicalization(&self) -> bool {
         true
     }
@@ -187,6 +193,9 @@ impl<'a> GraphTransporter<'a> {
     }
 }
 impl Refiner for GraphTransporter<'_> {
+    fn reaches_fixpoint(&self) -> bool {
+        true
+    }
     fn is_stabilizer(&self) -> bool {
         self.left == self.right
     }
@@ -221,124 +230,6 @@ impl Refiner for GraphTransporter<'_> {
     }
 }
 
-/// Vertex-colored directed graph with exact u32 edge colors. Different colors
-/// between the same endpoints and loops are allowed; duplicate triples are not.
-#[derive(Clone, Debug)]
-pub struct ColoredDigraph {
-    colors: Vec<u32>,
-    relations: Vec<(u32, Csr, Csr)>,
-}
-impl ColoredDigraph {
-    pub fn new(colors: Vec<u32>, edges: &[(u32, u32, u32)]) -> Result<Self> {
-        let n = colors.len();
-        validate_degree(n)?;
-        let mut edges = edges.to_vec();
-        edges.sort_unstable_by_key(|&(a, b, c)| (c, a, b));
-        if edges.windows(2).any(|w| w[0] == w[1]) {
-            return Err(Error::InvalidGraph("duplicate colored arc".into()));
-        }
-        if edges
-            .iter()
-            .any(|&(a, b, _)| a as usize >= n || b as usize >= n)
-        {
-            return Err(Error::InvalidGraph("arc endpoint outside domain".into()));
-        }
-        let mut relations = Vec::new();
-        let mut start = 0;
-        while start < edges.len() {
-            let color = edges[start].2;
-            let mut end = start + 1;
-            while end < edges.len() && edges[end].2 == color {
-                end += 1;
-            }
-            let outgoing: Vec<_> = edges[start..end].iter().map(|&(a, b, _)| (a, b)).collect();
-            let incoming: Vec<_> = outgoing.iter().map(|&(a, b)| (b, a)).collect();
-            relations.push((color, Csr::new(n, &outgoing), Csr::new(n, &incoming)));
-            start = end;
-        }
-        Ok(Self { colors, relations })
-    }
-    pub fn degree(&self) -> usize {
-        self.colors.len()
-    }
-    pub fn is_automorphism(&self, p: &Permutation) -> Result<bool> {
-        if p.degree() != self.degree() {
-            return Err(Error::DegreeMismatch {
-                expected: self.degree(),
-                actual: p.degree(),
-            });
-        }
-        for v in 0..self.degree() as u32 {
-            if self.colors[v as usize] != self.colors[p.images()[v as usize] as usize] {
-                return Ok(false);
-            }
-            for (_, out, _) in &self.relations {
-                for &w in out.row(v) {
-                    if !out.adjacent(p.images()[v as usize], p.images()[w as usize]) {
-                        return Ok(false);
-                    }
-                }
-            }
-        }
-        Ok(true)
-    }
-    pub fn analyze(&self, config: SearchConfig) -> Result<GraphResult> {
-        analyze(self.degree(), self, config)
-    }
-}
-impl Refiner for ColoredDigraph {
-    fn supports_canonicalization(&self) -> bool {
-        true
-    }
-    fn degree(&self) -> usize {
-        self.degree()
-    }
-    fn refine(&self, p: &mut Partition, _side: Side, ctx: &mut RefinementContext<'_>) -> bool {
-        if !ctx.split_by_labels(p, &self.colors, 0) {
-            return false;
-        }
-        for (i, (_, out, incoming)) in self.relations.iter().enumerate() {
-            if !ctx.refine_csr(p, &out.offsets, &out.neighbors, (2 * i + 1) as u32)
-                || !ctx.refine_csr(
-                    p,
-                    &incoming.offsets,
-                    &incoming.neighbors,
-                    (2 * i + 2) as u32,
-                )
-            {
-                return false;
-            }
-        }
-        true
-    }
-    fn is_satisfied(&self, p: &Permutation) -> bool {
-        self.is_automorphism(p).unwrap_or(false)
-    }
-    fn append_code(&self, order: &[u32], _side: Side, out: &mut Vec<u64>) {
-        out.push(order.len() as u64);
-        out.extend(order.iter().map(|&v| u64::from(self.colors[v as usize])));
-        out.push(self.relations.len() as u64);
-        for (color, arcs, _) in &self.relations {
-            out.push(u64::from(*color));
-            let mut word = 0;
-            let mut bits = 0;
-            for &v in order {
-                for &w in order {
-                    word = (word << 1) | u64::from(arcs.adjacent(v, w));
-                    bits += 1;
-                    if bits == 64 {
-                        out.push(word);
-                        word = 0;
-                        bits = 0;
-                    }
-                }
-            }
-            if bits != 0 {
-                out.push(word << (64 - bits));
-            }
-        }
-    }
-}
 #[derive(Clone, Debug)]
 pub struct GraphResult {
     pub automorphisms: PermutationGroup,
@@ -363,5 +254,43 @@ fn analyze(degree: usize, refiner: &dyn Refiner, config: SearchConfig) -> Result
         canonical_code: raw.canonical_code,
         stats,
         rbase: raw.rbase,
+    })
+}
+
+/// Independent structural canonicalizations, in input order. Each worker owns
+/// its search sessions and scratch. Limits apply separately to each instance.
+pub fn analyze_parallel(
+    refiners: &[&dyn Refiner],
+    workers: usize,
+    config: SearchConfig,
+) -> Result<Vec<GraphResult>> {
+    if workers == 0 {
+        return Err(Error::InvalidConstraint(
+            "worker count must be positive".into(),
+        ));
+    }
+    if refiners.is_empty() {
+        return Ok(vec![]);
+    }
+    let chunk = refiners.len().div_ceil(workers.min(refiners.len()));
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = refiners
+            .chunks(chunk)
+            .map(|part| {
+                scope.spawn(move || {
+                    part.iter()
+                        .map(|r| analyze(r.degree(), *r, config))
+                        .collect::<Result<Vec<_>>>()
+                })
+            })
+            .collect();
+        let mut results = Vec::with_capacity(refiners.len());
+        for handle in handles {
+            let part = handle.join().map_err(|_| {
+                Error::InvalidConstraint("parallel analysis worker panicked".into())
+            })??;
+            results.extend(part);
+        }
+        Ok(results)
     })
 }

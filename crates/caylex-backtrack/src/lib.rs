@@ -4,6 +4,7 @@ mod orbits;
 mod search;
 mod trace;
 use caylex_core::{Result, validate_degree};
+pub use search::{BranchContext, ColoredCsrView, RefinerSession};
 pub use search::{
     RawSearchResult, RefinementContext, Refiner, SearchConfig, SearchStats, Side, canonical_search,
     subgroup_search, transporter_search,
@@ -63,6 +64,12 @@ impl Partition {
     pub fn cell_count(&self) -> usize {
         self.cell_count
     }
+    pub fn cell_assignment(&self) -> Vec<usize> {
+        self.cell_of.clone()
+    }
+    pub fn split_events_since(&self, mark: usize) -> impl Iterator<Item = (usize, usize)> + '_ {
+        self.undo[mark..].iter().map(|s| (s.start, s.new_start))
+    }
     pub fn cells(&self) -> Cells<'_> {
         Cells {
             partition: self,
@@ -117,16 +124,28 @@ impl Partition {
     /// No allocation on uniform cells, and no vertex-copy/swap undo log. The
     /// supplied output buffer is reusable; parts are ordered by exact key.
     pub fn split_by_key_into(&mut self, start: usize, keys: &[u32], parts: &mut Vec<usize>) {
+        self.split_by_values(start, keys, parts);
+    }
+    pub fn split_by_signature_into(
+        &mut self,
+        start: usize,
+        keys: &[Vec<(u64, u32)>],
+        parts: &mut Vec<usize>,
+    ) {
+        self.split_by_values(start, keys, parts);
+    }
+    fn split_by_values<T: Ord>(&mut self, start: usize, keys: &[T], parts: &mut Vec<usize>) {
         parts.clear();
         let len = self.lengths[start];
         if len <= 1 {
             return;
         }
-        let key = keys[self.vertices[start] as usize];
-        if self.cell(start).iter().all(|&v| keys[v as usize] == key) {
+        let key = &keys[self.vertices[start] as usize];
+        if self.cell(start).iter().all(|&v| &keys[v as usize] == key) {
             return;
         }
-        self.vertices[start..start + len].sort_unstable_by_key(|&v| keys[v as usize]);
+        self.vertices[start..start + len]
+            .sort_unstable_by(|&a, &b| keys[a as usize].cmp(&keys[b as usize]));
         for pos in start..start + len {
             self.positions[self.vertices[pos] as usize] = pos;
         }

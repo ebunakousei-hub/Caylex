@@ -5,7 +5,7 @@ use crate::{
 };
 use caylex_core::{Error, Result, validate_degree};
 use caylex_permutation::Permutation;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {
@@ -16,7 +16,7 @@ pub enum Side {
 /// A refiner may only split cells in ways preserved by ALL permitted maps from
 /// Left to Right. `is_satisfied` is the exact leaf condition; refinement may be
 /// incomplete. `append_code` is required for structural canonicalization only.
-pub trait Refiner {
+pub trait Refiner: Send + Sync {
     fn degree(&self) -> usize;
     fn refine(
         &self,
@@ -35,6 +35,38 @@ pub trait Refiner {
         false
     }
     fn append_code(&self, _order: &[u32], _side: Side, _code: &mut Vec<u64>) {}
+    fn session(&self) -> Box<dyn RefinerSession + '_> {
+        Box::new(StaticSession { refiner: self })
+    }
+    /// True if one call reaches this refiner's own fixed point.
+    fn reaches_fixpoint(&self) -> bool {
+        false
+    }
+}
+pub struct BranchContext<'a> {
+    pub left_prefix: &'a [u32],
+    pub right_prefix: &'a [u32],
+    pub left_cells: &'a [usize],
+    pub right_partition: &'a Partition,
+    pub next_left: u32,
+}
+/// Mutable state belongs to one invocation, never to the shared refiner.
+pub trait RefinerSession: Send {
+    fn prepare(&mut self, _rbase: &RBase) -> Result<u64> {
+        Ok(0)
+    }
+    fn filter_candidates(&mut self, _ctx: &BranchContext<'_>, _allowed: &mut [bool]) -> Result<()> {
+        Ok(())
+    }
+    fn check(&mut self, p: &Permutation) -> bool;
+}
+struct StaticSession<'a, T: Refiner + ?Sized> {
+    refiner: &'a T,
+}
+impl<T: Refiner + ?Sized> RefinerSession for StaticSession<'_, T> {
+    fn check(&mut self, p: &Permutation) -> bool {
+        self.refiner.is_satisfied(p)
+    }
 }
 #[derive(Clone, Copy, Debug)]
 pub struct SearchConfig {
@@ -42,6 +74,8 @@ pub struct SearchConfig {
     pub depth_limit: usize,
     pub orbit_pruning: bool,
     pub trace_pruning: bool,
+    pub coset_pruning: bool,
+    pub dynamic_constraints: bool,
 }
 impl Default for SearchConfig {
     fn default() -> Self {
@@ -50,6 +84,8 @@ impl Default for SearchConfig {
             depth_limit: 256,
             orbit_pruning: true,
             trace_pruning: true,
+            coset_pruning: true,
+            dynamic_constraints: true,
         }
     }
 }
@@ -66,6 +102,10 @@ pub struct SearchStats {
     pub rejected_leaves: u64,
     pub refinement_calls: u64,
     pub touched_cells: u64,
+    pub constraint_pruned: u64,
+    pub group_preparations: u64,
+    pub coset_returns: u64,
+    pub splitter_visits: u64,
 }
 struct Scratch {
     counts: Vec<u32>,
@@ -73,6 +113,10 @@ struct Scratch {
     cells: SparseSet,
     parts: Vec<usize>,
     queue: VecDeque<usize>,
+    queued: Vec<u64>,
+    epoch: u64,
+    colored_counts: HashMap<(u32, u64), u32>,
+    signatures: Vec<Vec<(u64, u32)>>,
 }
 impl Scratch {
     fn new(n: usize) -> Self {
@@ -82,22 +126,59 @@ impl Scratch {
             cells: SparseSet::new(n),
             parts: Vec::with_capacity(n),
             queue: VecDeque::with_capacity(n),
+            queued: vec![0; n],
+            epoch: 0,
+            colored_counts: HashMap::new(),
+            signatures: (0..n).map(|_| Vec::new()).collect(),
         }
     }
     fn clear_counts(&mut self) {
         for &v in &self.vertices.dense {
             self.counts[v] = 0;
+            self.signatures[v].clear();
         }
         self.vertices.clear();
         self.cells.clear();
+        self.colored_counts.clear();
+    }
+    fn enqueue(&mut self, cell: usize) {
+        if self.queued[cell] != self.epoch {
+            self.queued[cell] = self.epoch;
+            self.queue.push_back(cell);
+        }
     }
 }
 pub struct RefinementContext<'a> {
     scratch: &'a mut Scratch,
     tracer: &'a mut Tracer,
     stats: &'a mut SearchStats,
+    frontier: Option<usize>,
+}
+#[derive(Clone, Copy)]
+pub struct ColoredCsrView<'a> {
+    pub offsets: &'a [usize],
+    pub neighbors: &'a [u32],
+    pub colors: &'a [u32],
 }
 impl RefinementContext<'_> {
+    fn seed_queue(&mut self, p: &Partition) {
+        self.scratch.queue.clear();
+        self.scratch.epoch = self.scratch.epoch.wrapping_add(1);
+        if self.scratch.epoch == 0 {
+            self.scratch.queued.fill(0);
+            self.scratch.epoch = 1;
+        }
+        if let Some(mark) = self.frontier {
+            for (a, b) in p.split_events_since(mark) {
+                self.scratch.enqueue(a);
+                self.scratch.enqueue(b);
+            }
+        } else {
+            for cell in p.cells() {
+                self.scratch.enqueue(cell);
+            }
+        }
+    }
     pub fn emit(&mut self, event: TraceEvent) -> bool {
         self.tracer.emit(event)
     }
@@ -156,9 +237,10 @@ impl RefinementContext<'_> {
         neighbors: &[u32],
         tag: u32,
     ) -> bool {
-        self.scratch.queue.clear();
-        self.scratch.queue.extend(p.cells());
+        self.seed_queue(p);
         while let Some(splitter) = self.scratch.queue.pop_front() {
+            self.scratch.queued[splitter] = 0;
+            self.stats.splitter_visits += 1;
             self.scratch.clear_counts();
             if !self.emit(TraceEvent::Splitter {
                 tag,
@@ -183,9 +265,91 @@ impl RefinementContext<'_> {
                 if !self.record_parts(p, tag, cell) {
                     return false;
                 }
-                self.scratch
-                    .queue
-                    .extend(self.scratch.parts.iter().copied());
+                for j in 0..self.scratch.parts.len() {
+                    self.scratch.enqueue(self.scratch.parts[j]);
+                }
+            }
+        }
+        self.scratch.clear_counts();
+        true
+    }
+    /// Aggregate every edge color in one CSR pass per splitter. Signatures are
+    /// exact sparse (color,count) vectors, never collision-prone hashes.
+    pub fn refine_colored_csr(
+        &mut self,
+        p: &mut Partition,
+        outgoing: ColoredCsrView<'_>,
+        incoming: ColoredCsrView<'_>,
+        tag: u32,
+    ) -> bool {
+        self.seed_queue(p);
+        while let Some(splitter) = self.scratch.queue.pop_front() {
+            self.scratch.queued[splitter] = 0;
+            self.scratch.clear_counts();
+            self.stats.splitter_visits += 1;
+            if !self.emit(TraceEvent::Splitter {
+                tag,
+                cell: splitter,
+                size: p.cell(splitter).len(),
+            }) {
+                return false;
+            }
+            for &v in p.cell(splitter) {
+                for (direction, view) in [(0u64, outgoing), (1u64, incoming)] {
+                    for index in view.offsets[v as usize]..view.offsets[v as usize + 1] {
+                        let w = view.neighbors[index];
+                        let color = (direction << 32) | u64::from(view.colors[index]);
+                        *self.scratch.colored_counts.entry((w, color)).or_default() += 1;
+                        self.scratch.vertices.insert(w as usize);
+                        self.scratch.cells.insert(p.cell_of(w));
+                    }
+                }
+            }
+            for (&(v, color), &count) in &self.scratch.colored_counts {
+                self.scratch.signatures[v as usize].push((color, count));
+            }
+            for &v in &self.scratch.vertices.dense {
+                self.scratch.signatures[v].sort_unstable();
+            }
+            self.scratch.cells.dense.sort_unstable();
+            for i in 0..self.scratch.cells.dense.len() {
+                let cell = self.scratch.cells.dense[i];
+                self.stats.touched_cells += 1;
+                p.split_by_signature_into(cell, &self.scratch.signatures, &mut self.scratch.parts);
+                if !self.scratch.parts.is_empty() {
+                    self.stats.refinement_splits += (self.scratch.parts.len() - 1) as u64;
+                }
+                let parts = self.scratch.parts.len().max(1);
+                for j in 0..parts {
+                    let part = if self.scratch.parts.is_empty() {
+                        cell
+                    } else {
+                        self.scratch.parts[j]
+                    };
+                    if !self.emit(TraceEvent::Cell {
+                        tag,
+                        cell: part,
+                        key: 0,
+                        size: p.cell(part).len(),
+                    }) {
+                        return false;
+                    }
+                    let vertex = p.cell(part)[0] as usize;
+                    for k in 0..self.scratch.signatures[vertex].len() {
+                        let (color, count) = self.scratch.signatures[vertex][k];
+                        if !self.emit(TraceEvent::ColorCount {
+                            tag,
+                            cell: part,
+                            color,
+                            count,
+                        }) {
+                            return false;
+                        }
+                    }
+                }
+                for j in 0..self.scratch.parts.len() {
+                    self.scratch.enqueue(self.scratch.parts[j]);
+                }
             }
         }
         self.scratch.clear_counts();
@@ -205,6 +369,7 @@ pub struct RawSearchResult {
 struct Frame {
     candidates: Vec<u32>,
     orbits: OrbitPartition,
+    allowed: Vec<bool>,
 }
 struct Search<'a> {
     degree: usize,
@@ -222,6 +387,11 @@ struct Search<'a> {
     representative: Option<Permutation>,
     best: Option<(Vec<TraceEvent>, Vec<u64>, Vec<u32>)>,
     frames: Vec<Option<Frame>>,
+    sessions: Vec<Box<dyn RefinerSession + 'a>>,
+    reference_partitions: Vec<Vec<usize>>,
+    frontier: Option<usize>,
+    refiner_queue: VecDeque<usize>,
+    refiner_dirty: Vec<bool>,
 }
 impl<'a> Search<'a> {
     fn new(
@@ -256,32 +426,47 @@ impl<'a> Search<'a> {
             representative: None,
             best: None,
             frames: vec![],
+            sessions: refiners.iter().map(|r| (*r).session()).collect(),
+            reference_partitions: vec![],
+            frontier: None,
+            refiner_queue: VecDeque::with_capacity(refiners.len()),
+            refiner_dirty: vec![false; refiners.len()],
         })
     }
     fn refine(&mut self, side: Side) -> bool {
-        loop {
+        self.refiner_queue.clear();
+        self.refiner_queue.extend(0..self.refiners.len());
+        self.refiner_dirty.fill(true);
+        while let Some(i) = self.refiner_queue.pop_front() {
+            self.refiner_dirty[i] = false;
             let count = self.partition.cell_count();
-            for (i, r) in self.refiners.iter().enumerate() {
-                if !self.tracer.emit(TraceEvent::Refiner(i)) {
-                    return false;
-                }
-                self.stats.refinement_calls += 1;
-                let mut context = RefinementContext {
-                    scratch: &mut self.scratch,
-                    tracer: &mut self.tracer,
-                    stats: &mut self.stats,
-                };
-                if !r.refine(&mut self.partition, side, &mut context) {
-                    return false;
-                }
-            }
-            if !self.tracer.emit(TraceEvent::EndRefine) {
+            let r = self.refiners[i];
+            if !self.tracer.emit(TraceEvent::Refiner(i)) {
                 return false;
             }
-            if self.partition.cell_count() == count {
-                return true;
+            self.stats.refinement_calls += 1;
+            let mut context = RefinementContext {
+                scratch: &mut self.scratch,
+                tracer: &mut self.tracer,
+                stats: &mut self.stats,
+                frontier: self.frontier,
+            };
+            if !r.refine(&mut self.partition, side, &mut context) {
+                return false;
+            }
+            if self.partition.cell_count() != count {
+                for j in 0..self.refiners.len() {
+                    if j == i && r.reaches_fixpoint() {
+                        continue;
+                    }
+                    if !self.refiner_dirty[j] {
+                        self.refiner_dirty[j] = true;
+                        self.refiner_queue.push_back(j);
+                    }
+                }
             }
         }
+        self.tracer.emit(TraceEvent::EndRefine)
     }
     fn limit(&mut self, depth: usize) -> Result<()> {
         if self.stats.nodes >= self.config.node_limit {
@@ -300,11 +485,14 @@ impl<'a> Search<'a> {
         Ok(())
     }
     fn build_rbase(&mut self) -> Result<()> {
+        let trace_start = self.tracer.checkpoint();
         loop {
             self.limit(self.prefix.len())?;
             if !self.refine(Side::Left) {
                 return Err(Error::Verification("left RBase refinement failed".into()));
             }
+            self.reference_partitions
+                .push(self.partition.cell_assignment());
             let Some(cell) = self.partition.branching_cell() else {
                 break;
             };
@@ -313,7 +501,9 @@ impl<'a> Search<'a> {
                 cell,
                 size: self.partition.cell(cell).len(),
             });
+            let mark = self.partition.checkpoint();
             self.partition.individualize(vertex);
+            self.frontier = Some(mark);
             self.prefix.push(vertex);
         }
         self.tracer.emit(TraceEvent::Leaf);
@@ -321,11 +511,18 @@ impl<'a> Search<'a> {
             points: self.prefix.clone(),
             order: self.partition.vertices().to_vec(),
             trace: self.tracer.current.clone(),
+            partitions: std::mem::take(&mut self.reference_partitions),
         });
-        self.tracer.symmetry = Some(self.tracer.current.clone());
-        self.tracer.rollback(0);
+        self.tracer.set_symmetry();
+        self.tracer.rollback(trace_start);
+        if self.config.dynamic_constraints {
+            for session in &mut self.sessions {
+                self.stats.group_preparations += session.prepare(self.rbase.as_ref().unwrap())?;
+            }
+        }
         self.prefix.clear();
         self.partition = Partition::new(&vec![0; self.degree])?;
+        self.frontier = None;
         Ok(())
     }
     fn visit(&mut self, depth: usize) -> Result<bool> {
@@ -338,6 +535,10 @@ impl<'a> Search<'a> {
             self.stats.trace_pruned += 1;
             return Ok(false);
         }
+        if self.rbase.is_none() {
+            self.reference_partitions
+                .push(self.partition.cell_assignment());
+        }
         let Some(cell) = self.partition.branching_cell() else {
             return self.leaf();
         };
@@ -347,6 +548,7 @@ impl<'a> Search<'a> {
         let mut frame = self.frames[depth].take().unwrap_or_else(|| Frame {
             candidates: Vec::with_capacity(self.degree),
             orbits: OrbitPartition::new(self.degree),
+            allowed: vec![true; self.degree],
         });
         frame.candidates.clear();
         frame
@@ -354,9 +556,36 @@ impl<'a> Search<'a> {
             .extend_from_slice(self.partition.cell(cell));
         frame.candidates.sort_unstable();
         frame.orbits.reset();
+        frame.allowed.fill(true);
+        if !self.canonical && self.config.dynamic_constraints {
+            let rbase = self.rbase.as_ref().unwrap();
+            let Some(&next_left) = rbase.points.get(depth) else {
+                self.stats.constraint_pruned += 1;
+                self.frames[depth] = Some(frame);
+                return Ok(false);
+            };
+            let context = BranchContext {
+                left_prefix: &rbase.points[..depth],
+                right_prefix: &self.prefix,
+                left_cells: &rbase.partitions[depth],
+                right_partition: &self.partition,
+                next_left,
+            };
+            for session in &mut self.sessions {
+                session.filter_candidates(&context, &mut frame.allowed)?;
+            }
+        }
+        let on_rbase = self
+            .rbase
+            .as_ref()
+            .is_none_or(|r| r.points.starts_with(&self.prefix));
         let mut found = false;
         for i in 0..frame.candidates.len() {
             let candidate = frame.candidates[i];
+            if !frame.allowed[candidate as usize] {
+                self.stats.constraint_pruned += 1;
+                continue;
+            }
             if self.config.orbit_pruning {
                 while frame.orbits.processed < self.generators.len() {
                     let g = &self.generators[frame.orbits.processed];
@@ -372,12 +601,14 @@ impl<'a> Search<'a> {
                 }
             }
             let partition_mark = self.partition.checkpoint();
-            let trace_mark = self.tracer.current.len();
+            let old_frontier = self.frontier;
+            let trace_mark = self.tracer.checkpoint();
             let allowed = self.tracer.emit(TraceEvent::Individualize {
                 cell,
                 size: self.partition.cell(cell).len(),
             });
             self.partition.individualize(candidate);
+            self.frontier = Some(partition_mark);
             self.prefix.push(candidate);
             let result = if allowed {
                 self.visit(depth + 1)
@@ -387,6 +618,7 @@ impl<'a> Search<'a> {
             };
             self.prefix.pop();
             self.partition.rollback(partition_mark);
+            self.frontier = old_frontier;
             self.tracer.rollback(trace_mark);
             match result {
                 Ok(stop) => {
@@ -398,7 +630,10 @@ impl<'a> Search<'a> {
                 }
             }
             frame.orbits.mark_searched(candidate);
-            if found && self.single {
+            if found && (self.single || (self.config.coset_pruning && !on_rbase)) {
+                if !self.single {
+                    self.stats.coset_returns += 1;
+                }
                 break;
             }
         }
@@ -416,8 +651,9 @@ impl<'a> Search<'a> {
                 points: self.prefix.clone(),
                 order: self.partition.vertices().to_vec(),
                 trace: self.tracer.current.clone(),
+                partitions: std::mem::take(&mut self.reference_partitions),
             };
-            self.tracer.symmetry = Some(rbase.trace.clone());
+            self.tracer.set_symmetry();
             self.rbase = Some(rbase);
         }
         let reference = self.rbase.as_ref().unwrap();
@@ -427,7 +663,7 @@ impl<'a> Search<'a> {
             images[from as usize] = to;
         }
         let p = Permutation::new(images)?;
-        let valid = self.refiners.iter().all(|r| r.is_satisfied(&p));
+        let valid = self.sessions.iter_mut().all(|r| r.check(&p));
         if valid {
             if self.representative.is_none() {
                 self.representative = Some(p.clone());
@@ -459,11 +695,11 @@ impl<'a> Search<'a> {
                     < (trace.as_slice(), best.as_slice())
             });
             if better {
-                self.tracer.best = Some(self.tracer.current.clone());
+                self.tracer.set_best();
                 self.best = Some((self.tracer.current.clone(), code, order.to_vec()));
             }
         }
-        Ok(valid && self.single)
+        Ok(valid)
     }
     fn finish(self) -> RawSearchResult {
         let (_, canonical_code, canonical_order) = self.best.unwrap_or_default();
@@ -520,4 +756,66 @@ pub fn transporter_search(
     s.build_rbase()?;
     s.visit(0)?;
     Ok(s.finish())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn apply(
+        p: &mut Partition,
+        offsets: &[usize],
+        edges: &[u32],
+        frontier: Option<usize>,
+    ) -> SearchStats {
+        let mut scratch = Scratch::new(p.degree());
+        let mut tracer = Tracer::new(false, false);
+        let mut stats = SearchStats::default();
+        let mut context = RefinementContext {
+            scratch: &mut scratch,
+            tracer: &mut tracer,
+            stats: &mut stats,
+            frontier,
+        };
+        assert!(context.refine_csr(p, offsets, edges, 0));
+        stats
+    }
+    #[test]
+    fn changed_cell_frontier_matches_full_equitable_refinement() {
+        let n = 24;
+        let mut rows = vec![vec![]; n];
+        for v in 0..n {
+            for w in v + 1..n {
+                if (v * 7 + w * 11) % 9 < 3 {
+                    rows[v].push(w as u32);
+                    rows[w].push(v as u32);
+                }
+            }
+        }
+        let mut offsets = vec![0];
+        let mut edges = vec![];
+        for row in rows {
+            edges.extend(row);
+            offsets.push(edges.len());
+        }
+        for vertex in 0..n as u32 {
+            let mut full = Partition::new(&vec![0; n]).unwrap();
+            let mut incremental = Partition::new(&vec![0; n]).unwrap();
+            apply(&mut full, &offsets, &edges, None);
+            apply(&mut incremental, &offsets, &edges, None);
+            let mark = incremental.checkpoint();
+            full.individualize(vertex);
+            incremental.individualize(vertex);
+            let whole = apply(&mut full, &offsets, &edges, None);
+            let changed = apply(&mut incremental, &offsets, &edges, Some(mark));
+            for a in 0..n as u32 {
+                for b in 0..n as u32 {
+                    assert_eq!(
+                        full.cell_of(a) == full.cell_of(b),
+                        incremental.cell_of(a) == incremental.cell_of(b)
+                    );
+                }
+            }
+            assert!(changed.splitter_visits <= whole.splitter_visits);
+        }
+    }
 }
