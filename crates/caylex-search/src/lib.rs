@@ -10,7 +10,6 @@ use caylex_bsgs::{MembershipWorkspace, PermutationGroup, PrefixSifter};
 use caylex_core::{Error, Result, validate_degree};
 use caylex_graph::ColoredDigraph;
 use caylex_permutation::Permutation;
-use std::collections::HashMap;
 
 fn validate_points(n: usize, points: &[u32]) -> Result<()> {
     for &point in points {
@@ -78,38 +77,82 @@ impl Refiner for GroupRefiner<'_> {
     fn reaches_fixpoint(&self) -> bool {
         true
     }
+    fn depends_on_partition(&self) -> bool {
+        false
+    }
     fn degree(&self) -> usize {
         self.group.degree()
     }
     fn refine(&self, p: &mut Partition, _side: Side, ctx: &mut RefinementContext<'_>) -> bool {
-        ctx.split_by_labels(p, &self.colors, 0)
+        !ctx.is_root() || ctx.split_by_labels(p, &self.colors, 0)
     }
     fn is_satisfied(&self, p: &Permutation) -> bool {
         self.group.contains(p).unwrap_or(false)
     }
     fn session(&self) -> Box<dyn RefinerSession + '_> {
-        Box::new(GroupSession {
-            group: self.group,
-            sifter: None,
-            labels: vec![],
-            workspace: MembershipWorkspace::default(),
-            counts: HashMap::with_capacity(2 * self.group.degree()),
-        })
+        Box::new(GroupSession::new(self.group))
     }
 }
 struct GroupSession<'a> {
     group: &'a PermutationGroup,
+    aligned: Option<PermutationGroup>,
     sifter: Option<PrefixSifter>,
     labels: Vec<Vec<u32>>,
     workspace: MembershipWorkspace,
-    counts: HashMap<(usize, u32), i32>,
+    right_labels: Vec<u32>,
+}
+impl<'a> GroupSession<'a> {
+    fn new(group: &'a PermutationGroup) -> Self {
+        Self {
+            group,
+            aligned: None,
+            sifter: None,
+            labels: vec![],
+            workspace: MembershipWorkspace::default(),
+            right_labels: vec![0; group.degree()],
+        }
+    }
 }
 impl RefinerSession for GroupSession<'_> {
+    fn refine(
+        &mut self,
+        p: &mut Partition,
+        side: Side,
+        prefix: &[u32],
+        ctx: &mut RefinementContext<'_>,
+    ) -> Result<bool> {
+        let depth = prefix.len();
+        if side == Side::Left {
+            let aligned = match &mut self.aligned {
+                Some(g) => {
+                    if !g.base().starts_with(prefix) {
+                        *g = g.rebased(prefix)?;
+                    }
+                    g
+                }
+                None => self.aligned.insert(self.group.rebased(prefix)?),
+            };
+            while self.labels.len() <= depth {
+                let d = self.labels.len();
+                self.labels.push(aligned.stabilizer_orbit_labels(d)?);
+            }
+            return Ok(ctx.split_by_labels_and_trace(p, &self.labels[depth], 1));
+        }
+        let sifter = self.sifter.as_mut().expect("prepared group session");
+        if depth >= self.labels.len() || !sifter.set_images(prefix)? {
+            return Ok(false);
+        }
+        for (y, &x) in sifter.inverse_representative().iter().enumerate() {
+            self.right_labels[y] = self.labels[depth][x as usize];
+        }
+        Ok(ctx.split_by_labels_and_trace(p, &self.right_labels, 1))
+    }
     fn prepare(&mut self, rbase: &RBase) -> Result<u64> {
-        let aligned = self.group.rebased(&rbase.points)?;
-        self.labels = (0..rbase.points.len())
-            .map(|d| aligned.stabilizer_orbit_labels(d))
-            .collect::<Result<_>>()?;
+        let aligned = match self.aligned.take() {
+            Some(g) if g.base().starts_with(&rbase.points) => g,
+            Some(g) => g.rebased(&rbase.points)?,
+            None => self.group.rebased(&rbase.points)?,
+        };
         self.sifter = Some(PrefixSifter::new(aligned));
         Ok(1)
     }
@@ -121,25 +164,6 @@ impl RefinerSession for GroupSession<'_> {
         }
         let depth = ctx.right_prefix.len();
         debug_assert_eq!(sifter.group().base()[depth], ctx.next_left);
-        let labels = &self.labels[depth];
-        let inverse = sifter.inverse_representative();
-        // Virtual paired refinement by (structural cell, stabilizer orbit).
-        // Keeping this separate from the structural trace preserves its RBase
-        // schedule while enforcing the same necessary orbit-cell counts.
-        self.counts.clear();
-        for (v, &label) in labels.iter().enumerate() {
-            *self.counts.entry((ctx.left_cells[v], label)).or_default() += 1;
-        }
-        for (y, &x) in inverse.iter().enumerate() {
-            *self
-                .counts
-                .entry((ctx.right_partition.cell_of(y as u32), labels[x as usize]))
-                .or_default() -= 1;
-        }
-        if self.counts.values().any(|&count| count != 0) {
-            allowed.fill(false);
-            return Ok(());
-        }
         for (v, keep) in allowed.iter_mut().enumerate() {
             *keep &= sifter.allows_next(v as u32);
         }
@@ -188,6 +212,9 @@ impl Refiner for SetRefiner {
     fn reaches_fixpoint(&self) -> bool {
         true
     }
+    fn depends_on_partition(&self) -> bool {
+        false
+    }
     fn is_stabilizer(&self) -> bool {
         self.left == self.right
     }
@@ -198,15 +225,16 @@ impl Refiner for SetRefiner {
         self.left.len()
     }
     fn refine(&self, p: &mut Partition, side: Side, ctx: &mut RefinementContext<'_>) -> bool {
-        ctx.split_by_labels(
-            p,
-            if side == Side::Left {
-                &self.left
-            } else {
-                &self.right
-            },
-            0,
-        )
+        !ctx.is_root()
+            || ctx.split_by_labels(
+                p,
+                if side == Side::Left {
+                    &self.left
+                } else {
+                    &self.right
+                },
+                0,
+            )
     }
     fn is_satisfied(&self, p: &Permutation) -> bool {
         self.same_size
@@ -263,6 +291,9 @@ impl Refiner for TupleRefiner {
     fn reaches_fixpoint(&self) -> bool {
         true
     }
+    fn depends_on_partition(&self) -> bool {
+        false
+    }
     fn is_stabilizer(&self) -> bool {
         self.left == self.right
     }
@@ -270,15 +301,16 @@ impl Refiner for TupleRefiner {
         self.degree
     }
     fn refine(&self, p: &mut Partition, side: Side, ctx: &mut RefinementContext<'_>) -> bool {
-        ctx.split_by_labels(
-            p,
-            if side == Side::Left {
-                &self.left_labels
-            } else {
-                &self.right_labels
-            },
-            0,
-        )
+        !ctx.is_root()
+            || ctx.split_by_labels(
+                p,
+                if side == Side::Left {
+                    &self.left_labels
+                } else {
+                    &self.right_labels
+                },
+                0,
+            )
     }
     fn is_satisfied(&self, p: &Permutation) -> bool {
         p.degree() == self.degree
@@ -296,16 +328,51 @@ pub struct CentralizerRefiner {
 }
 impl CentralizerRefiner {
     pub fn new(group: &PermutationGroup) -> Result<Self> {
+        let n = group.degree();
+        let orbit_sizes = orbit_labels(group, true);
+        let mut signatures: Vec<Vec<u32>> = orbit_sizes.into_iter().map(|s| vec![s]).collect();
+        let mut cycle_len = vec![0u32; n];
+        let mut cycle = Vec::new();
         let mut arcs = Vec::new();
         for (i, g) in group.generators().enumerate() {
             let color = u32::try_from(i)
                 .map_err(|_| Error::InvalidConstraint("too many generators".into()))?;
-            for (v, &w) in g.images().iter().enumerate() {
-                arcs.push((v as u32, w, color));
+            cycle_len.fill(0);
+            let images = g.images();
+            for start in 0..n {
+                if cycle_len[start] != 0 {
+                    continue;
+                }
+                cycle.clear();
+                let mut cur = start;
+                loop {
+                    cycle.push(cur);
+                    cur = images[cur] as usize;
+                    if cur == start {
+                        break;
+                    }
+                }
+                let len = cycle.len() as u32;
+                for &v in &cycle {
+                    cycle_len[v] = len;
+                }
+            }
+            for (v, &w) in images.iter().enumerate() {
+                signatures[v].push(cycle_len[v]);
+                if v as u32 != w {
+                    arcs.push((v as u32, w, color));
+                }
             }
         }
+        let mut unique = signatures.clone();
+        unique.sort_unstable();
+        unique.dedup();
+        let colors = signatures
+            .iter()
+            .map(|sig| unique.binary_search(sig).expect("present") as u32)
+            .collect();
         Ok(Self {
-            relation: ColoredDigraph::new(vec![0; group.degree()], &arcs)?,
+            relation: ColoredDigraph::new(colors, &arcs)?,
         })
     }
 }
@@ -327,13 +394,20 @@ pub struct NormalizerRefiner<'a> {
     group: &'a PermutationGroup,
     colors: Vec<u32>,
     orbitals: Option<OrbitalRelation>,
+    regular_normalizer: Option<PermutationGroup>,
 }
 impl<'a> NormalizerRefiner<'a> {
     pub fn new(group: &'a PermutationGroup) -> Self {
+        let regular_normalizer = group.regular_cyclic_normalizer().ok().flatten();
         Self {
             group,
             colors: orbit_labels(group, true),
-            orbitals: OrbitalRelation::new(group),
+            orbitals: if regular_normalizer.is_none() {
+                OrbitalRelation::new(group)
+            } else {
+                None
+            },
+            regular_normalizer,
         }
     }
 }
@@ -341,16 +415,22 @@ impl Refiner for NormalizerRefiner<'_> {
     fn reaches_fixpoint(&self) -> bool {
         true
     }
+    fn depends_on_partition(&self) -> bool {
+        false
+    }
     fn degree(&self) -> usize {
         self.group.degree()
     }
     fn refine(&self, p: &mut Partition, _side: Side, ctx: &mut RefinementContext<'_>) -> bool {
-        ctx.split_by_labels(p, &self.colors, 0)
+        !ctx.is_root() || ctx.split_by_labels(p, &self.colors, 0)
     }
     fn is_satisfied(&self, p: &Permutation) -> bool {
         normalizes(self.group, p, &mut MembershipWorkspace::default())
     }
     fn session(&self) -> Box<dyn RefinerSession + '_> {
+        if let Some(group) = &self.regular_normalizer {
+            return Box::new(GroupSession::new(group));
+        }
         let count = self.orbitals.as_ref().map_or(0, |r| r.classes);
         Box::new(NormalizerSession {
             group: self.group,
@@ -359,6 +439,9 @@ impl Refiner for NormalizerRefiner<'_> {
             forward: vec![usize::MAX; count],
             inverse: vec![usize::MAX; count],
             log: Vec::with_capacity(count.min(1024)),
+            left_path: vec![],
+            right_path: vec![],
+            marks: vec![0],
         })
     }
 }
@@ -458,6 +541,9 @@ struct NormalizerSession<'a> {
     forward: Vec<usize>,
     inverse: Vec<usize>,
     log: Vec<(usize, usize)>,
+    left_path: Vec<u32>,
+    right_path: Vec<u32>,
+    marks: Vec<usize>,
 }
 impl NormalizerSession<'_> {
     fn record(&mut self, a: usize, b: usize) -> bool {
@@ -485,17 +571,34 @@ impl RefinerSession for NormalizerSession<'_> {
         let Some(relation) = self.orbitals else {
             return Ok(());
         };
-        self.rollback(0);
-        for (i, &a) in ctx.left_prefix.iter().enumerate() {
-            for (j, &b) in ctx.left_prefix.iter().enumerate() {
-                if !self.record(
-                    relation.at(a, b),
-                    relation.at(ctx.right_prefix[i], ctx.right_prefix[j]),
-                ) {
+        let common = self
+            .left_path
+            .iter()
+            .zip(&self.right_path)
+            .zip(ctx.left_prefix.iter().zip(ctx.right_prefix))
+            .take_while(|((a, b), (x, y))| a == x && b == y)
+            .count();
+        self.rollback(self.marks[common]);
+        self.left_path.truncate(common);
+        self.right_path.truncate(common);
+        self.marks.truncate(common + 1);
+        for i in common..ctx.left_prefix.len() {
+            let a = ctx.left_prefix[i];
+            let x = ctx.right_prefix[i];
+            for j in 0..=i {
+                let b = ctx.left_prefix[j];
+                let y = ctx.right_prefix[j];
+                if !self.record(relation.at(a, b), relation.at(x, y))
+                    || !self.record(relation.at(b, a), relation.at(y, x))
+                {
+                    self.rollback(self.marks[i]);
                     allowed.fill(false);
                     return Ok(());
                 }
             }
+            self.left_path.push(a);
+            self.right_path.push(x);
+            self.marks.push(self.log.len());
         }
         let mark = self.log.len();
         for (candidate, keep) in allowed.iter_mut().enumerate() {
@@ -665,4 +768,145 @@ pub fn tuple_transporter(
         .with_refiner(&a)?
         .with_refiner(&b)?
         .transporter(config)
+}
+
+#[derive(Clone, Debug)]
+pub struct CanonicalInGroupResult {
+    pub stabilizer: PermutationGroup,
+    pub canonical_label: Permutation,
+    pub canonical_code: Vec<u64>,
+    pub stats: SearchStats,
+    pub rbase: RBase,
+}
+
+/// Canonicalize a structural refiner (e.g. `Graph`, `ColoredDigraph`, `SetRefiner`)
+/// relative to a subgroup `g <= Sym(n)` rather than the full symmetric group.
+/// Two objects in the same `g`-orbit receive the same `canonical_code`, and
+/// `left.canonical_label.compose(&right.canonical_label.inverse())` is an
+/// element of `g` transporting `left` to `right`.
+pub fn canonical_in_group(
+    g: &PermutationGroup,
+    refiner: &dyn Refiner,
+    config: SearchConfig,
+) -> Result<CanonicalInGroupResult> {
+    let n = g.degree();
+    if refiner.degree() != n {
+        return Err(Error::DegreeMismatch {
+            expected: n,
+            actual: refiner.degree(),
+        });
+    }
+    if !refiner.is_stabilizer() || !refiner.supports_canonicalization() {
+        return Err(Error::InvalidConstraint(
+            "canonical_in_group requires a structural stabilizer refiner".into(),
+        ));
+    }
+    let in_group = GroupRefiner::new(g);
+    let mut sub = SearchProblem::new(n)
+        .with_refiner(&in_group)?
+        .with_refiner(refiner)?
+        .subgroup(config)?;
+    if sub.group.order() == g.order() {
+        let order: Vec<u32> = (0..n as u32).collect();
+        let mut canonical_code = Vec::new();
+        refiner.append_code(&order, Side::Left, &mut canonical_code);
+        return Ok(CanonicalInGroupResult {
+            stabilizer: sub.group,
+            canonical_label: Permutation::identity(n)?,
+            canonical_code,
+            stats: sub.stats,
+            rbase: sub.rbase,
+        });
+    }
+    struct CosetSearch<'a> {
+        n: usize,
+        base_len: usize,
+        sifter: PrefixSifter,
+        stab: &'a PermutationGroup,
+        refiner: &'a dyn Refiner,
+        config: SearchConfig,
+        stats: &'a mut SearchStats,
+        path: Vec<u32>,
+        code_buf: Vec<u64>,
+        best: Option<(Vec<u64>, Vec<u32>)>,
+    }
+    impl CosetSearch<'_> {
+        fn visit(&mut self, depth: usize) -> Result<()> {
+            if self.stats.nodes >= self.config.node_limit {
+                return Err(Error::SearchLimit {
+                    nodes: self.stats.nodes,
+                    limit: self.config.node_limit,
+                });
+            }
+            if depth > self.config.depth_limit {
+                return Err(Error::DepthLimit {
+                    depth,
+                    limit: self.config.depth_limit,
+                });
+            }
+            self.stats.nodes += 1;
+            if depth == self.base_len {
+                self.stats.leaves += 1;
+                if !self.sifter.set_images(&self.path)? {
+                    return Ok(());
+                }
+                let order = self.sifter.representative();
+                self.code_buf.clear();
+                self.refiner
+                    .append_code(order, Side::Left, &mut self.code_buf);
+                let better = self.best.as_ref().is_none_or(|(best_code, best_order)| {
+                    (self.code_buf.as_slice(), order)
+                        < (best_code.as_slice(), best_order.as_slice())
+                });
+                if better {
+                    self.best = Some((self.code_buf.clone(), order.to_vec()));
+                }
+                return Ok(());
+            }
+            if !self.sifter.set_images(&self.path)? {
+                return Ok(());
+            }
+            let stab_d = self.stab.rebased(&self.path)?;
+            let labels = stab_d.stabilizer_orbit_labels(depth)?;
+            let mut seen_orbit = vec![false; self.n];
+            for candidate in 0..self.n as u32 {
+                if !self.sifter.allows_next(candidate) {
+                    self.stats.constraint_pruned += 1;
+                    continue;
+                }
+                let orb = labels[candidate as usize] as usize;
+                if std::mem::replace(&mut seen_orbit[orb], true) {
+                    self.stats.orbit_pruned += 1;
+                    continue;
+                }
+                self.path.push(candidate);
+                self.visit(depth + 1)?;
+                self.path.pop();
+            }
+            Ok(())
+        }
+    }
+    let base_len = g.base().len();
+    let mut search = CosetSearch {
+        n,
+        base_len,
+        sifter: PrefixSifter::new(g.clone()),
+        stab: &sub.group,
+        refiner,
+        config,
+        stats: &mut sub.stats,
+        path: Vec::with_capacity(base_len),
+        code_buf: Vec::new(),
+        best: None,
+    };
+    search.visit(0)?;
+    let (canonical_code, best_order) = search.best.expect("group contains identity");
+    let canonical_label = Permutation::new(best_order)?.inverse();
+    Ok(CanonicalInGroupResult {
+        stabilizer: sub.group,
+        canonical_label,
+        canonical_code,
+        stats: sub.stats,
+        rbase: sub.rbase,
+    })
 }

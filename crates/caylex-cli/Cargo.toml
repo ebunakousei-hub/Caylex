@@ -15,6 +15,8 @@ caylex-permutation.workspace = true
 caylex-bsgs.workspace = true
 caylex-graph.workspace = true
 caylex-search.workspace = true
+caylex-realization.workspace = true
+clap = { version = "4", features = ["derive"] }
 serde_json.workspace = true
 
 [lints]

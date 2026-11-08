@@ -34,6 +34,53 @@ fn demo_has_proposal_results() {
 }
 
 #[test]
+fn realization_json_and_native_commands_are_available() {
+    let output = invoke("realize", json!({"probe_graph6":"A_","host_graph6":"Cl"}));
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result["copies"], "4");
+    assert_eq!(result["automorphism_order"], "8");
+    assert_eq!(result["fusion_partition"], json!([0, 0]));
+    assert_eq!(result["copy_transitive"], true);
+    let output = invoke(
+        "realize",
+        json!({"operation":"check","host_graph6":"Cl",
+        "spec":{"realization_class":"R1+","probe_graph6":"A_","subgroup_generators":[[1,0]],"fusion_partition":[0,0]}}),
+    );
+    assert!(output.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()["matches"],
+        true
+    );
+    for args in [
+        vec!["dr", "analyse", "--probe", "A_", "--host", "Cl"],
+        vec!["dr", "profile", "--probe", "A_", "--host", "Cl"],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_caylex"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice::<Value>(&output.stdout).unwrap();
+    }
+    let invalid = invoke("realize", json!({"probe_graph6":"C!","host_graph6":"Cl"}));
+    assert!(!invalid.status.success() && invalid.stdout.is_empty());
+    let limited = invoke(
+        "realize",
+        json!({"probe_graph6":"A_","host_graph6":"Cl","node_limit":0}),
+    );
+    assert!(!limited.status.success() && limited.stdout.is_empty());
+}
+
+#[test]
 fn batch_permutations_preserve_right_action_and_empty_domain() {
     let output = invoke(
         "perm",
@@ -95,7 +142,7 @@ fn directed_graph_and_group_search_commands_return_exact_results() {
     assert!(directed.status.success());
     let result: Value = serde_json::from_slice(&directed.stdout).unwrap();
     assert_eq!(result["automorphism_order"], "4");
-    assert_eq!(result["canonical_code_version"], 3);
+    assert_eq!(result["canonical_code_version"], 4);
     let search = invoke(
         "search",
         json!({"degree":4,"generators":[[1,2,3,0],[1,0,2,3]],"operation":"set_stabilizer","points":[0,1]}),

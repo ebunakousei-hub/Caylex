@@ -1,0 +1,17 @@
+[package]
+name = "condense"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Rust command-line tools for graph realization theory"
+license = "MIT"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rust_drlib = { path = "../drlib" }
+
+[lints.rust]
+unsafe_code = "forbid"

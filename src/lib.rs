@@ -19,13 +19,15 @@ pub use caylex_bsgs::{
 };
 pub use caylex_core::{Error, GroupOrder, Result};
 pub use caylex_graph::{
-    CANONICAL_CODE_VERSION, ColoredDigraph, Graph, GraphResult, GraphTransporter, SearchConfig,
-    SearchStats, analyze_parallel,
+    CANONICAL_CODE_VERSION, ColoredDigraph, ColoredDigraphTransporter, Graph, GraphResult,
+    GraphTransporter, SearchConfig, SearchStats, analyze_parallel,
 };
 pub use caylex_permutation::Permutation;
+pub use caylex_realization as realization;
 pub use caylex_search::{
-    BranchContext, CentralizerRefiner, ColoredCsrView, GroupRefiner, NormalizerRefiner, Partition,
-    RBase, RefinementContext, Refiner, RefinerSession, SearchProblem, SetRefiner, Side,
-    SubgroupResult, TransporterResult, TupleRefiner, centralizer, intersection, normalizer,
-    set_stabilizer, set_transporter, tuple_stabilizer, tuple_transporter,
+    BranchContext, CanonicalInGroupResult, CentralizerRefiner, ColoredCsrView, GroupRefiner,
+    NormalizerRefiner, Partition, RBase, RefinementContext, Refiner, RefinerSession, SearchProblem,
+    SetRefiner, Side, SubgroupResult, TransporterResult, TupleRefiner, canonical_in_group,
+    centralizer, intersection, normalizer, set_stabilizer, set_transporter, tuple_stabilizer,
+    tuple_transporter,
 };

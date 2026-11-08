@@ -1,0 +1,20 @@
+[package]
+name = "rust_drlib"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Native Rust port of drlib (defect realization library) with the orbit-presheaf extension"
+license = "MIT"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[[bench]]
+name = "category_profile"
+harness = false
+
+[lints.rust]
+unsafe_code = "forbid"

@@ -1,10 +1,12 @@
 use caylex_bsgs::{BuildOptions, PermutationGroup};
 use caylex_graph::{CANONICAL_CODE_VERSION, ColoredDigraph, Graph, GraphResult, SearchConfig};
 use caylex_permutation::Permutation;
+use caylex_realization as realization;
 use caylex_search::{
     centralizer, intersection, normalizer, set_stabilizer, set_transporter, tuple_stabilizer,
     tuple_transporter,
 };
+use clap::Parser;
 use serde_json::{Value, json};
 use std::io::{self, Read};
 use std::time::Instant;
@@ -266,11 +268,72 @@ fn perm(request: &Value) -> Result<Value> {
     )
 }
 
+fn realize(request: &Value) -> Result<Value> {
+    let host_text = request["host_graph6"]
+        .as_str()
+        .ok_or("host_graph6 must be a string")?;
+    let host = realization::from_graph6(host_text)?;
+    let operation = request
+        .get("operation")
+        .and_then(Value::as_str)
+        .unwrap_or("analyze");
+    let config = config(request)?;
+    if operation == "check" {
+        let spec: realization::TypeSpec = serde_json::from_value(request["spec"].clone())?;
+        let (_, validated) = spec.validate()?;
+        let matches = realization::check(&validated, &host, config).map_err(|e| e.to_string())?;
+        return Ok(
+            json!({"operation": operation, "matches": matches, "complete": true,
+            "backend":"caylex+rust_drlib", "scope":"this_host"}),
+        );
+    }
+    if operation != "analyze" {
+        return Err("realize operation must be analyze or check".into());
+    }
+    let probe_text = request["probe_graph6"]
+        .as_str()
+        .ok_or("probe_graph6 must be a string")?;
+    let probe = realization::from_graph6(probe_text)?;
+    let analysis = realization::analyze(&probe, &host, config).map_err(|e| e.to_string())?;
+    let native_probe =
+        realization::native::copies::Probe::new(&realization::to_native_graph(&probe)?)?;
+    let result = analysis.result;
+    let type_key = result
+        .ty
+        .as_ref()
+        .map(|ty| realization::native::types::type_key(&native_probe, ty))
+        .transpose()?;
+    Ok(
+        json!({"operation":operation, "backend":"caylex+rust_drlib", "complete":true, "scope":"this_host",
+        "copies": result.ncopies.to_string(), "covers_host":result.c1, "copy_transitive":result.t,
+        "automorphism_order":analysis.automorphisms.order().to_string(),
+        "subgroup_generators":result.ty.as_ref().map(|ty|ty.h.generators()),
+        "fusion_partition":result.ty.as_ref().map(|ty|&ty.pi), "type_key":type_key,
+        "marking":result.f0}),
+    )
+}
+
+#[derive(Parser)]
+#[command(
+    name = "caylex dr",
+    about = "Native graph realization, scans and orbit-presheaf theory"
+)]
+struct NativeDrCli {
+    #[command(subcommand)]
+    command: realization::native::cli::DrCommand,
+}
+
 fn run() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|s| s == "dr") {
+        let cli = NativeDrCli::parse_from(
+            std::iter::once("caylex dr".to_string()).chain(args.into_iter().skip(1)),
+        );
+        return realization::native::cli::run(cli.command).map_err(|e| e.to_string().into());
+    }
     if args.is_empty() || args == ["--help"] || args == ["-h"] {
         println!(
-            "Caylex — exact finite permutation groups\n\n  caylex demo\n  caylex group <input.json|->\n  caylex graph <input.json|->\n  caylex digraph <input.json|->\n  caylex search <input.json|->\n  caylex perm <input.json|->\n\nInput may be one object or an array of requests. Points are ZERO BASED.\nProducts use GAP's right action. Orders are exact decimal strings.\nDiagnostics go to stderr; failures exit nonzero without a partial JSON result."
+            "Caylex — exact finite permutation groups\n\n  caylex demo\n  caylex group <input.json|->\n  caylex graph <input.json|->\n  caylex digraph <input.json|->\n  caylex search <input.json|->\n  caylex perm <input.json|->\n  caylex realize <input.json|->\n  caylex dr <analyse|profile|joint|scan|target|...> [options]\n\nInput may be one object or an array of requests. Points are ZERO BASED.\nProducts use GAP's right action. Orders are exact decimal strings.\nDiagnostics go to stderr; failures exit nonzero without a partial JSON result."
         );
         return Ok(());
     }
@@ -285,6 +348,7 @@ fn run() -> Result<()> {
     }
     let handler: fn(&Value) -> Result<Value> = match args[0].as_str() {
         "group" => group,
+        "realize" => realize,
         "graph" => graph,
         "digraph" => digraph,
         "search" => search,

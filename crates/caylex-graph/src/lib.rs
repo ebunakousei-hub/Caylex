@@ -1,7 +1,7 @@
 //! CSR graph refiners for the common partition/trace/orbit search engine.
 mod colored;
-pub use colored::ColoredDigraph;
-pub const CANONICAL_CODE_VERSION: u32 = 3;
+pub use colored::{ColoredDigraph, ColoredDigraphTransporter};
+pub const CANONICAL_CODE_VERSION: u32 = 4;
 use caylex_backtrack::{Partition, RefinementContext, Refiner, Side, canonical_search};
 pub use caylex_backtrack::{RBase, SearchConfig, SearchStats};
 use caylex_bsgs::PermutationGroup;
@@ -74,6 +74,135 @@ impl Graph {
             colors,
             adjacency: Csr::new(n, &directed),
         })
+    }
+    /// Parse a canonical `graph6` string (with optional `>>graph6<<` prefix).
+    pub fn from_graph6(s: &str) -> Result<Self> {
+        let trimmed = s.trim();
+        let body = trimmed.strip_prefix(">>graph6<<").unwrap_or(trimmed);
+        let bytes = body.as_bytes();
+        if bytes.is_empty() {
+            return Err(Error::InvalidGraph("empty graph6 string".into()));
+        }
+        if bytes.iter().any(|&b| !(63..=126).contains(&b)) {
+            return Err(Error::InvalidGraph("invalid graph6 byte".into()));
+        }
+        let (n, mut pos) = if bytes[0] < 126 {
+            ((bytes[0] - 63) as usize, 1)
+        } else if *bytes
+            .get(1)
+            .ok_or_else(|| Error::InvalidGraph("truncated graph6 header".into()))?
+            < 126
+        {
+            if bytes.len() < 4 {
+                return Err(Error::InvalidGraph("truncated 18-bit graph6 header".into()));
+            }
+            let n = (((bytes[1] - 63) as usize) << 12)
+                | (((bytes[2] - 63) as usize) << 6)
+                | (bytes[3] - 63) as usize;
+            if n < 63 {
+                return Err(Error::InvalidGraph(
+                    "non-canonical 18-bit graph6 header".into(),
+                ));
+            }
+            (n, 4)
+        } else {
+            if bytes.len() < 8 {
+                return Err(Error::InvalidGraph("truncated 36-bit graph6 header".into()));
+            }
+            let mut order = 0u64;
+            for &b in &bytes[2..8] {
+                order = (order << 6) | u64::from(b - 63);
+            }
+            if order <= 258_047 {
+                return Err(Error::InvalidGraph(
+                    "non-canonical 36-bit graph6 header".into(),
+                ));
+            }
+            let n = usize::try_from(order)
+                .map_err(|_| Error::InvalidGraph("graph6 order overflow".into()))?;
+            (n, 8)
+        };
+        validate_degree(n)?;
+        let pairs = n
+            .checked_mul(n.saturating_sub(1))
+            .ok_or_else(|| Error::InvalidGraph("graph6 pair count overflow".into()))?
+            / 2;
+        if bytes.len() != pos + pairs.div_ceil(6) {
+            return Err(Error::InvalidGraph(
+                "graph6 payload length does not match order".into(),
+            ));
+        }
+        if pairs % 6 != 0 {
+            let pad_mask = (1u8 << (6 - (pairs % 6))) - 1;
+            if (bytes[bytes.len() - 1] - 63) & pad_mask != 0 {
+                return Err(Error::InvalidGraph("nonzero graph6 padding bits".into()));
+            }
+        }
+        let mut edges = Vec::new();
+        let mut bit = 6u8;
+        let mut chunk = 0u8;
+        for j in 1..n as u32 {
+            for i in 0..j {
+                if bit == 6 {
+                    chunk = bytes[pos] - 63;
+                    pos += 1;
+                    bit = 0;
+                }
+                if (chunk >> (5 - bit)) & 1 == 1 {
+                    edges.push((i, j));
+                }
+                bit += 1;
+            }
+        }
+        Self::new(vec![0; n], &edges)
+    }
+    /// Encode an uncoloured graph into canonical `graph6` format.
+    pub fn to_graph6(&self) -> Result<String> {
+        if !self.colors.windows(2).all(|w| w[0] == w[1]) {
+            return Err(Error::InvalidGraph(
+                "graph6 supports uncoloured graphs only".into(),
+            ));
+        }
+        let n = self.degree();
+        let mut out = String::new();
+        if n <= 62 {
+            out.push(char::from(n as u8 + 63));
+        } else if n <= 258_047 {
+            out.push('~');
+            out.push(char::from(((n >> 12) & 63) as u8 + 63));
+            out.push(char::from(((n >> 6) & 63) as u8 + 63));
+            out.push(char::from((n & 63) as u8 + 63));
+        } else {
+            let order = n as u64;
+            if order > 68_719_476_735 {
+                return Err(Error::InvalidGraph(
+                    "graph order exceeds graph6 limit".into(),
+                ));
+            }
+            out.push('~');
+            out.push('~');
+            for shift in (0..6).rev() {
+                out.push(char::from(((order >> (shift * 6)) & 63) as u8 + 63));
+            }
+        }
+        let mut bits = 0u8;
+        let mut count = 0u8;
+        for j in 1..n as u32 {
+            for i in 0..j {
+                bits = (bits << 1) | u8::from(self.adjacency.adjacent(i, j));
+                count += 1;
+                if count == 6 {
+                    out.push(char::from(bits + 63));
+                    bits = 0;
+                    count = 0;
+                }
+            }
+        }
+        if count != 0 {
+            bits <<= 6 - count;
+            out.push(char::from(bits + 63));
+        }
+        Ok(out)
     }
     pub fn degree(&self) -> usize {
         self.colors.len()
@@ -165,7 +294,7 @@ impl Refiner for Graph {
         self.degree()
     }
     fn refine(&self, p: &mut Partition, _side: Side, ctx: &mut RefinementContext<'_>) -> bool {
-        ctx.split_by_labels(p, &self.colors, 0)
+        (!ctx.is_root() || ctx.split_by_labels(p, &self.colors, 0))
             && ctx.refine_csr(p, &self.adjacency.offsets, &self.adjacency.neighbors, 1)
     }
     fn is_satisfied(&self, p: &Permutation) -> bool {

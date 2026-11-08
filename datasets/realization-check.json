@@ -1,0 +1,10 @@
+{
+  "operation": "check",
+  "host_graph6": "Cl",
+  "spec": {
+    "realization_class": "R1+",
+    "probe_graph6": "A_",
+    "subgroup_generators": [[1, 0]],
+    "fusion_partition": [0, 0]
+  }
+}

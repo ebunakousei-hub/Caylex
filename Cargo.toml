@@ -15,6 +15,7 @@ caylex-bsgs = { path = "crates/caylex-bsgs" }
 caylex-backtrack = { path = "crates/caylex-backtrack" }
 caylex-graph = { path = "crates/caylex-graph" }
 caylex-search = { path = "crates/caylex-search" }
+caylex-realization = { path = "crates/caylex-realization" }
 serde_json = "1.0.154"
 
 [package]
@@ -31,6 +32,7 @@ caylex-permutation.workspace = true
 caylex-bsgs.workspace = true
 caylex-graph.workspace = true
 caylex-search.workspace = true
+caylex-realization.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true

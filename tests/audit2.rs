@@ -91,7 +91,8 @@ fn transitive_intersection_avoids_factorial_search() {
     assert_eq!(result.group.order().to_u128(), Some(expected as u128));
     assert!(result.stats.nodes < 200);
     assert_eq!(result.stats.group_preparations, 2);
-    assert!(result.stats.constraint_pruned > 0);
+    assert!(result.stats.refinement_splits > 0);
+    assert_eq!(result.rbase.points.len(), 1);
     result.group.verify().unwrap();
     assert!(matches!(
         intersection(
@@ -125,7 +126,8 @@ fn regular_cyclic_normalizer_uses_partial_orbital_constraints() {
     )
     .unwrap();
     assert_eq!(result.group.order().to_u128(), Some(84));
-    assert!(result.stats.constraint_pruned > 0);
+    assert!(result.stats.refinement_splits > 0);
+    assert!(result.rbase.points.len() <= 3);
     result.group.verify().unwrap();
 }
 #[test]

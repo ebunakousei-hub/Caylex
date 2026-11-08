@@ -4,7 +4,7 @@ use caylex_core::{Error, Result, validate_degree};
 use caylex_permutation::Permutation;
 use std::mem::size_of;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct ColoredCsr {
     offsets: Vec<usize>,
     neighbors: Vec<u32>,
@@ -65,7 +65,7 @@ impl ColoredCsr {
 }
 
 /// Both directions use one CSR each, independent of the number of edge colors.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ColoredDigraph {
     colors: Vec<u32>,
     outgoing: ColoredCsr,
@@ -121,8 +121,78 @@ impl ColoredDigraph {
     pub fn analyze(&self, config: SearchConfig) -> Result<GraphResult> {
         analyze(self.degree(), self, config)
     }
+    pub fn isomorphism_to(
+        &self,
+        other: &Self,
+        config: SearchConfig,
+    ) -> Result<Option<Permutation>> {
+        let refiner = ColoredDigraphTransporter::new(self, other)?;
+        if self.outgoing.neighbors.len() != other.outgoing.neighbors.len() {
+            return Ok(None);
+        }
+        Ok(
+            caylex_backtrack::transporter_search(self.degree(), &[&refiner], config)?
+                .representative,
+        )
+    }
     pub fn storage_bytes_lower_bound(&self) -> usize {
         self.colors.len() * size_of::<u32>() + self.outgoing.bytes() + self.incoming.bytes()
+    }
+}
+
+pub struct ColoredDigraphTransporter<'a> {
+    left: &'a ColoredDigraph,
+    right: &'a ColoredDigraph,
+}
+impl<'a> ColoredDigraphTransporter<'a> {
+    pub fn new(left: &'a ColoredDigraph, right: &'a ColoredDigraph) -> Result<Self> {
+        if left.degree() != right.degree() {
+            return Err(Error::DegreeMismatch {
+                expected: left.degree(),
+                actual: right.degree(),
+            });
+        }
+        Ok(Self { left, right })
+    }
+}
+impl Refiner for ColoredDigraphTransporter<'_> {
+    fn degree(&self) -> usize {
+        self.left.degree()
+    }
+    fn is_stabilizer(&self) -> bool {
+        self.left == self.right
+    }
+    fn reaches_fixpoint(&self) -> bool {
+        true
+    }
+    fn refine(&self, p: &mut Partition, side: Side, ctx: &mut RefinementContext<'_>) -> bool {
+        match side {
+            Side::Left => self.left.refine(p, side, ctx),
+            Side::Right => self.right.refine(p, side, ctx),
+        }
+    }
+    fn is_satisfied(&self, p: &Permutation) -> bool {
+        if p.degree() != self.degree()
+            || self.left.outgoing.neighbors.len() != self.right.outgoing.neighbors.len()
+        {
+            return false;
+        }
+        for v in 0..self.degree() {
+            let image = p.images()[v];
+            if self.left.colors[v] != self.right.colors[image as usize] {
+                return false;
+            }
+            for i in self.left.outgoing.offsets[v]..self.left.outgoing.offsets[v + 1] {
+                if !self.right.outgoing.contains(
+                    image,
+                    p.images()[self.left.outgoing.neighbors[i] as usize],
+                    self.left.outgoing.colors[i],
+                ) {
+                    return false;
+                }
+            }
+        }
+        true
     }
 }
 impl Refiner for ColoredDigraph {
@@ -136,7 +206,7 @@ impl Refiner for ColoredDigraph {
         true
     }
     fn refine(&self, p: &mut Partition, _side: Side, ctx: &mut RefinementContext<'_>) -> bool {
-        ctx.split_by_labels(p, &self.colors, 0)
+        (!ctx.is_root() || ctx.split_by_labels(p, &self.colors, 0))
             && ctx.refine_colored_csr(p, self.outgoing.view(), self.incoming.view(), 1)
     }
     fn is_satisfied(&self, p: &Permutation) -> bool {

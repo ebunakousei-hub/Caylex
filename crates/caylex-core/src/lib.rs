@@ -100,6 +100,26 @@ impl GroupOrder {
         }
     }
 
+    pub fn multiply_u128(&mut self, factor: u128) {
+        if let Ok(small) = u32::try_from(factor) {
+            self.multiply(small);
+            return;
+        }
+        let mut carry = 0u128;
+        for limb in &mut self.0 {
+            let value = u128::from(*limb) * factor + carry;
+            *limb = (value % 1_000_000_000) as u32;
+            carry = value / 1_000_000_000;
+        }
+        while carry != 0 {
+            self.0.push((carry % 1_000_000_000) as u32);
+            carry /= 1_000_000_000;
+        }
+        while self.0.len() > 1 && self.0.last() == Some(&0) {
+            self.0.pop();
+        }
+    }
+
     pub fn to_u128(&self) -> Option<u128> {
         self.0.iter().rev().try_fold(0u128, |n, &x| {
             n.checked_mul(1_000_000_000)?.checked_add(u128::from(x))

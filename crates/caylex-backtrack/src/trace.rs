@@ -144,6 +144,9 @@ impl Tracer {
             best_version: self.best_version,
         }
     }
+    pub fn symmetry_possible(&self) -> bool {
+        self.symmetry_possible
+    }
     pub fn set_symmetry(&mut self) {
         self.symmetry = Some(self.current.clone());
         self.symmetry_version += 1;

@@ -1,0 +1,20 @@
+[package]
+name = "caylex-realization"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Graph realization theory connected to the Caylex group engine"
+
+[dependencies]
+caylex-core.workspace = true
+caylex-permutation.workspace = true
+caylex-bsgs.workspace = true
+caylex-graph.workspace = true
+caylex-search.workspace = true
+rust_drlib = { path = "../drlib" }
+condense = { path = "../condense" }
+anyhow = "1"
+
+[lints]
+workspace = true

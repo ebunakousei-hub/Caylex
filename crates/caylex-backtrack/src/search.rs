@@ -5,7 +5,7 @@ use crate::{
 };
 use caylex_core::{Error, Result, validate_degree};
 use caylex_permutation::Permutation;
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {
@@ -42,6 +42,11 @@ pub trait Refiner: Send + Sync {
     fn reaches_fixpoint(&self) -> bool {
         false
     }
+    /// True if cell splits by other refiners at the same search node can enable
+    /// additional splits by this refiner. Unary/prefix-only refiners return false.
+    fn depends_on_partition(&self) -> bool {
+        true
+    }
 }
 pub struct BranchContext<'a> {
     pub left_prefix: &'a [u32],
@@ -52,6 +57,17 @@ pub struct BranchContext<'a> {
 }
 /// Mutable state belongs to one invocation, never to the shared refiner.
 pub trait RefinerSession: Send {
+    /// Stateful refinement on the reference path and on its corresponding image.
+    /// Keys on the right must correspond to the fixed left reference keys.
+    fn refine(
+        &mut self,
+        _partition: &mut Partition,
+        _side: Side,
+        _prefix: &[u32],
+        _context: &mut RefinementContext<'_>,
+    ) -> Result<bool> {
+        Ok(true)
+    }
     fn prepare(&mut self, _rbase: &RBase) -> Result<u64> {
         Ok(0)
     }
@@ -115,7 +131,6 @@ struct Scratch {
     queue: VecDeque<usize>,
     queued: Vec<u64>,
     epoch: u64,
-    colored_counts: HashMap<(u32, u64), u32>,
     signatures: Vec<Vec<(u64, u32)>>,
 }
 impl Scratch {
@@ -128,18 +143,18 @@ impl Scratch {
             queue: VecDeque::with_capacity(n),
             queued: vec![0; n],
             epoch: 0,
-            colored_counts: HashMap::new(),
-            signatures: (0..n).map(|_| Vec::new()).collect(),
+            signatures: Vec::new(),
         }
     }
     fn clear_counts(&mut self) {
         for &v in &self.vertices.dense {
             self.counts[v] = 0;
-            self.signatures[v].clear();
+            if !self.signatures.is_empty() {
+                self.signatures[v].clear();
+            }
         }
         self.vertices.clear();
         self.cells.clear();
-        self.colored_counts.clear();
     }
     fn enqueue(&mut self, cell: usize) {
         if self.queued[cell] != self.epoch {
@@ -161,6 +176,10 @@ pub struct ColoredCsrView<'a> {
     pub colors: &'a [u32],
 }
 impl RefinementContext<'_> {
+    /// Static labels need only be applied at the root; cells never merge on descent.
+    pub fn is_root(&self) -> bool {
+        self.frontier.is_none()
+    }
     fn seed_queue(&mut self, p: &Partition) {
         self.scratch.queue.clear();
         self.scratch.epoch = self.scratch.epoch.wrapping_add(1);
@@ -206,6 +225,15 @@ impl RefinementContext<'_> {
         true
     }
     pub fn split_by_labels(&mut self, p: &mut Partition, keys: &[u32], tag: u32) -> bool {
+        self.labels(p, keys, tag, false)
+    }
+    /// Dynamic group keys must also agree on cells that are already uniform.
+    /// Otherwise a previous refiner can make the partition discrete before
+    /// another group has checked its induced singleton correspondence.
+    pub fn split_by_labels_and_trace(&mut self, p: &mut Partition, keys: &[u32], tag: u32) -> bool {
+        self.labels(p, keys, tag, true)
+    }
+    fn labels(&mut self, p: &mut Partition, keys: &[u32], tag: u32, trace_uniform: bool) -> bool {
         let mut cell = 0;
         while cell < p.degree() {
             let next = p.next_cell(cell);
@@ -223,6 +251,15 @@ impl RefinementContext<'_> {
                         return false;
                     }
                 }
+            } else if trace_uniform
+                && !self.emit(TraceEvent::Cell {
+                    tag,
+                    cell,
+                    key: keys[p.cell(cell)[0] as usize],
+                    size: p.cell(cell).len(),
+                })
+            {
+                return false;
             }
             cell = next;
         }
@@ -239,6 +276,11 @@ impl RefinementContext<'_> {
     ) -> bool {
         self.seed_queue(p);
         while let Some(splitter) = self.scratch.queue.pop_front() {
+            // No further split is possible. Exact structure is checked/encoded
+            // at the leaf; this stopping rule is relabelling invariant.
+            if p.is_discrete() {
+                break;
+            }
             self.scratch.queued[splitter] = 0;
             self.stats.splitter_visits += 1;
             self.scratch.clear_counts();
@@ -282,8 +324,14 @@ impl RefinementContext<'_> {
         incoming: ColoredCsrView<'_>,
         tag: u32,
     ) -> bool {
+        if self.scratch.signatures.is_empty() {
+            self.scratch.signatures.resize_with(p.degree(), Vec::new);
+        }
         self.seed_queue(p);
         while let Some(splitter) = self.scratch.queue.pop_front() {
+            if p.is_discrete() {
+                break;
+            }
             self.scratch.queued[splitter] = 0;
             self.scratch.clear_counts();
             self.stats.splitter_visits += 1;
@@ -299,17 +347,26 @@ impl RefinementContext<'_> {
                     for index in view.offsets[v as usize]..view.offsets[v as usize + 1] {
                         let w = view.neighbors[index];
                         let color = (direction << 32) | u64::from(view.colors[index]);
-                        *self.scratch.colored_counts.entry((w, color)).or_default() += 1;
+                        self.scratch.signatures[w as usize].push((color, 1));
                         self.scratch.vertices.insert(w as usize);
                         self.scratch.cells.insert(p.cell_of(w));
                     }
                 }
             }
-            for (&(v, color), &count) in &self.scratch.colored_counts {
-                self.scratch.signatures[v as usize].push((color, count));
-            }
             for &v in &self.scratch.vertices.dense {
-                self.scratch.signatures[v].sort_unstable();
+                let signature = &mut self.scratch.signatures[v];
+                signature.sort_unstable();
+                let mut written = 0;
+                for read in 0..signature.len() {
+                    let (color, count) = signature[read];
+                    if written > 0 && signature[written - 1].0 == color {
+                        signature[written - 1].1 += count;
+                    } else {
+                        signature[written] = (color, count);
+                        written += 1;
+                    }
+                }
+                signature.truncate(written);
             }
             self.scratch.cells.dense.sort_unstable();
             for i in 0..self.scratch.cells.dense.len() {
@@ -349,6 +406,10 @@ impl RefinementContext<'_> {
                 }
                 for j in 0..self.scratch.parts.len() {
                     self.scratch.enqueue(self.scratch.parts[j]);
+                }
+                if p.is_discrete() {
+                    self.scratch.clear_counts();
+                    return true;
                 }
             }
         }
@@ -433,7 +494,7 @@ impl<'a> Search<'a> {
             refiner_dirty: vec![false; refiners.len()],
         })
     }
-    fn refine(&mut self, side: Side) -> bool {
+    fn refine(&mut self, side: Side) -> Result<bool> {
         self.refiner_queue.clear();
         self.refiner_queue.extend(0..self.refiners.len());
         self.refiner_dirty.fill(true);
@@ -442,7 +503,7 @@ impl<'a> Search<'a> {
             let count = self.partition.cell_count();
             let r = self.refiners[i];
             if !self.tracer.emit(TraceEvent::Refiner(i)) {
-                return false;
+                return Ok(false);
             }
             self.stats.refinement_calls += 1;
             let mut context = RefinementContext {
@@ -452,11 +513,23 @@ impl<'a> Search<'a> {
                 frontier: self.frontier,
             };
             if !r.refine(&mut self.partition, side, &mut context) {
-                return false;
+                return Ok(false);
+            }
+            if !self.canonical
+                && self.config.dynamic_constraints
+                && !self.sessions[i].refine(
+                    &mut self.partition,
+                    side,
+                    &self.prefix,
+                    &mut context,
+                )?
+            {
+                return Ok(false);
             }
             if self.partition.cell_count() != count {
                 for j in 0..self.refiners.len() {
-                    if j == i && r.reaches_fixpoint() {
+                    if (j == i && r.reaches_fixpoint()) || !self.refiners[j].depends_on_partition()
+                    {
                         continue;
                     }
                     if !self.refiner_dirty[j] {
@@ -466,7 +539,7 @@ impl<'a> Search<'a> {
                 }
             }
         }
-        self.tracer.emit(TraceEvent::EndRefine)
+        Ok(self.tracer.emit(TraceEvent::EndRefine))
     }
     fn limit(&mut self, depth: usize) -> Result<()> {
         if self.stats.nodes >= self.config.node_limit {
@@ -488,7 +561,7 @@ impl<'a> Search<'a> {
         let trace_start = self.tracer.checkpoint();
         loop {
             self.limit(self.prefix.len())?;
-            if !self.refine(Side::Left) {
+            if !self.refine(Side::Left)? {
                 return Err(Error::Verification("left RBase refinement failed".into()));
             }
             self.reference_partitions
@@ -531,13 +604,9 @@ impl<'a> Search<'a> {
             Side::Left
         } else {
             Side::Right
-        }) {
+        })? {
             self.stats.trace_pruned += 1;
             return Ok(false);
-        }
-        if self.rbase.is_none() {
-            self.reference_partitions
-                .push(self.partition.cell_assignment());
         }
         let Some(cell) = self.partition.branching_cell() else {
             return self.leaf();
@@ -658,33 +727,48 @@ impl<'a> Search<'a> {
         }
         let reference = self.rbase.as_ref().unwrap();
         let order = self.partition.vertices();
-        let mut images = vec![0; self.degree];
-        for (&from, &to) in reference.order.iter().zip(order) {
-            images[from as usize] = to;
-        }
-        let p = Permutation::new(images)?;
-        let valid = self.sessions.iter_mut().all(|r| r.check(&p));
-        if valid {
-            if self.representative.is_none() {
-                self.representative = Some(p.clone());
+        let symmetry_candidate = self.single
+            || (self.tracer.symmetry_possible()
+                && reference.trace.len() == self.tracer.current.len()
+                && reference.points.len() == self.prefix.len());
+        let valid = if symmetry_candidate {
+            let mut images = vec![0; self.degree];
+            for (&from, &to) in reference.order.iter().zip(order) {
+                images[from as usize] = to;
             }
-            if !self.single {
-                let g = if self.canonical {
-                    p
-                } else {
-                    self.representative
-                        .as_ref()
-                        .unwrap()
-                        .inverse()
-                        .compose(&p)?
-                };
-                if !g.is_identity() && !self.generators.contains(&g) {
-                    self.generators.push(g);
+            let prefix_aligned = self.single
+                || reference
+                    .points
+                    .iter()
+                    .zip(&self.prefix)
+                    .all(|(&from, &to)| images[from as usize] == to);
+            let p = Permutation::new(images)?;
+            let ok = prefix_aligned && self.sessions.iter_mut().all(|r| r.check(&p));
+            if ok {
+                if self.representative.is_none() {
+                    self.representative = Some(p.clone());
                 }
+                if !self.single {
+                    let g = if self.canonical {
+                        p
+                    } else {
+                        self.representative
+                            .as_ref()
+                            .unwrap()
+                            .inverse()
+                            .compose(&p)?
+                    };
+                    if !g.is_identity() && !self.generators.contains(&g) {
+                        self.generators.push(g);
+                    }
+                }
+            } else {
+                self.stats.rejected_leaves += 1;
             }
+            ok
         } else {
-            self.stats.rejected_leaves += 1;
-        }
+            false
+        };
         if self.canonical {
             let mut code = Vec::new();
             for r in self.refiners {
@@ -780,6 +864,38 @@ mod tests {
         stats
     }
     #[test]
+    fn colored_refinement_stops_tracing_after_discrete_split() {
+        let mut partition = Partition::new(&[0, 1, 1, 2]).unwrap();
+        let outgoing = ColoredCsrView {
+            offsets: &[0, 3, 3, 3, 3],
+            neighbors: &[1, 2, 3],
+            colors: &[11, 12, 13],
+        };
+        let incoming = ColoredCsrView {
+            offsets: &[0, 0, 0, 0, 0],
+            neighbors: &[],
+            colors: &[],
+        };
+        let mut scratch = Scratch::new(partition.degree());
+        let mut tracer = Tracer::new(false, false);
+        let mut stats = SearchStats::default();
+        let mut context = RefinementContext {
+            scratch: &mut scratch,
+            tracer: &mut tracer,
+            stats: &mut stats,
+            frontier: None,
+        };
+
+        assert!(context.refine_colored_csr(&mut partition, outgoing, incoming, 1));
+        assert!(partition.is_discrete());
+        assert_eq!(context.stats.touched_cells, 1);
+        assert!(context.tracer.current.iter().all(|event| {
+            !matches!(event, TraceEvent::Cell { cell: 3, .. })
+                && !matches!(event, TraceEvent::ColorCount { cell: 3, .. })
+        }));
+    }
+
+    #[test]
     fn changed_cell_frontier_matches_full_equitable_refinement() {
         let n = 24;
         let mut rows = vec![vec![]; n];
@@ -805,8 +921,8 @@ mod tests {
             let mark = incremental.checkpoint();
             full.individualize(vertex);
             incremental.individualize(vertex);
-            let whole = apply(&mut full, &offsets, &edges, None);
-            let changed = apply(&mut incremental, &offsets, &edges, Some(mark));
+            apply(&mut full, &offsets, &edges, None);
+            apply(&mut incremental, &offsets, &edges, Some(mark));
             for a in 0..n as u32 {
                 for b in 0..n as u32 {
                     assert_eq!(
@@ -815,7 +931,8 @@ mod tests {
                     );
                 }
             }
-            assert!(changed.splitter_visits <= whole.splitter_visits);
+            // Queue orders can reach discreteness at different times. Neither
+            // order universally minimizes work; their partitions must agree.
         }
     }
 }
