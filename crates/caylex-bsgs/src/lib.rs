@@ -427,12 +427,12 @@ impl Level {
             }
         };
     }
-    fn pending(&mut self) -> Option<(u32, GeneratorId)> {
+    fn pending(&mut self) -> Option<(u32, GeneratorId, usize)> {
         for j in 0..self.generators.len() {
             if self.checked[j] < self.orbit.len() {
                 let point = self.orbit[self.checked[j]];
                 self.checked[j] += 1;
-                return Some((point, self.generators[j]));
+                return Some((point, self.generators[j], j));
             }
         }
         None
@@ -532,6 +532,8 @@ impl Default for BuildOptions {
 pub struct BuildStats {
     pub schreier_candidates: u64,
     pub tree_edges_skipped: u64,
+    /// Relations equal to an already sifted base relation by tree commutation.
+    pub commuting_relations_skipped: u64,
     pub inserted_residues: u64,
     /// Initial chain creation only; residues never rebuild a chain.
     pub chain_rebuilds: u64,
@@ -901,6 +903,7 @@ impl PermutationGroup {
         let mut sift_points = Vec::with_capacity(self.degree);
         let mut word = Vec::new();
         let mut checked_extensions = None;
+        let mut commuting: Vec<Vec<Option<(usize, bool)>>> = Vec::new();
         loop {
             if let Some(order) = known_order {
                 if checked_extensions != Some(self.stats.orbit_extensions) {
@@ -919,10 +922,48 @@ impl PermutationGroup {
             });
             let pending =
                 pending_level.map(|i| (i, Arc::make_mut(&mut self.levels[i]).pending().unwrap()));
-            let Some((i, (point, id))) = pending else {
+            let Some((i, (point, id, generator_index))) = pending else {
                 return Ok(());
             };
             let level = &self.levels[i];
+            if point != level.base && self.arena.get(id).images()[level.base as usize] == level.base
+            {
+                if commuting.len() <= i {
+                    commuting.resize_with(i + 1, Vec::new);
+                }
+                commuting[i].resize(level.generators.len(), None);
+                let cached = commuting[i][generator_index];
+                let is_commuting = match cached {
+                    Some((_, false)) => false,
+                    Some((size, true)) if size == level.orbit.len() => true,
+                    _ => {
+                        let mut tree_generators = Vec::new();
+                        for &v in &level.orbit[1..] {
+                            let edge = level.edge[v as usize];
+                            if !tree_generators.contains(&edge) {
+                                tree_generators.push(edge);
+                            }
+                        }
+                        let g = self.arena.get(id).images();
+                        let answer = tree_generators.iter().all(|&edge| {
+                            let t = self.arena.get(edge).images();
+                            (0..self.degree).all(|x| g[t[x] as usize] == t[g[x] as usize])
+                        });
+                        commuting[i][generator_index] = Some((level.orbit.len(), answer));
+                        answer
+                    }
+                };
+                if is_commuting {
+                    // The base relation (equal to id) was processed first.
+                    // Every tree representative commutes with id, fixes its
+                    // orbit points, and gives the same Schreier relation id.
+                    let count = level.orbit.len() - level.checked[generator_index] + 1;
+                    self.stats.commuting_relations_skipped += count as u64;
+                    Arc::make_mut(&mut self.levels[i]).checked[generator_index] =
+                        self.levels[i].orbit.len();
+                    continue;
+                }
+            }
             let image = self.arena.get(id).images()[point as usize];
             if level.tree_relation(point, id, image, &self.arena) {
                 self.stats.tree_edges_skipped += 1;

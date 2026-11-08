@@ -134,6 +134,7 @@ dependencies = [
  "caylex-search",
  "condense",
  "rust_drlib",
+ "serde_json",
 ]
 
 [[package]]

@@ -77,11 +77,29 @@ pub fn analyze(probe: &Graph, host: &Graph, config: SearchConfig) -> Result<Anal
         "the validated realization adapter supports hosts up to 64 vertices"
     );
     let probe = Probe::new(&to_native_graph(probe)?)?;
-    let native_host = to_native_graph(host)?;
-    // Use the complete automorphism group, not an arbitrary subgroup. The
-    // complement used for disconnected probes has the same automorphisms.
-    let automorphisms = host.analyze(config)?.automorphisms;
-    let bw = probe.work_graph(&native_host);
+    analyze_native(&probe, &to_native_graph(host)?, config)
+}
+
+/// Native graph entry point used by the integrated dr commands. The 64-vertex
+/// compatibility-model bound does not apply here; search limits still do.
+pub fn analyze_native(
+    probe: &Probe,
+    host: &native::graph::Graph,
+    config: SearchConfig,
+) -> Result<Analysis> {
+    ensure!((1..=7).contains(&probe.k), "probe order must be in 1..=7");
+    let automorphisms = from_native_graph(host)?.analyze(config)?.automorphisms;
+    analyze_with_automorphisms(probe, host, &automorphisms, config)
+}
+
+fn analyze_with_automorphisms(
+    probe: &Probe,
+    native_host: &native::graph::Graph,
+    full_group: &PermutationGroup,
+    config: SearchConfig,
+) -> Result<Analysis> {
+    let automorphisms = full_group.clone();
+    let bw = probe.work_graph(native_host);
     let n = bw.n();
     let k = probe.k;
     let mut result = native::analyse::Analysis {
@@ -99,6 +117,14 @@ pub fn analyze(probe: &Graph, host: &Graph, config: SearchConfig) -> Result<Anal
             result,
             automorphisms,
         });
+    }
+    // Every rooted enumeration counter is bounded by the number of ordered
+    // injective k-tuples. Reject an unsupported numeric range before counting.
+    let mut embedding_bound = 1u128;
+    for i in 0..k {
+        embedding_bound = embedding_bound
+            .checked_mul((n - i) as u128)
+            .ok_or_else(|| anyhow::anyhow!("embedding count range exceeds u128"))?;
     }
     result.aut_size = automorphisms.order().to_u128().unwrap_or(u128::MAX);
     let orbs = automorphisms.orbits();
@@ -136,13 +162,19 @@ pub fn analyze(probe: &Graph, host: &Graph, config: SearchConfig) -> Result<Anal
     };
     for o in &orbs {
         let rep = o[0] as usize;
-        let c = uniform.unwrap_or_else(|| native::copies::copies_through(&probe, &bw, rep));
+        let c = uniform.unwrap_or_else(|| native::copies::copies_through(probe, &bw, rep));
         if c == 0 {
             c1 = false;
         }
-        total += o.len() as u128 * c;
+        total = total
+            .checked_add(
+                (o.len() as u128)
+                    .checked_mul(c)
+                    .ok_or_else(|| anyhow::anyhow!("copy count exceeds u128"))?,
+            )
+            .ok_or_else(|| anyhow::anyhow!("copy count exceeds u128"))?;
         if c > 0 && f0.is_none() {
-            f0 = native::copies::one_copy_through(&probe, &bw, rep);
+            f0 = native::copies::one_copy_through(probe, &bw, rep);
         }
     }
     debug_assert_eq!(total % k as u128, 0);
@@ -263,4 +295,119 @@ pub fn orbit_presheaf<'a>(
         order,
         limit,
     ))
+}
+
+/// Joint analysis with one full Caylex automorphism computation shared by all probes.
+pub fn analyze_family(
+    family: &native::joint::Family,
+    host: &native::graph::Graph,
+    config: SearchConfig,
+) -> Result<(native::joint::JointAnalysis, PermutationGroup)> {
+    ensure!(
+        family.probes.iter().all(|p| (1..=7).contains(&p.k)),
+        "probe order must be in 1..=7"
+    );
+    let group = from_native_graph(host)?.analyze(config)?.automorphisms;
+    let per = family
+        .probes
+        .iter()
+        .map(|p| analyze_with_automorphisms(p, host, &group, config).map(|a| a.result))
+        .collect::<Result<Vec<_>>>()?;
+    let mut orbit_ids = vec![0; host.n()];
+    let orbits = group.orbits();
+    for (i, orbit) in orbits.iter().enumerate() {
+        for &v in orbit {
+            orbit_ids[v as usize] = i;
+        }
+    }
+    let phi = per
+        .iter()
+        .map(|a| {
+            a.f0.as_ref()
+                .map(|f| f.iter().map(|&v| orbit_ids[v]).collect())
+        })
+        .collect();
+    let result = native::joint::JointAnalysis {
+        n: host.n(),
+        aut_size: group.order().to_u128().unwrap_or(u128::MAX),
+        n_orbits: orbits.len(),
+        per,
+        phi,
+    };
+    Ok((result, group))
+}
+
+fn native_graph_argument(text: &str) -> Result<native::graph::Graph> {
+    let contents;
+    let value = if let Some(path) = text.strip_prefix('@') {
+        contents = std::fs::read_to_string(path)?;
+        contents.as_str()
+    } else {
+        text
+    };
+    let graph = Graph::from_graph6(value)?;
+    to_native_graph(&graph)
+}
+
+/// Integrated native CLI routes. Other legacy search/configuration commands
+/// remain available through their original implementation.
+pub fn run_dr(command: native::cli::DrCommand, config: SearchConfig) -> Result<()> {
+    use serde_json::json;
+    let output = match command {
+        native::cli::DrCommand::Analyse(args) => {
+            let mode = Mode::parse(&args.mode)?;
+            let probe = Probe::new(&native_graph_argument(&args.probe)?)?;
+            let host = native_graph_argument(&args.host)?;
+            let analysis = analyze_native(&probe, &host, config)?;
+            let result = analysis.result;
+            let key = match (&result.ty, probe.aut_elems.is_some()) {
+                (Some(ty), true) => Some(if mode.match_pi() {
+                    native::types::type_key(&probe, ty)?
+                } else {
+                    native::types::h_type_key(&probe, &ty.h)?
+                }),
+                _ => None,
+            };
+            json!({"backend":"caylex","mode":args.mode,"host_order":result.n,"copies":result.ncopies.to_string(),
+                "aut_order":analysis.automorphisms.order().to_string(),"T":result.t,"C1":result.c1,
+                "realization":result.realization(mode),"type":result.ty.as_ref().map(|t|t.describe()),"type_key":key})
+        }
+        native::cli::DrCommand::Profile(args) => {
+            let y = native_graph_argument(&args.probe)?;
+            let host = native_graph_argument(&args.host)?;
+            let probe = Probe::new(&y)?;
+            let analysis = analyze_native(&probe, &host, config)?;
+            let presheaf = orbit_presheaf(&host, &analysis.automorphisms, args.limit)?;
+            let realization =
+                native::category::Realization::from_analysis(&y, &analysis.result, &presheaf)?;
+            let levels = native::category::profile(&realization, args.max_order)?;
+            let rows:Vec<_>=levels.iter().map(|l|json!({"object":l.graph6,"order":l.order,"host_orbits":l.host_orbits,
+                "probe_embeddings":l.probe_embeddings,"image_classes":l.image_classes,"surjective":l.surjective})).collect();
+            json!({"backend":"caylex","aut_order":analysis.automorphisms.order().to_string(),"T":analysis.result.t,"C1":analysis.result.c1,"levels":rows})
+        }
+        native::cli::DrCommand::Joint(args) => {
+            let mode = Mode::parse(&args.mode)?;
+            let graphs = args
+                .probes
+                .split(',')
+                .map(native_graph_argument)
+                .collect::<Result<Vec<_>>>()?;
+            let family = native::joint::Family::new(&graphs)?;
+            let host = native_graph_argument(&args.host)?;
+            let (joint, group) = analyze_family(&family, &host, config)?;
+            let probes:Vec<_>=family.probes.iter().zip(&joint.per).zip(&joint.phi).map(|((p,a),phi)|json!({
+                "probe":p.y.to_graph6(),"copies":a.ncopies.to_string(),"T":a.t,"C1":a.c1,"type":a.ty.as_ref().map(|t|t.describe()),"phi":phi})).collect();
+            let key = if joint.per.iter().all(|a| a.t && a.ty.is_some()) {
+                Some(native::joint::joint_key(&family, &joint)?)
+            } else {
+                None
+            };
+            json!({"backend":"caylex","host_order":joint.n,"aut_order":group.order().to_string(),"vertex_orbits":joint.n_orbits,
+                "realization":joint.realization(mode),"embeddings_between_probes":family.has_embeddings_between(),"joint_key":key,
+                "incidence_cycle_rank":joint.incidence_cycle_rank(),"probes":probes})
+        }
+        other => return native::cli::run(other),
+    };
+    println!("{}", serde_json::to_string(&output)?);
+    Ok(())
 }

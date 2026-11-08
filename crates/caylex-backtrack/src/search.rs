@@ -527,6 +527,7 @@ struct Search<'a> {
     sessions: Vec<Box<dyn RefinerSession + 'a>>,
     canonical_action: Option<(usize, Box<dyn CanonicalAction + 'a>)>,
     reference_partitions: Vec<Vec<usize>>,
+    reference_positions: Vec<usize>,
     frontier: Option<usize>,
     refiner_queue: VecDeque<usize>,
     refiner_dirty: Vec<bool>,
@@ -577,13 +578,19 @@ impl<'a> Search<'a> {
                 None
             },
             reference_partitions: vec![],
+            reference_positions: Vec::new(),
             frontier: None,
             refiner_queue: VecDeque::with_capacity(refiners.len()),
             refiner_dirty: vec![false; refiners.len()],
         })
     }
     fn current_memory_bytes(&self) -> usize {
-        let session_bytes: usize = self.sessions.iter().map(|s| s.memory_bytes()).sum();
+        let session_bytes: usize = self
+            .sessions
+            .iter()
+            .map(|s| s.memory_bytes())
+            .sum::<usize>()
+            + self.reference_positions.capacity() * size_of::<usize>();
         let partition_bytes = self.degree * 7 * size_of::<usize>();
         let scratch_bytes = self.scratch.counts.capacity() * size_of::<u32>()
             + self.scratch.queued.capacity() * size_of::<u64>()
@@ -758,6 +765,7 @@ impl<'a> Search<'a> {
             self.prefix.push(vertex);
         }
         self.tracer.emit(TraceEvent::Leaf);
+        self.remember_reference_positions();
         self.rbase = Some(RBase {
             points: self.prefix.clone(),
             order: self.partition.vertices().to_vec(),
@@ -949,6 +957,12 @@ impl<'a> Search<'a> {
         self.frames[depth] = Some(frame);
         Ok(found)
     }
+    fn remember_reference_positions(&mut self) {
+        self.reference_positions.resize(self.degree, 0);
+        for (i, &v) in self.partition.vertices().iter().enumerate() {
+            self.reference_positions[v as usize] = i;
+        }
+    }
     fn leaf(&mut self) -> Result<bool> {
         if !self.tracer.emit(TraceEvent::Leaf) {
             self.stats.trace_pruned += 1;
@@ -956,6 +970,7 @@ impl<'a> Search<'a> {
         }
         self.stats.leaves += 1;
         if self.rbase.is_none() {
+            self.remember_reference_positions();
             let rbase = RBase {
                 points: self.prefix.clone(),
                 order: self.partition.vertices().to_vec(),
@@ -967,24 +982,22 @@ impl<'a> Search<'a> {
         }
         let reference = self.rbase.as_ref().unwrap();
         let order = self.partition.vertices();
-        let symmetry_candidate = self.single
-            || (self.tracer.symmetry_possible()
-                && self.tracer.symmetry.as_ref().unwrap().len() == self.tracer.current.len()
-                && reference.points.len() == self.prefix.len());
-        let valid = if symmetry_candidate {
+        let symmetry_candidate = self.tracer.symmetry_possible()
+            && self.tracer.symmetry.as_ref().unwrap().len() == self.tracer.current.len()
+            && reference.points.len() == self.prefix.len();
+        let prefix_aligned = symmetry_candidate
+            && reference
+                .points
+                .iter()
+                .zip(&self.prefix)
+                .all(|(&from, &to)| order[self.reference_positions[from as usize]] == to);
+        let valid = if prefix_aligned {
             let mut images = vec![0; self.degree];
             for (&from, &to) in reference.order.iter().zip(order) {
                 images[from as usize] = to;
             }
-            let prefix_aligned = self.single
-                || (reference.points.len() == self.prefix.len()
-                    && reference
-                        .points
-                        .iter()
-                        .zip(&self.prefix)
-                        .all(|(&from, &to)| images[from as usize] == to));
             let p = Permutation::new(images)?;
-            let ok = prefix_aligned && self.sessions.iter_mut().all(|r| r.check(&p));
+            let ok = self.sessions.iter_mut().all(|r| r.check(&p));
             if ok {
                 if self.representative.is_none() {
                     self.representative = Some(p.clone());

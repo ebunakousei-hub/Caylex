@@ -1,8 +1,9 @@
-use caylex_bsgs::{BuildOptions, PermutationGroup};
+use caylex_bsgs::{BuildOptions, PermutationGroup, SlpInstruction};
 use caylex_graph::{CANONICAL_CODE_VERSION, ColoredDigraph, Graph, GraphResult, SearchConfig};
 use caylex_permutation::Permutation;
 use caylex_realization as realization;
 use caylex_search::{
+    RELATIVE_CANONICAL_CODE_VERSION, Refiner, SetRefiner, TupleRefiner, canonical_in_group,
     centralizer, intersection, normalizer, set_stabilizer, set_transporter, tuple_stabilizer,
     tuple_transporter,
 };
@@ -85,6 +86,7 @@ fn group(request: &Value) -> Result<Value> {
         "retained_transversal_bytes":g.retained_transversal_bytes(),
         "build_stats": { "schreier_candidates": g.stats().schreier_candidates,
             "tree_edges_skipped": g.stats().tree_edges_skipped,
+            "commuting_relations_skipped": g.stats().commuting_relations_skipped,
             "inserted_residues": g.stats().inserted_residues,
             "chain_rebuilds": g.stats().chain_rebuilds,
             "level_allocations": g.stats().level_allocations,
@@ -149,7 +151,19 @@ fn graph(request: &Value) -> Result<Value> {
 fn digraph(request: &Value) -> Result<Value> {
     graph_request(request, true)
 }
-fn graph_request(request: &Value, directed: bool) -> Result<Value> {
+fn graph_input(request: &Value) -> Result<Graph> {
+    if let Some(text) = request.get("graph6") {
+        if request.get("edges").is_some() || request.get("colors").is_some() {
+            return Err("graph6 cannot be combined with edges or colors".into());
+        }
+        let graph = Graph::from_graph6(text.as_str().ok_or("graph6 must be a string")?)?;
+        if let Some(degree) = request.get("degree") {
+            if uint(degree, "degree")? as usize != graph.degree() {
+                return Err("degree differs from graph6".into());
+            }
+        }
+        return Ok(graph);
+    }
     let degree = uint(&request["degree"], "degree")? as usize;
     let colors = request
         .get("colors")
@@ -159,30 +173,147 @@ fn graph_request(request: &Value, directed: bool) -> Result<Value> {
     if colors.len() != degree {
         return Err("colors length must equal degree".into());
     }
-    let mut edges = Vec::new();
-    let mut arcs = Vec::new();
-    for edge in array(&request["edges"], "edges")? {
-        let pair = points(edge, "edge")?;
-        if directed {
-            if pair.len() != 3 {
-                return Err("each colored arc must be [source,target,color]".into());
-            }
-            arcs.push((pair[0], pair[1], pair[2]));
-        } else {
+    let edges = array(&request["edges"], "edges")?
+        .iter()
+        .map(|e| {
+            let pair = points(e, "edge")?;
             if pair.len() != 2 {
                 return Err("each edge must contain two vertices".into());
             }
-            edges.push((pair[0], pair[1]));
+            Ok((pair[0], pair[1]))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(Graph::new(colors, &edges)?)
+}
+fn colored_input(request: &Value) -> Result<ColoredDigraph> {
+    if request.get("graph6").is_some() {
+        return Err("graph6 represents simple undirected graphs".into());
+    }
+    let degree = uint(&request["degree"], "degree")? as usize;
+    let colors = request
+        .get("colors")
+        .map(|v| points(v, "colors"))
+        .transpose()?
+        .unwrap_or_else(|| vec![0; degree]);
+    if colors.len() != degree {
+        return Err("colors length must equal degree".into());
+    }
+    let arcs = array(&request["edges"], "edges")?
+        .iter()
+        .map(|e| {
+            let a = points(e, "arc")?;
+            if a.len() != 3 {
+                return Err("each colored arc must be [source,target,color]".into());
+            }
+            Ok((a[0], a[1], a[2]))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(ColoredDigraph::new(colors, &arcs)?)
+}
+fn graph_request(request: &Value, directed: bool) -> Result<Value> {
+    let start = Instant::now();
+    let (degree, result, encoded) = if directed {
+        let graph = colored_input(request)?;
+        (graph.degree(), graph.analyze(config(request)?)?, None)
+    } else {
+        let graph = graph_input(request)?;
+        let encoded = match request.get("return_graph6") {
+            Some(value) if value.as_bool().ok_or("return_graph6 must be boolean")? => {
+                Some(graph.to_graph6()?)
+            }
+            _ => None,
+        };
+        (graph.degree(), graph.analyze(config(request)?)?, encoded)
+    };
+    let mut output = graph_output(request, degree, result, start.elapsed().as_nanos() as u64)?;
+    if let Some(text) = encoded {
+        output["graph6"] = json!(text);
+    }
+    Ok(output)
+}
+fn graph6(request: &Value) -> Result<Value> {
+    let graph = graph_input(request)?;
+    Ok(json!({"degree":graph.degree(),"graph6":graph.to_graph6()?}))
+}
+fn canonical(request: &Value) -> Result<Value> {
+    let mut object = request
+        .get("object")
+        .cloned()
+        .unwrap_or_else(|| request.clone());
+    if !object.is_object() {
+        return Err("object must be a JSON object".into());
+    }
+    if object.get("degree").is_none() {
+        if let Some(n) = request.get("degree") {
+            object["degree"] = n.clone();
         }
     }
-    let start = Instant::now();
-    let result = if directed {
-        ColoredDigraph::new(colors, &arcs)?.analyze(config(request)?)?
-    } else {
-        Graph::new(colors, &edges)?.analyze(config(request)?)?
+    let kind = object
+        .get("kind")
+        .map(|value| value.as_str().ok_or("object kind must be a string"))
+        .transpose()?
+        .unwrap_or("graph");
+    let structure: Box<dyn Refiner> = match kind {
+        "graph" => Box::new(graph_input(&object)?),
+        "digraph" => Box::new(colored_input(&object)?),
+        "set" | "tuple" => {
+            let degree = uint(&object["degree"], "degree")? as usize;
+            let values = points(&object["points"], "points")?;
+            if kind == "set" {
+                Box::new(SetRefiner::stabilizer(degree, &values)?)
+            } else {
+                Box::new(TupleRefiner::stabilizer(degree, &values)?)
+            }
+        }
+        _ => return Err("object kind must be graph, digraph, set or tuple".into()),
     };
-    let elapsed_ns = start.elapsed().as_nanos() as u64;
-    graph_output(request, degree, result, elapsed_ns)
+    if let Some(degree) = request.get("degree") {
+        if uint(degree, "degree")? as usize != structure.degree() {
+            return Err("degree differs from object degree".into());
+        }
+    }
+    let generators = array(&request["generators"], "generators")?
+        .iter()
+        .map(permutation)
+        .collect::<Result<_>>()?;
+    let group = PermutationGroup::new(structure.degree(), generators)?;
+    let result = canonical_in_group(&group, structure.as_ref(), config(request)?)?;
+    result.stabilizer.verify()?;
+    Ok(
+        json!({"degree":group.degree(),"canonical_code_kind":"relative","canonical_code_version":RELATIVE_CANONICAL_CODE_VERSION,
+        "canonical_code":result.canonical_code,"canonical_label":result.canonical_label.images(),
+        "stabilizer_order":result.stabilizer.order().to_string(),"stabilizer_generators":result.stabilizer.generators().map(|p|p.images()).collect::<Vec<_>>(),
+        "stats":{"nodes":result.stats.nodes,"leaves":result.stats.leaves,"refinement_calls":result.stats.refinement_calls,
+            "trace_pruned":result.stats.trace_pruned,"group_rebuilds":result.stats.group_rebuilds}}),
+    )
+}
+fn factorize(request: &Value) -> Result<Value> {
+    let degree = uint(&request["degree"], "degree")? as usize;
+    let generators = array(&request["generators"], "generators")?
+        .iter()
+        .map(permutation)
+        .collect::<Result<_>>()?;
+    let group = PermutationGroup::new(degree, generators)?;
+    let p = permutation(&request["permutation"])?;
+    let word = group.factorize(&p)?;
+    let Some(slp) = group.factorize_in_input_generators(&p)? else {
+        return Ok(json!({"member":false,"strong_word":null,"input_slp":null}));
+    };
+    let evaluated = group.evaluate_input_slp(&slp)?;
+    let instructions: Vec<_> = slp
+        .instructions()
+        .iter()
+        .map(|step| match *step {
+            SlpInstruction::Identity => json!({"op":"identity"}),
+            SlpInstruction::Input(index) => json!({"op":"input","index":index}),
+            SlpInstruction::Compose(a, b) => json!({"op":"compose","left":a,"right":b}),
+            SlpInstruction::Inverse(a) => json!({"op":"inverse","value":a}),
+        })
+        .collect();
+    Ok(
+        json!({"member":true,"strong_word":word,"strong_generators":group.strong_generators().map(|g|g.images()).collect::<Vec<_>>(),
+        "input_slp":{"degree":slp.degree(),"input_count":slp.input_count(),"instructions":instructions,"output":slp.output()},"evaluation":evaluated.images()}),
+    )
 }
 fn graph_output(
     request: &Value,
@@ -350,11 +481,12 @@ fn run() -> Result<()> {
         let cli = NativeDrCli::parse_from(
             std::iter::once("caylex dr".to_string()).chain(args.into_iter().skip(1)),
         );
-        return realization::native::cli::run(cli.command).map_err(|e| e.to_string().into());
+        return realization::run_dr(cli.command, SearchConfig::default())
+            .map_err(|e| e.to_string().into());
     }
     if args.is_empty() || args == ["--help"] || args == ["-h"] {
         println!(
-            "Caylex — exact finite permutation groups\n\n  caylex demo\n  caylex group <input.json|->\n  caylex graph <input.json|->\n  caylex digraph <input.json|->\n  caylex search <input.json|->\n  caylex perm <input.json|->\n  caylex realize <input.json|->\n  caylex dr <analyse|profile|joint|scan|target|...> [options]\n\nInput may be one object or an array of requests. Points are ZERO BASED.\nProducts use GAP's right action. Orders are exact decimal strings.\nDiagnostics go to stderr; failures exit nonzero without a partial JSON result."
+            "Caylex — exact finite permutation groups\n\n  caylex demo\n  caylex group <input.json|->\n  caylex graph <input.json|->\n  caylex graph6 <input.json|->\n  caylex canonical <input.json|->\n  caylex factorize <input.json|->\n  caylex digraph <input.json|->\n  caylex search <input.json|->\n  caylex perm <input.json|->\n  caylex realize <input.json|->\n  caylex dr <analyse|profile|joint|scan|target|...> [options]\n\nInput may be one object or an array of requests. Points are ZERO BASED.\nProducts use GAP's right action. Orders are exact decimal strings.\nDiagnostics go to stderr; failures exit nonzero without a partial JSON result."
         );
         return Ok(());
     }
@@ -369,6 +501,9 @@ fn run() -> Result<()> {
     }
     let handler: fn(&Value) -> Result<Value> = match args[0].as_str() {
         "group" => group,
+        "graph6" => graph6,
+        "canonical" => canonical,
+        "factorize" => factorize,
         "realize" => realize,
         "graph" => graph,
         "digraph" => digraph,

@@ -42,11 +42,11 @@ pub enum DrCommand {
 pub struct JointArgs {
     /// Comma-separated probe graph6 strings (e.g. `Bw,Cr`).
     #[arg(long)]
-    probes: String,
+    pub probes: String,
     #[arg(long)]
-    host: String,
+    pub host: String,
     #[arg(long, default_value = "DR1+")]
-    mode: String,
+    pub mode: String,
 }
 
 #[derive(Debug, Args)]
@@ -68,12 +68,12 @@ pub struct JointScanArgs {
 #[derive(Debug, Args)]
 pub struct AnalyseArgs {
     #[arg(long)]
-    probe: String,
+    pub probe: String,
     #[arg(long)]
-    host: String,
+    pub host: String,
     /// DR1+ (default), DR1, DR0+ or DR0.
     #[arg(long, default_value = "DR1+")]
-    mode: String,
+    pub mode: String,
 }
 
 #[derive(Debug, Args)]
@@ -235,14 +235,14 @@ pub struct MissingArgs {
 #[derive(Debug, Args)]
 pub struct ProfileArgs {
     #[arg(long)]
-    probe: String,
+    pub probe: String,
     #[arg(long)]
-    host: String,
+    pub host: String,
     #[arg(long, default_value_t = 6)]
-    max_order: usize,
+    pub max_order: usize,
     /// Maximum number of orbit classes stored per level.
     #[arg(long, default_value_t = 5_000_000)]
-    limit: usize,
+    pub limit: usize,
 }
 
 pub fn run(cmd: DrCommand) -> Result<()> {
