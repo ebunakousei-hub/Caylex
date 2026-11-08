@@ -1,0 +1,6 @@
+{
+  "degree": 4,
+  "operation": "intersection",
+  "generators": [[1,2,3,0], [1,0,2,3]],
+  "other_generators": [[1,2,3,0]]
+}

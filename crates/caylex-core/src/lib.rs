@@ -22,6 +22,7 @@ pub enum Error {
     },
     DuplicateBasePoint(u32),
     InvalidGraph(String),
+    InvalidConstraint(String),
     SearchLimit {
         nodes: u64,
         limit: u64,
@@ -51,6 +52,7 @@ impl fmt::Display for Error {
             }
             Self::DuplicateBasePoint(x) => write!(f, "duplicate base point {x}"),
             Self::InvalidGraph(s) => write!(f, "invalid graph: {s}"),
+            Self::InvalidConstraint(s) => write!(f, "invalid constraint: {s}"),
             Self::SearchLimit { nodes, limit } => write!(
                 f,
                 "search node limit {limit} reached after {nodes} nodes; no complete result"

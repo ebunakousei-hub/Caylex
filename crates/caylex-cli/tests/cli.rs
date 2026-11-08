@@ -85,3 +85,30 @@ fn graph_limit_is_an_error_and_completed_cycle_has_order_twelve() {
     let result: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(result["automorphism_order"], "12");
 }
+
+#[test]
+fn directed_graph_and_group_search_commands_return_exact_results() {
+    let directed = invoke(
+        "digraph",
+        json!({"degree":4,"edges":[[0,1,7],[1,2,7],[2,3,7],[3,0,7]]}),
+    );
+    assert!(directed.status.success());
+    let result: Value = serde_json::from_slice(&directed.stdout).unwrap();
+    assert_eq!(result["automorphism_order"], "4");
+    assert_eq!(result["canonical_code_version"], 2);
+    let search = invoke(
+        "search",
+        json!({"degree":4,"generators":[[1,2,3,0],[1,0,2,3]],"operation":"set_stabilizer","points":[0,1]}),
+    );
+    assert!(search.status.success());
+    let result: Value = serde_json::from_slice(&search.stdout).unwrap();
+    assert_eq!(result["order"], "4");
+    assert_eq!(result["stats"]["group_rebuilds"], 1);
+    let search = invoke(
+        "search",
+        json!({"degree":4,"generators":[],"operation":"set_transporter","left":[0],"right":[1]}),
+    );
+    assert!(search.status.success());
+    let result: Value = serde_json::from_slice(&search.stdout).unwrap();
+    assert!(result["permutation"].is_null());
+}

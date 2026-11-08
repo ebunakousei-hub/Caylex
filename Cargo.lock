@@ -10,6 +10,7 @@ dependencies = [
  "caylex-core",
  "caylex-graph",
  "caylex-permutation",
+ "caylex-search",
  "serde_json",
 ]
 
@@ -18,6 +19,7 @@ name = "caylex-backtrack"
 version = "0.1.0"
 dependencies = [
  "caylex-core",
+ "caylex-permutation",
 ]
 
 [[package]]
@@ -36,6 +38,7 @@ dependencies = [
  "caylex-core",
  "caylex-graph",
  "caylex-permutation",
+ "caylex-search",
  "serde_json",
 ]
 
@@ -58,6 +61,17 @@ name = "caylex-permutation"
 version = "0.1.0"
 dependencies = [
  "caylex-core",
+]
+
+[[package]]
+name = "caylex-search"
+version = "0.1.0"
+dependencies = [
+ "caylex-backtrack",
+ "caylex-bsgs",
+ "caylex-core",
+ "caylex-graph",
+ "caylex-permutation",
 ]
 
 [[package]]

@@ -365,6 +365,7 @@ fn all_graphs_through_five_vertices_match_exhaustive_automorphisms() {
                 let unpruned = graph
                     .analyze(SearchConfig {
                         orbit_pruning: false,
+                        trace_pruning: false,
                         ..SearchConfig::default()
                     })
                     .unwrap();
@@ -458,4 +459,104 @@ fn discovered_group_orbits_prune_symmetric_graph_search() {
     assert_eq!(result.automorphisms.order().to_u128(), Some(40320));
     assert!(result.stats.orbit_pruned > 0);
     assert!(result.stats.nodes < 1000, "{}", result.stats.nodes);
+    assert_eq!(result.stats.group_rebuilds, 1);
+    assert!(
+        result
+            .automorphisms
+            .base()
+            .starts_with(&result.rbase.points)
+    );
+}
+
+#[test]
+fn incremental_insertions_reuse_trees_and_never_repeat_a_relation_pair() {
+    let mut rng = Random(0x1ac0);
+    for n in 2..=8 {
+        let mut group = PermutationGroup::new(n, vec![cycle(n)]).unwrap();
+        let original = group.clone();
+        let mut generators = vec![cycle(n)];
+        for _ in 0..4 {
+            let p = rng.permutation(n);
+            generators.push(p.clone());
+            group.adjoin_generator(p).unwrap();
+            assert_eq!(
+                group.order().to_u128(),
+                Some(enumerate(n, &generators).len() as u128)
+            );
+            assert_eq!(group.stats().chain_rebuilds, 1);
+            assert_eq!(group.stats().level_allocations, group.base().len() as u64);
+            let pairs: usize = group
+                .orbit_sizes()
+                .zip(group.level_generator_counts())
+                .map(|(o, g)| o * g)
+                .sum();
+            assert_eq!(
+                group.stats().schreier_candidates + group.stats().tree_edges_skipped,
+                pairs as u64
+            );
+            group.verify().unwrap();
+        }
+        assert_eq!(original.order().to_u128(), Some(n as u128));
+        original.verify().unwrap();
+    }
+}
+
+#[test]
+fn rebase_sifts_existing_sgs_and_uses_known_exact_order() {
+    let g = symmetric(12);
+    let h = g.rebased(&[11, 7, 3]).unwrap();
+    assert_eq!(g.order(), h.order());
+    assert_eq!(h.stats().chain_rebuilds, 1);
+    assert!(h.stats().known_order_early_exits > 0);
+    h.verify().unwrap();
+    assert!(h.base().starts_with(&[11, 7, 3]));
+    assert_eq!(
+        h.pointwise_stabilizer(&[11, 7, 3])
+            .unwrap()
+            .order()
+            .to_u128(),
+        Some(362880)
+    );
+}
+
+#[test]
+fn cyclic_deep_transversals_and_rejections_have_exact_membership() {
+    let generator = cycle(257);
+    let group = PermutationGroup::new(257, vec![generator.clone()]).unwrap();
+    let mut workspace = MembershipWorkspace::default();
+    for power in 0..257 {
+        let p = generator.pow(power);
+        assert!(group.contains_with_workspace(&p, &mut workspace).unwrap());
+        assert!(
+            !group
+                .contains_with_workspace(
+                    &p.compose(&Permutation::from_cycles(257, &[&[0, 1]]).unwrap())
+                        .unwrap(),
+                    &mut workspace
+                )
+                .unwrap()
+        );
+    }
+    assert!(group.stats().peak_transversal_cache_bytes > 0);
+}
+
+#[test]
+fn trace_prunes_regular_graph_before_leaves_without_changing_results() {
+    let mut edges: Vec<_> = (0..12).map(|v| (v, (v + 1) % 12)).collect();
+    edges.extend([(0, 6), (1, 3), (2, 8), (4, 9), (5, 11), (7, 10)]);
+    let graph = Graph::new(vec![0; 12], &edges).unwrap();
+    let fast = graph.analyze(SearchConfig::default()).unwrap();
+    let plain = graph
+        .analyze(SearchConfig {
+            trace_pruning: false,
+            orbit_pruning: false,
+            ..SearchConfig::default()
+        })
+        .unwrap();
+    assert_eq!(fast.canonical_code, plain.canonical_code);
+    assert_eq!(fast.automorphisms.order(), plain.automorphisms.order());
+    assert!(fast.stats.trace_pruned > 0);
+    assert!(fast.stats.leaves < plain.stats.leaves);
+    assert!(fast.stats.touched_cells > 0);
+    assert_eq!(fast.stats.group_rebuilds, 1);
 }

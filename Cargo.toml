@@ -14,6 +14,7 @@ caylex-permutation = { path = "crates/caylex-permutation" }
 caylex-bsgs = { path = "crates/caylex-bsgs" }
 caylex-backtrack = { path = "crates/caylex-backtrack" }
 caylex-graph = { path = "crates/caylex-graph" }
+caylex-search = { path = "crates/caylex-search" }
 serde_json = "1.0.154"
 
 [package]
@@ -29,12 +30,17 @@ caylex-core.workspace = true
 caylex-permutation.workspace = true
 caylex-bsgs.workspace = true
 caylex-graph.workspace = true
+caylex-search.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
 
 [[bench]]
 name = "engine"
+harness = false
+
+[[bench]]
+name = "workloads"
 harness = false
 
 [profile.release]
@@ -48,5 +54,5 @@ unsafe_code = "forbid"
 workspace = true
 
 [[bench]]
-name = "workloads"
+name = "audit2"
 harness = false

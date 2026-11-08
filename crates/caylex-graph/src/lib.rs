@@ -1,19 +1,47 @@
-//! Exact individualization/refinement for simple undirected colored graphs.
-//! This is a bounded reference engine, not an implementation of all Vole refiners.
-use caylex_backtrack::Partition;
+//! CSR graph refiners for the common partition/trace/orbit search engine.
+use caylex_backtrack::{Partition, RefinementContext, Refiner, Side, canonical_search};
+pub use caylex_backtrack::{RBase, SearchConfig, SearchStats};
 use caylex_bsgs::PermutationGroup;
 use caylex_core::{Error, Result, validate_degree};
 use caylex_permutation::Permutation;
-use std::collections::VecDeque;
 
-/// Compressed sparse row adjacency; each row is sorted for binary search.
-#[derive(Clone, Debug)]
-pub struct Graph {
-    colors: Vec<u32>,
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Csr {
     offsets: Vec<usize>,
     neighbors: Vec<u32>,
 }
-
+impl Csr {
+    fn new(n: usize, edges: &[(u32, u32)]) -> Self {
+        let mut offsets = vec![0; n + 1];
+        for &(a, _) in edges {
+            offsets[a as usize + 1] += 1;
+        }
+        for i in 0..n {
+            offsets[i + 1] += offsets[i];
+        }
+        let mut cursor = offsets[..n].to_vec();
+        let mut neighbors = vec![0; edges.len()];
+        for &(a, b) in edges {
+            neighbors[cursor[a as usize]] = b;
+            cursor[a as usize] += 1;
+        }
+        for i in 0..n {
+            neighbors[offsets[i]..offsets[i + 1]].sort_unstable();
+        }
+        Self { offsets, neighbors }
+    }
+    fn row(&self, v: u32) -> &[u32] {
+        &self.neighbors[self.offsets[v as usize]..self.offsets[v as usize + 1]]
+    }
+    fn adjacent(&self, a: u32, b: u32) -> bool {
+        self.row(a).binary_search(&b).is_ok()
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Graph {
+    colors: Vec<u32>,
+    adjacency: Csr,
+}
 impl Graph {
     pub fn new(colors: Vec<u32>, edges: &[(u32, u32)]) -> Result<Self> {
         let n = colors.len();
@@ -34,32 +62,16 @@ impl Graph {
         if sorted.windows(2).any(|w| w[0] == w[1]) {
             return Err(Error::InvalidGraph("duplicate undirected edge".into()));
         }
-        let mut offsets = vec![0; n + 1];
-        for &(a, b) in &sorted {
-            offsets[a as usize + 1] += 1;
-            offsets[b as usize + 1] += 1;
-        }
-        for i in 0..n {
-            offsets[i + 1] += offsets[i];
-        }
-        let mut cursor = offsets[..n].to_vec();
-        let mut neighbors = vec![0; sorted.len() * 2];
+        let mut directed = Vec::with_capacity(2 * sorted.len());
         for (a, b) in sorted {
-            neighbors[cursor[a as usize]] = b;
-            cursor[a as usize] += 1;
-            neighbors[cursor[b as usize]] = a;
-            cursor[b as usize] += 1;
-        }
-        for i in 0..n {
-            neighbors[offsets[i]..offsets[i + 1]].sort_unstable();
+            directed.push((a, b));
+            directed.push((b, a));
         }
         Ok(Self {
             colors,
-            offsets,
-            neighbors,
+            adjacency: Csr::new(n, &directed),
         })
     }
-
     pub fn degree(&self) -> usize {
         self.colors.len()
     }
@@ -73,15 +85,8 @@ impl Graph {
                 degree: self.degree(),
             });
         }
-        Ok(self.row(vertex))
+        Ok(self.adjacency.row(vertex))
     }
-    fn row(&self, vertex: u32) -> &[u32] {
-        &self.neighbors[self.offsets[vertex as usize]..self.offsets[vertex as usize + 1]]
-    }
-    fn adjacent(&self, a: u32, b: u32) -> bool {
-        self.row(a).binary_search(&b).is_ok()
-    }
-
     pub fn is_automorphism(&self, p: &Permutation) -> Result<bool> {
         if p.degree() != self.degree() {
             return Err(Error::DegreeMismatch {
@@ -94,70 +99,45 @@ impl Graph {
             if self.colors[v as usize] != self.colors[image as usize] {
                 return Ok(false);
             }
-            for &w in self.row(v) {
-                if !self.adjacent(image, p.images()[w as usize]) {
+            for &w in self.adjacency.row(v) {
+                if !self.adjacency.adjacent(image, p.images()[w as usize]) {
                     return Ok(false);
                 }
             }
         }
         Ok(true)
     }
-
-    fn certificate(&self, order: &[u32]) -> Vec<u64> {
-        let mut code = Vec::with_capacity(order.len() + 1);
-        code.push(order.len() as u64);
-        code.extend(order.iter().map(|&v| u64::from(self.colors[v as usize])));
-        let mut word = 0u64;
+    fn certificate(&self, order: &[u32], out: &mut Vec<u64>) {
+        out.push(order.len() as u64);
+        out.extend(order.iter().map(|&v| u64::from(self.colors[v as usize])));
+        let mut word = 0;
         let mut bits = 0;
         for (i, &v) in order.iter().enumerate() {
             for &w in &order[i + 1..] {
-                word = (word << 1) | u64::from(self.adjacent(v, w));
+                word = (word << 1) | u64::from(self.adjacency.adjacent(v, w));
                 bits += 1;
                 if bits == 64 {
-                    code.push(word);
+                    out.push(word);
                     word = 0;
                     bits = 0;
                 }
             }
         }
         if bits != 0 {
-            code.push(word << (64 - bits));
+            out.push(word << (64 - bits));
         }
-        code
     }
-
     pub fn analyze(&self, config: SearchConfig) -> Result<GraphResult> {
-        let mut search = Search {
-            graph: self,
-            config,
-            partition: Partition::new(&self.colors)?,
-            group: PermutationGroup::new(self.degree(), vec![])?,
-            stats: SearchStats::default(),
-            prefix: vec![],
-            reference: None,
-            best: None,
-        };
-        search.visit(0)?;
-        let (canonical_code, order) = search.best.expect("completed search has a leaf");
-        let mut images = vec![0; self.degree()];
-        for (i, &v) in order.iter().enumerate() {
-            images[v as usize] = i as u32;
-        }
-        Ok(GraphResult {
-            automorphisms: search.group,
-            canonical_label: Permutation::new(images)?,
-            canonical_code,
-            stats: search.stats,
-        })
+        analyze(self.degree(), self, config)
     }
-
-    /// Return an explicit isomorphism from self to other when canonical codes agree.
     pub fn isomorphism_to(
         &self,
         other: &Self,
         config: SearchConfig,
     ) -> Result<Option<Permutation>> {
-        if self.degree() != other.degree() || self.neighbors.len() != other.neighbors.len() {
+        if self.degree() != other.degree()
+            || self.adjacency.neighbors.len() != other.adjacency.neighbors.len()
+        {
             return Ok(None);
         }
         let left = self.analyze(config)?;
@@ -171,148 +151,217 @@ impl Graph {
         ))
     }
 }
-
-#[derive(Clone, Copy, Debug)]
-pub struct SearchConfig {
-    pub node_limit: u64,
-    pub depth_limit: usize,
-    pub orbit_pruning: bool,
-}
-impl Default for SearchConfig {
-    fn default() -> Self {
-        Self {
-            node_limit: 1_000_000,
-            depth_limit: 256,
-            orbit_pruning: true,
-        }
+impl Refiner for Graph {
+    fn supports_canonicalization(&self) -> bool {
+        true
+    }
+    fn degree(&self) -> usize {
+        self.degree()
+    }
+    fn refine(&self, p: &mut Partition, _side: Side, ctx: &mut RefinementContext<'_>) -> bool {
+        ctx.split_by_labels(p, &self.colors, 0)
+            && ctx.refine_csr(p, &self.adjacency.offsets, &self.adjacency.neighbors, 1)
+    }
+    fn is_satisfied(&self, p: &Permutation) -> bool {
+        self.is_automorphism(p).unwrap_or(false)
+    }
+    fn append_code(&self, order: &[u32], _side: Side, out: &mut Vec<u64>) {
+        self.certificate(order, out);
     }
 }
 
-#[derive(Clone, Debug, Default)]
-pub struct SearchStats {
-    pub nodes: u64,
-    pub leaves: u64,
-    pub refinement_splits: u64,
-    pub orbit_pruned: u64,
-    pub group_rebuilds: u64,
+/// A graph transporter constraint, composable with ambient group membership.
+pub struct GraphTransporter<'a> {
+    left: &'a Graph,
+    right: &'a Graph,
+}
+impl<'a> GraphTransporter<'a> {
+    pub fn new(left: &'a Graph, right: &'a Graph) -> Result<Self> {
+        if left.degree() != right.degree() {
+            return Err(Error::DegreeMismatch {
+                expected: left.degree(),
+                actual: right.degree(),
+            });
+        }
+        Ok(Self { left, right })
+    }
+}
+impl Refiner for GraphTransporter<'_> {
+    fn is_stabilizer(&self) -> bool {
+        self.left == self.right
+    }
+    fn degree(&self) -> usize {
+        self.left.degree()
+    }
+    fn refine(&self, p: &mut Partition, side: Side, ctx: &mut RefinementContext<'_>) -> bool {
+        if side == Side::Left {
+            self.left.refine(p, side, ctx)
+        } else {
+            self.right.refine(p, side, ctx)
+        }
+    }
+    fn is_satisfied(&self, p: &Permutation) -> bool {
+        if p.degree() != self.degree()
+            || self.left.adjacency.neighbors.len() != self.right.adjacency.neighbors.len()
+        {
+            return false;
+        }
+        for v in 0..self.degree() as u32 {
+            let image = p.images()[v as usize];
+            if self.left.colors[v as usize] != self.right.colors[image as usize] {
+                return false;
+            }
+            for &w in self.left.adjacency.row(v) {
+                if !self.right.adjacency.adjacent(image, p.images()[w as usize]) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
 }
 
+/// Vertex-colored directed graph with exact u32 edge colors. Different colors
+/// between the same endpoints and loops are allowed; duplicate triples are not.
+#[derive(Clone, Debug)]
+pub struct ColoredDigraph {
+    colors: Vec<u32>,
+    relations: Vec<(u32, Csr, Csr)>,
+}
+impl ColoredDigraph {
+    pub fn new(colors: Vec<u32>, edges: &[(u32, u32, u32)]) -> Result<Self> {
+        let n = colors.len();
+        validate_degree(n)?;
+        let mut edges = edges.to_vec();
+        edges.sort_unstable_by_key(|&(a, b, c)| (c, a, b));
+        if edges.windows(2).any(|w| w[0] == w[1]) {
+            return Err(Error::InvalidGraph("duplicate colored arc".into()));
+        }
+        if edges
+            .iter()
+            .any(|&(a, b, _)| a as usize >= n || b as usize >= n)
+        {
+            return Err(Error::InvalidGraph("arc endpoint outside domain".into()));
+        }
+        let mut relations = Vec::new();
+        let mut start = 0;
+        while start < edges.len() {
+            let color = edges[start].2;
+            let mut end = start + 1;
+            while end < edges.len() && edges[end].2 == color {
+                end += 1;
+            }
+            let outgoing: Vec<_> = edges[start..end].iter().map(|&(a, b, _)| (a, b)).collect();
+            let incoming: Vec<_> = outgoing.iter().map(|&(a, b)| (b, a)).collect();
+            relations.push((color, Csr::new(n, &outgoing), Csr::new(n, &incoming)));
+            start = end;
+        }
+        Ok(Self { colors, relations })
+    }
+    pub fn degree(&self) -> usize {
+        self.colors.len()
+    }
+    pub fn is_automorphism(&self, p: &Permutation) -> Result<bool> {
+        if p.degree() != self.degree() {
+            return Err(Error::DegreeMismatch {
+                expected: self.degree(),
+                actual: p.degree(),
+            });
+        }
+        for v in 0..self.degree() as u32 {
+            if self.colors[v as usize] != self.colors[p.images()[v as usize] as usize] {
+                return Ok(false);
+            }
+            for (_, out, _) in &self.relations {
+                for &w in out.row(v) {
+                    if !out.adjacent(p.images()[v as usize], p.images()[w as usize]) {
+                        return Ok(false);
+                    }
+                }
+            }
+        }
+        Ok(true)
+    }
+    pub fn analyze(&self, config: SearchConfig) -> Result<GraphResult> {
+        analyze(self.degree(), self, config)
+    }
+}
+impl Refiner for ColoredDigraph {
+    fn supports_canonicalization(&self) -> bool {
+        true
+    }
+    fn degree(&self) -> usize {
+        self.degree()
+    }
+    fn refine(&self, p: &mut Partition, _side: Side, ctx: &mut RefinementContext<'_>) -> bool {
+        if !ctx.split_by_labels(p, &self.colors, 0) {
+            return false;
+        }
+        for (i, (_, out, incoming)) in self.relations.iter().enumerate() {
+            if !ctx.refine_csr(p, &out.offsets, &out.neighbors, (2 * i + 1) as u32)
+                || !ctx.refine_csr(
+                    p,
+                    &incoming.offsets,
+                    &incoming.neighbors,
+                    (2 * i + 2) as u32,
+                )
+            {
+                return false;
+            }
+        }
+        true
+    }
+    fn is_satisfied(&self, p: &Permutation) -> bool {
+        self.is_automorphism(p).unwrap_or(false)
+    }
+    fn append_code(&self, order: &[u32], _side: Side, out: &mut Vec<u64>) {
+        out.push(order.len() as u64);
+        out.extend(order.iter().map(|&v| u64::from(self.colors[v as usize])));
+        out.push(self.relations.len() as u64);
+        for (color, arcs, _) in &self.relations {
+            out.push(u64::from(*color));
+            let mut word = 0;
+            let mut bits = 0;
+            for &v in order {
+                for &w in order {
+                    word = (word << 1) | u64::from(arcs.adjacent(v, w));
+                    bits += 1;
+                    if bits == 64 {
+                        out.push(word);
+                        word = 0;
+                        bits = 0;
+                    }
+                }
+            }
+            if bits != 0 {
+                out.push(word << (64 - bits));
+            }
+        }
+    }
+}
 #[derive(Clone, Debug)]
 pub struct GraphResult {
     pub automorphisms: PermutationGroup,
-    /// Maps each original vertex to its canonical position.
     pub canonical_label: Permutation,
     pub canonical_code: Vec<u64>,
     pub stats: SearchStats,
+    pub rbase: RBase,
 }
-
-struct Search<'a> {
-    graph: &'a Graph,
-    config: SearchConfig,
-    partition: Partition,
-    group: PermutationGroup,
-    stats: SearchStats,
-    prefix: Vec<u32>,
-    reference: Option<(Vec<u64>, Vec<u32>)>,
-    best: Option<(Vec<u64>, Vec<u32>)>,
-}
-
-impl Search<'_> {
-    fn refine(&mut self) {
-        let mut queue: VecDeque<_> = self.partition.cells().into();
-        let mut counts = vec![0u32; self.graph.degree()];
-        while let Some(splitter) = queue.pop_front() {
-            counts.fill(0);
-            for &v in self.partition.cell(splitter) {
-                for &w in self.graph.row(v) {
-                    counts[w as usize] += 1;
-                }
-            }
-            for cell in self.partition.cells() {
-                let parts = self.partition.split_by_key(cell, &counts);
-                if !parts.is_empty() {
-                    self.stats.refinement_splits += (parts.len() - 1) as u64;
-                    queue.extend(parts);
-                }
-            }
-        }
+fn analyze(degree: usize, refiner: &dyn Refiner, config: SearchConfig) -> Result<GraphResult> {
+    let raw = canonical_search(degree, &[refiner], config)?;
+    // One BSGS construction, after the search. The first branch supplies its base.
+    let automorphisms = PermutationGroup::with_base(degree, raw.generators, &raw.rbase.points)?;
+    let mut images = vec![0; degree];
+    for (i, &v) in raw.canonical_order.iter().enumerate() {
+        images[v as usize] = i as u32;
     }
-
-    fn visit(&mut self, depth: usize) -> Result<()> {
-        if self.stats.nodes >= self.config.node_limit {
-            return Err(Error::SearchLimit {
-                nodes: self.stats.nodes,
-                limit: self.config.node_limit,
-            });
-        }
-        if depth > self.config.depth_limit {
-            return Err(Error::DepthLimit {
-                depth,
-                limit: self.config.depth_limit,
-            });
-        }
-        self.stats.nodes += 1;
-        self.refine();
-        let Some(cell) = self.partition.branching_cell() else {
-            return self.leaf();
-        };
-        let candidates = self.partition.cell(cell).to_vec();
-        let mut tried = vec![false; self.graph.degree()];
-        for candidate in candidates {
-            if self.config.orbit_pruning {
-                // Only automorphisms fixing the entire individualized prefix
-                // may identify branches. Recompute after each new generator.
-                let stabilizer = self.group.pointwise_stabilizer(&self.prefix)?;
-                if stabilizer
-                    .orbit(candidate)?
-                    .iter()
-                    .any(|&v| tried[v as usize])
-                {
-                    self.stats.orbit_pruned += 1;
-                    continue;
-                }
-            }
-            let mark = self.partition.checkpoint();
-            self.partition.individualize(candidate);
-            self.prefix.push(candidate);
-            let outcome = self.visit(depth + 1);
-            self.prefix.pop();
-            self.partition.rollback(mark);
-            outcome?;
-            tried[candidate as usize] = true;
-        }
-        Ok(())
-    }
-
-    fn leaf(&mut self) -> Result<()> {
-        self.stats.leaves += 1;
-        let order = self.partition.vertices().to_vec();
-        let code = self.graph.certificate(&order);
-        if let Some((reference_code, reference_order)) = &self.reference {
-            if code == *reference_code {
-                let mut images = vec![0; self.graph.degree()];
-                for (&from, &to) in reference_order.iter().zip(&order) {
-                    images[from as usize] = to;
-                }
-                let p = Permutation::new(images)?;
-                if !self.graph.is_automorphism(&p)? {
-                    return Err(Error::Verification(
-                        "invalid graph automorphism at leaf".into(),
-                    ));
-                }
-                if !self.group.contains(&p)? {
-                    let mut generators: Vec<_> = self.group.generators().cloned().collect();
-                    generators.push(p);
-                    self.group = PermutationGroup::new(self.graph.degree(), generators)?;
-                    self.stats.group_rebuilds += 1;
-                }
-            }
-        } else {
-            self.reference = Some((code.clone(), order.clone()));
-        }
-        if self.best.as_ref().is_none_or(|(best, _)| code < *best) {
-            self.best = Some((code, order));
-        }
-        Ok(())
-    }
+    let mut stats = raw.stats;
+    stats.group_rebuilds = 1;
+    Ok(GraphResult {
+        automorphisms,
+        canonical_label: Permutation::new(images)?,
+        canonical_code: raw.canonical_code,
+        stats,
+        rbase: raw.rbase,
+    })
 }

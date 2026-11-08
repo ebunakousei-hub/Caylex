@@ -17,5 +17,12 @@ pub use caylex_bsgs::{
     BuildOptions, BuildStats, MembershipWorkspace, PermutationGroup, VerificationReport,
 };
 pub use caylex_core::{Error, GroupOrder, Result};
-pub use caylex_graph::{Graph, GraphResult, SearchConfig, SearchStats};
+pub use caylex_graph::{
+    ColoredDigraph, Graph, GraphResult, GraphTransporter, SearchConfig, SearchStats,
+};
 pub use caylex_permutation::Permutation;
+pub use caylex_search::{
+    CentralizerRefiner, GroupRefiner, NormalizerRefiner, RBase, RefinementContext, Refiner,
+    SearchProblem, SetRefiner, Side, SubgroupResult, TransporterResult, TupleRefiner, centralizer,
+    intersection, normalizer, set_stabilizer, set_transporter, tuple_stabilizer, tuple_transporter,
+};

@@ -1,6 +1,10 @@
 use caylex_bsgs::{BuildOptions, PermutationGroup};
-use caylex_graph::{Graph, SearchConfig};
+use caylex_graph::{ColoredDigraph, Graph, GraphResult, SearchConfig};
 use caylex_permutation::Permutation;
+use caylex_search::{
+    centralizer, intersection, normalizer, set_stabilizer, set_transporter, tuple_stabilizer,
+    tuple_transporter,
+};
 use serde_json::{Value, json};
 use std::io::{self, Read};
 use std::time::Instant;
@@ -72,6 +76,7 @@ fn group(request: &Value) -> Result<Value> {
     let mut result = json!({
         "degree": degree, "order": g.order().to_string(), "contains": contains,
         "base": g.base(), "orbit_sizes": g.orbit_sizes().collect::<Vec<_>>(),
+        "level_generator_counts": g.level_generator_counts().collect::<Vec<_>>(),
         "strong_generators": g.strong_generators().map(|p| p.images()).collect::<Vec<_>>(),
         "stabilizers": stabilizers, "build_ns": build_ns,
         "storage_bytes_lower_bound": g.storage_bytes_lower_bound(),
@@ -79,6 +84,8 @@ fn group(request: &Value) -> Result<Value> {
             "tree_edges_skipped": g.stats().tree_edges_skipped,
             "inserted_residues": g.stats().inserted_residues,
             "chain_rebuilds": g.stats().chain_rebuilds,
+            "level_allocations": g.stats().level_allocations,
+            "orbit_extensions": g.stats().orbit_extensions,
             "peak_transversal_cache_bytes": g.stats().peak_transversal_cache_bytes }
     });
     if request
@@ -98,7 +105,29 @@ fn group(request: &Value) -> Result<Value> {
     Ok(result)
 }
 
+fn config(request: &Value) -> Result<SearchConfig> {
+    let mut config = SearchConfig::default();
+    if let Some(limit) = request.get("node_limit") {
+        config.node_limit = limit.as_u64().ok_or("node_limit must be a u64")?;
+    }
+    if let Some(limit) = request.get("depth_limit") {
+        config.depth_limit = uint(limit, "depth_limit")? as usize;
+    }
+    if let Some(prune) = request.get("orbit_pruning") {
+        config.orbit_pruning = prune.as_bool().ok_or("orbit_pruning must be boolean")?;
+    }
+    if let Some(prune) = request.get("trace_pruning") {
+        config.trace_pruning = prune.as_bool().ok_or("trace_pruning must be boolean")?;
+    }
+    Ok(config)
+}
 fn graph(request: &Value) -> Result<Value> {
+    graph_request(request, false)
+}
+fn digraph(request: &Value) -> Result<Value> {
+    graph_request(request, true)
+}
+fn graph_request(request: &Value, directed: bool) -> Result<Value> {
     let degree = uint(&request["degree"], "degree")? as usize;
     let colors = request
         .get("colors")
@@ -109,40 +138,107 @@ fn graph(request: &Value) -> Result<Value> {
         return Err("colors length must equal degree".into());
     }
     let mut edges = Vec::new();
+    let mut arcs = Vec::new();
     for edge in array(&request["edges"], "edges")? {
         let pair = points(edge, "edge")?;
-        if pair.len() != 2 {
-            return Err("each edge must contain two vertices".into());
+        if directed {
+            if pair.len() != 3 {
+                return Err("each colored arc must be [source,target,color]".into());
+            }
+            arcs.push((pair[0], pair[1], pair[2]));
+        } else {
+            if pair.len() != 2 {
+                return Err("each edge must contain two vertices".into());
+            }
+            edges.push((pair[0], pair[1]));
         }
-        edges.push((pair[0], pair[1]));
-    }
-    let graph = Graph::new(colors, &edges)?;
-    let mut config = SearchConfig::default();
-    if let Some(limit) = request.get("node_limit") {
-        config.node_limit = limit.as_u64().ok_or("node_limit must be a u64")?;
-    }
-    if let Some(limit) = request.get("depth_limit") {
-        config.depth_limit = uint(limit, "depth_limit")? as usize;
-    }
-    if let Some(prune) = request.get("orbit_pruning") {
-        config.orbit_pruning = prune.as_bool().ok_or("orbit_pruning must be a boolean")?;
     }
     let start = Instant::now();
-    let result = graph.analyze(config)?;
+    let result = if directed {
+        ColoredDigraph::new(colors, &arcs)?.analyze(config(request)?)?
+    } else {
+        Graph::new(colors, &edges)?.analyze(config(request)?)?
+    };
     let elapsed_ns = start.elapsed().as_nanos() as u64;
+    graph_output(request, degree, result, elapsed_ns)
+}
+fn graph_output(
+    request: &Value,
+    degree: usize,
+    result: GraphResult,
+    elapsed_ns: u64,
+) -> Result<Value> {
     result.automorphisms.verify()?;
     let mut output = json!({ "degree": degree, "automorphism_order": result.automorphisms.order().to_string(),
         "generators": result.automorphisms.generators().map(|p| p.images()).collect::<Vec<_>>(),
         "canonical_label": result.canonical_label.images(), "canonical_code": result.canonical_code,
+        "canonical_code_version": 2,
+        "rbase": result.rbase.points,
         "elapsed_ns": elapsed_ns,
         "stats": { "nodes": result.stats.nodes, "leaves": result.stats.leaves,
             "refinement_splits": result.stats.refinement_splits, "orbit_pruned": result.stats.orbit_pruned,
-            "group_rebuilds": result.stats.group_rebuilds }
+            "group_rebuilds": result.stats.group_rebuilds,
+            "trace_pruned": result.stats.trace_pruned,
+            "orbit_updates": result.stats.orbit_updates,
+            "refinement_calls": result.stats.refinement_calls,
+            "touched_cells": result.stats.touched_cells }
     });
     if let Some(name) = request.get("name") {
         output["name"] = name.clone();
     }
     Ok(output)
+}
+
+fn search(request: &Value) -> Result<Value> {
+    let degree = uint(&request["degree"], "degree")? as usize;
+    let generators = array(&request["generators"], "generators")?
+        .iter()
+        .map(permutation)
+        .collect::<Result<Vec<_>>>()?;
+    let g = PermutationGroup::new(degree, generators)?;
+    let operation = request["operation"]
+        .as_str()
+        .ok_or("operation must be a string")?;
+    let config = config(request)?;
+    let start = Instant::now();
+    let result = match operation {
+        "intersection" | "centralizer" | "normalizer" => {
+            let other = array(&request["other_generators"], "other_generators")?
+                .iter()
+                .map(permutation)
+                .collect::<Result<Vec<_>>>()?;
+            let h = PermutationGroup::new(degree, other)?;
+            match operation {
+                "intersection" => intersection(&g, &h, config)?,
+                "centralizer" => centralizer(&g, &h, config)?,
+                _ => normalizer(&g, &h, config)?,
+            }
+        }
+        "set_stabilizer" => set_stabilizer(&g, &points(&request["points"], "points")?, config)?,
+        "tuple_stabilizer" => tuple_stabilizer(&g, &points(&request["points"], "points")?, config)?,
+        "set_transporter" | "tuple_transporter" => {
+            let left = points(&request["left"], "left")?;
+            let right = points(&request["right"], "right")?;
+            let result = if operation == "set_transporter" {
+                set_transporter(&g, &left, &right, config)?
+            } else {
+                tuple_transporter(&g, &left, &right, config)?
+            };
+            return Ok(
+                json!({ "operation": operation,"permutation": result.permutation.as_ref().map(|p| p.images()),
+                "elapsed_ns": start.elapsed().as_nanos() as u64,"stats": { "nodes": result.stats.nodes,"trace_pruned": result.stats.trace_pruned,"group_rebuilds": result.stats.group_rebuilds } }),
+            );
+        }
+        _ => return Err("unknown group search operation".into()),
+    };
+    result.group.verify()?;
+    Ok(
+        json!({ "operation": operation,"order": result.group.order().to_string(),
+        "generators": result.group.generators().map(|p| p.images()).collect::<Vec<_>>(),
+        "elapsed_ns": start.elapsed().as_nanos() as u64,"rbase": result.rbase.points,
+        "stats": { "nodes": result.stats.nodes,"leaves": result.stats.leaves,"trace_pruned": result.stats.trace_pruned,
+            "orbit_pruned": result.stats.orbit_pruned,"group_rebuilds": result.stats.group_rebuilds } }),
+    )
 }
 
 fn perm(request: &Value) -> Result<Value> {
@@ -162,7 +258,7 @@ fn run() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     if args.is_empty() || args == ["--help"] || args == ["-h"] {
         println!(
-            "Caylex — exact finite permutation groups\n\n  caylex demo\n  caylex group <input.json|->\n  caylex graph <input.json|->\n  caylex perm  <input.json|->\n\nInput may be one object or an array of requests. Points are ZERO BASED.\nProducts use GAP's right action. Orders are exact decimal strings.\nDiagnostics go to stderr; failures exit nonzero without a partial JSON result."
+            "Caylex — exact finite permutation groups\n\n  caylex demo\n  caylex group <input.json|->\n  caylex graph <input.json|->\n  caylex digraph <input.json|->\n  caylex search <input.json|->\n  caylex perm <input.json|->\n\nInput may be one object or an array of requests. Points are ZERO BASED.\nProducts use GAP's right action. Orders are exact decimal strings.\nDiagnostics go to stderr; failures exit nonzero without a partial JSON result."
         );
         return Ok(());
     }
@@ -178,6 +274,8 @@ fn run() -> Result<()> {
     let handler: fn(&Value) -> Result<Value> = match args[0].as_str() {
         "group" => group,
         "graph" => graph,
+        "digraph" => digraph,
+        "search" => search,
         "perm" => perm,
         _ => return Err("unknown command; see --help".into()),
     };

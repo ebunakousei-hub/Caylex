@@ -7,6 +7,7 @@ publish.workspace = true
 
 [dependencies]
 caylex-core.workspace = true
+caylex-permutation.workspace = true
 
 [lints]
 workspace = true
