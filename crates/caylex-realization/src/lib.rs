@@ -290,7 +290,7 @@ pub fn orbit_presheaf<'a>(
     ensure!(group.degree() == host.n(), "group and host degrees differ");
     let native_group = to_native_group(group);
     ensure!(
-        native::aut::verify_group(host, &native_group),
+        native::aut::verify_automorphism_subgroup(host, &native_group),
         "group does not preserve the host"
     );
     let order = group.order().to_u128().unwrap_or(u128::MAX);

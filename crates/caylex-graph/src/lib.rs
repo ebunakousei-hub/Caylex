@@ -435,12 +435,14 @@ fn analyze_seeded(
 }
 
 /// Independent structural canonicalizations, in input order. Each worker owns
-/// its search sessions and scratch. Limits apply separately to each instance.
+/// its search sessions and scratch. Config limits apply to each instance;
+/// active outer resource scopes propagate with their original absolute deadlines.
 pub fn analyze_parallel(
     refiners: &[&dyn Refiner],
     workers: usize,
     config: SearchConfig,
 ) -> Result<Vec<GraphResult>> {
+    caylex_core::resources::checkpoint()?;
     if workers == 0 {
         return Err(Error::InvalidConstraint(
             "worker count must be positive".into(),
@@ -450,11 +452,14 @@ pub fn analyze_parallel(
         return Ok(vec![]);
     }
     let chunk = refiners.len().div_ceil(workers.min(refiners.len()));
-    std::thread::scope(|scope| {
+    let inherited = caylex_core::ResourceContext::capture();
+    let result = std::thread::scope(|scope| {
         let handles: Vec<_> = refiners
             .chunks(chunk)
             .map(|part| {
+                let inherited = &inherited;
                 scope.spawn(move || {
+                    let _guard = inherited.enter()?;
                     part.iter()
                         .map(|r| analyze(r.degree(), *r, config))
                         .collect::<Result<Vec<_>>>()
@@ -469,7 +474,9 @@ pub fn analyze_parallel(
             results.extend(part);
         }
         Ok(results)
-    })
+    });
+    caylex_core::resources::checkpoint()?;
+    result
 }
 
 #[cfg(test)]

@@ -10,7 +10,7 @@ use caylex_search::{
 };
 use clap::Parser;
 use serde_json::{Value, json};
-use std::io::{self, Read};
+use std::io;
 use std::time::Instant;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -470,8 +470,27 @@ struct NativeDrCli {
 
 fn run() -> Result<()> {
     let mut args: Vec<_> = std::env::args().skip(1).collect();
-    let global_limits = limits::flags(&mut args)?;
-    if limits::enabled(global_limits) {
+    let mut global_limits = limits::flags(&mut args)?;
+    let json_command = args.first().is_some_and(|command| {
+        matches!(
+            command.as_str(),
+            "group"
+                | "graph6"
+                | "canonical"
+                | "factorize"
+                | "realize"
+                | "graph"
+                | "digraph"
+                | "search"
+                | "perm"
+        )
+    });
+    // The unsupervised parent never reads or parses untrusted JSON, even when
+    // the only resource limits are fields inside that as-yet-unparsed JSON.
+    if !limits::is_worker() && (json_command || limits::enabled(global_limits)) {
+        if json_command {
+            global_limits = limits::json_envelope(global_limits);
+        }
         let output = limits::supervise(&args, global_limits, None, false)?;
         use std::io::Write;
         io::stdout().write_all(&output)?;
@@ -522,13 +541,12 @@ fn run() -> Result<()> {
         _ => return Err("unknown command; see --help".into()),
     };
     let input = if args[1] == "-" {
-        let mut data = String::new();
-        io::stdin().read_to_string(&mut data)?;
-        data
+        limits::read_json_input(io::stdin().lock())?
     } else {
-        std::fs::read_to_string(&args[1])?
+        limits::read_json_input(std::fs::File::open(&args[1])?)?
     };
-    let request: Value = serde_json::from_str(&input)?;
+    let request: Value = serde_json::from_slice(&input)?;
+    drop(input);
     let output = if let Some(requests) = request.as_array() {
         Value::Array(
             requests

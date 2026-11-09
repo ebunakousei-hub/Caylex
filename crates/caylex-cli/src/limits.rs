@@ -12,6 +12,25 @@ const WORKER: &str = "CAYLEX_LIMITED_WORKER";
 const DIRECT: &str = "CAYLEX_DIRECT_REQUEST";
 const TIME: &str = "CAYLEX_WORKER_TIME_MS";
 const MEMORY: &str = "CAYLEX_WORKER_MEMORY_BYTES";
+/// A raw byte cap applies before UTF-8 validation and JSON allocation.
+pub const MAX_JSON_INPUT_BYTES: usize = 8 * 1024 * 1024;
+
+pub fn json_envelope(mut limits: ResourceLimits) -> ResourceLimits {
+    limits.time_limit_ms.get_or_insert(30_000);
+    limits.memory_limit_bytes.get_or_insert(256 * 1024 * 1024);
+    limits
+}
+
+pub fn read_json_input(mut reader: impl Read) -> Result<Vec<u8>> {
+    let mut input = Vec::new();
+    (&mut reader)
+        .take((MAX_JSON_INPUT_BYTES + 1) as u64)
+        .read_to_end(&mut input)?;
+    if input.len() > MAX_JSON_INPUT_BYTES {
+        return Err(format!("JSON input exceeds {MAX_JSON_INPUT_BYTES} byte limit").into());
+    }
+    Ok(input)
+}
 
 pub fn flags(args: &mut Vec<String>) -> Result<ResourceLimits> {
     let mut limits = ResourceLimits::default();

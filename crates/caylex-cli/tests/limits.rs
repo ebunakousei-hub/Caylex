@@ -119,3 +119,64 @@ fn native_dr_accepts_whole_command_limits() {
     assert_eq!(result["backend"], "caylex");
     assert_eq!(result["aut_order"], "8");
 }
+
+#[test]
+fn raw_input_cap_applies_before_parsing_files_and_stdin() {
+    let path = std::env::temp_dir().join(format!("caylex-input-cap-{}.json", std::process::id()));
+    let mut file = std::fs::File::create(&path).unwrap();
+    file.write_all(b"{\"memory_limit_bytes\":67108864,\"padding\":\"")
+        .unwrap();
+    file.write_all(&vec![b'x'; 8 * 1024 * 1024]).unwrap();
+    file.write_all(b"\"}").unwrap();
+    drop(file);
+    let output = Command::new(env!("CARGO_BIN_EXE_caylex"))
+        .args(["group", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("JSON input exceeds"));
+    let mut child = Command::new(env!("CARGO_BIN_EXE_caylex"))
+        .args(["group", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut source = std::fs::File::open(&path).unwrap();
+    let _ = std::io::copy(&mut source, &mut child.stdin.take().unwrap());
+    let output = child.wait_with_output().unwrap();
+    std::fs::remove_file(path).unwrap();
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("JSON input exceeds"));
+}
+
+#[cfg(windows)]
+#[test]
+fn parsing_itself_is_inside_the_os_memory_limit() {
+    let path = std::env::temp_dir().join(format!("caylex-parse-limit-{}.json", std::process::id()));
+    let mut file = std::fs::File::create(&path).unwrap();
+    file.write_all(b"{\"memory_limit_bytes\":67108864,\"padding\":[")
+        .unwrap();
+    file.write_all("0,".repeat(1_500_000).as_bytes()).unwrap();
+    file.write_all(b"0]}").unwrap();
+    drop(file);
+    let output = Command::new(env!("CARGO_BIN_EXE_caylex"))
+        .args([
+            "--memory-limit-bytes",
+            "16777216",
+            "group",
+            path.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    std::fs::remove_file(path).unwrap();
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("memory allocation"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}

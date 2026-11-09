@@ -1,6 +1,6 @@
 //! Shared errors and an exact, unbounded group order.
 pub mod resources;
-pub use resources::{ResourceLimits, ResourceScope};
+pub use resources::{ResourceContext, ResourceLimits, ResourceScope};
 use std::fmt;
 pub const ENGINE_VERSION: u32 = 6;
 

@@ -9,11 +9,48 @@ pub struct ResourceLimits {
     /// Absolute process memory, including the runtime and caller's allocations.
     pub memory_limit_bytes: Option<usize>,
 }
+#[derive(Clone)]
 struct State {
     start: Instant,
     limits: ResourceLimits,
 }
 thread_local! { static SCOPES: RefCell<Vec<Option<State>>> = const { RefCell::new(Vec::new()) }; }
+
+/// A Send+Sync snapshot of absolute deadlines and process-memory budgets.
+/// Capture before spawning threads, then enter it on each worker thread.
+#[derive(Clone)]
+pub struct ResourceContext {
+    states: Vec<State>,
+}
+pub struct InheritedResources {
+    _scopes: Vec<ResourceScope>,
+}
+impl ResourceContext {
+    pub fn capture() -> Self {
+        Self {
+            states: SCOPES.with(|scopes| scopes.borrow().iter().flatten().cloned().collect()),
+        }
+    }
+    pub fn enter(&self) -> Result<InheritedResources> {
+        let mut scopes = Vec::with_capacity(self.states.len());
+        for state in &self.states {
+            let depth = SCOPES.with(|scopes| {
+                let mut scopes = scopes.borrow_mut();
+                let depth = scopes.len();
+                scopes.push(Some(state.clone()));
+                depth
+            });
+            scopes.push(ResourceScope {
+                start: state.start,
+                depth,
+                _local: std::marker::PhantomData,
+            });
+        }
+        let guard = InheritedResources { _scopes: scopes };
+        checkpoint()?;
+        Ok(guard)
+    }
+}
 
 /// Must remain on the thread which created it. Nested calls inherit every
 /// active outer deadline, so rebasing and output BSGS construction cannot reset it.

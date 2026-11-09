@@ -78,20 +78,84 @@ pub fn automorphism_group_layers(layers: &[Graph], colors: Option<&[u32]>) -> Pe
     try_automorphism_group_layers(layers, colors, compatibility_config())
         .expect("Caylex layered automorphism search failed")
 }
+/// Legacy uncolored result. `colors` must be None; use the colored API to
+/// retain the canonical vertex colors and a complete invariant.
 pub fn try_canonical_form(
     g: &Graph,
     colors: Option<&[u32]>,
     config: SearchConfig,
 ) -> Result<(Graph, Perm)> {
     let _scope = caylex_core::ResourceScope::enter(config.resource_limits())?;
+    if colors.is_some() {
+        return Err(Error::InvalidConstraint("colored canonical forms require try_canonical_colored_form; an uncolored Graph would discard vertex colors".into()));
+    }
     let result = convert(g, colors)?.analyze(config)?;
     let label = result.canonical_label.images().to_vec();
     Ok((g.relabel(&label), label))
+}
+
+/// A complete colored canonical object, excluding the input-dependent witness.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CanonicalColoredGraph {
+    pub graph: Graph,
+    pub colors: Vec<u32>,
+    pub canonical_code: Vec<u64>,
+    pub canonical_code_version: u32,
+}
+fn colored_result(
+    g: &Graph,
+    colors: &[u32],
+    result: caylex_graph::GraphResult,
+) -> (CanonicalColoredGraph, Perm) {
+    let label = result.canonical_label.images().to_vec();
+    let mut canonical_colors = vec![0; g.n()];
+    for (v, &image) in label.iter().enumerate() {
+        canonical_colors[image as usize] = colors[v];
+    }
+    (
+        CanonicalColoredGraph {
+            graph: g.relabel(&label),
+            colors: canonical_colors,
+            canonical_code: result.canonical_code,
+            canonical_code_version: caylex_graph::CANONICAL_CODE_VERSION,
+        },
+        label,
+    )
+}
+pub fn try_canonical_colored_form(
+    g: &Graph,
+    colors: &[u32],
+    config: SearchConfig,
+) -> Result<(CanonicalColoredGraph, Perm)> {
+    let _scope = caylex_core::ResourceScope::enter(config.resource_limits())?;
+    Ok(colored_result(
+        g,
+        colors,
+        convert(g, Some(colors))?.analyze(config)?,
+    ))
+}
+pub fn canonical_colored_form(g: &Graph, colors: &[u32]) -> (CanonicalColoredGraph, Perm) {
+    try_canonical_colored_form(g, colors, compatibility_config())
+        .expect("Caylex colored canonical search failed")
+}
+pub fn try_canonical_colored_form_with_aut(
+    g: &Graph,
+    colors: &[u32],
+    aut: &PermGroup,
+    config: SearchConfig,
+) -> Result<(CanonicalColoredGraph, Perm)> {
+    let _scope = caylex_core::ResourceScope::enter(config.resource_limits())?;
+    Ok(colored_result(
+        g,
+        colors,
+        convert(g, Some(colors))?.analyze_with_automorphisms(aut.engine(), config)?,
+    ))
 }
 pub fn canonical_code(g: &Graph) -> (Vec<u64>, Perm) {
     let (canonical, label) = canonical_form(g, None);
     (canonical.code(), label)
 }
+/// Uncolored compatibility wrapper; panics for Some(colors) or search failure.
 pub fn canonical_form(g: &Graph, colors: Option<&[u32]>) -> (Graph, Perm) {
     try_canonical_form(g, colors, compatibility_config())
         .expect("Caylex canonical search failed; use try_canonical_form for fallible calls")
@@ -101,6 +165,10 @@ pub fn canonical_form_with_aut(
     colors: Option<&[u32]>,
     aut: &PermGroup,
 ) -> (Graph, Perm) {
+    assert!(
+        colors.is_none(),
+        "colored canonical forms require try_canonical_colored_form_with_aut to retain vertex colors"
+    );
     let result = convert(g, colors)
         .and_then(|g| g.analyze_with_automorphisms(aut.engine(), compatibility_config()))
         .expect("invalid known automorphism subgroup or failed canonical search");
@@ -112,7 +180,8 @@ pub fn isomorphic(a: &Graph, b: &Graph) -> bool {
         && a.edge_count() == b.edge_count()
         && canonical_form(a, None).0 == canonical_form(b, None).0
 }
-pub fn verify_group(g: &Graph, group: &PermGroup) -> bool {
+/// Verify inclusion in Aut(g); no claim of completeness is made.
+pub fn verify_automorphism_subgroup(g: &Graph, group: &PermGroup) -> bool {
     let Ok(graph) = convert(g, None) else {
         return false;
     };
@@ -122,6 +191,29 @@ pub fn verify_group(g: &Graph, group: &PermGroup) -> bool {
                 .ok()
                 .is_some_and(|p| graph.is_automorphism(&p).unwrap_or(false))
         })
+}
+
+/// Exact equality with the full uncolored automorphism group. Inclusion plus
+/// equality of arbitrary-precision finite orders proves equality of the groups.
+pub fn try_verify_full_automorphism_group(
+    g: &Graph,
+    group: &PermGroup,
+    config: SearchConfig,
+) -> Result<bool> {
+    let _scope = caylex_core::ResourceScope::enter(config.resource_limits())?;
+    if !verify_automorphism_subgroup(g, group) {
+        return Ok(false);
+    }
+    let full = try_automorphism_group(g, None, config)?;
+    Ok(group.engine().order() == full.engine().order())
+}
+
+/// Compatibility alias which verifies only the subgroup inclusion.
+#[deprecated(
+    note = "only checks inclusion; use verify_automorphism_subgroup or try_verify_full_automorphism_group"
+)]
+pub fn verify_group(g: &Graph, group: &PermGroup) -> bool {
+    verify_automorphism_subgroup(g, group)
 }
 
 #[cfg(test)]
@@ -201,7 +293,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(automorphism_group(&cube, None).order(), 48);
-        assert!(verify_group(
+        assert!(verify_automorphism_subgroup(
             &petersen(),
             &automorphism_group(&petersen(), None)
         ));
@@ -285,7 +377,7 @@ mod tests {
                 }
                 let a = automorphism_group(&g, None);
                 assert_eq!(a.order(), brute(&g), "n={n} mask={mask}");
-                assert!(verify_group(&g, &a));
+                assert!(verify_automorphism_subgroup(&g, &a));
             }
         }
     }
@@ -331,7 +423,7 @@ mod tests {
             let gn = g.n();
             let colors: Vec<u32> = (0..gn).map(|v| (v % 2) as u32).collect();
             let (c0, _) = canonical_form(&g, None);
-            let (k0, _) = canonical_form(&g, Some(&colors));
+            let (k0, _) = canonical_colored_form(&g, &colors);
             for _ in 0..20 {
                 let mut p: Vec<u32> = (0..gn as u32).collect();
                 for i in (1..gn).rev() {
@@ -343,7 +435,7 @@ mod tests {
                 for v in 0..gn {
                     hc[p[v] as usize] = colors[v];
                 }
-                assert_eq!(canonical_form(&h, Some(&hc)).0.code(), k0.code());
+                assert_eq!(canonical_colored_form(&h, &hc).0, k0);
             }
         }
     }
