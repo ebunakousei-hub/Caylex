@@ -14,6 +14,7 @@ def main():
     parser.add_argument('--date',default=datetime.now().date().isoformat(),help='Report date, YYYY-MM-DD')
     parser.add_argument('--label',default='steps',help='Report series name; old reports are preserved')
     parser.add_argument('--benchmark-report',type=Path,help='Verify and bind an existing identical-harness benchmark to current source')
+    parser.add_argument('--optimization-report',type=Path,help='Verify and bind the isolated before/after optimization benchmark')
     args=parser.parse_args()
     date=args.date
     label=args.label
@@ -25,7 +26,10 @@ def main():
                  ['test','--workspace','--locked','--offline'],['test','--release','--workspace','--locked','--offline'],
                  ['build','--release','--workspace','--locked','--offline'],
                  ['fmt','--manifest-path','benchmarks/comparison/Cargo.toml','--','--check'],
-                 ['clippy','--manifest-path','benchmarks/comparison/Cargo.toml','--all-targets','--locked','--offline','--','-D','warnings']]:
+                 ['clippy','--manifest-path','benchmarks/comparison/Cargo.toml','--all-targets','--locked','--offline','--','-D','warnings'],
+                 ['fmt','--manifest-path','benchmarks/optimization/Cargo.toml','--','--check'],
+                 ['clippy','--manifest-path','benchmarks/optimization/Cargo.toml','--all-targets','--locked','--offline','--','-D','warnings'],
+                 ['clippy','--manifest-path','benchmarks/optimization/Cargo.toml','--all-targets','--all-features','--locked','--offline','--','-D','warnings']]:
         command=['cargo','+stable-x86_64-pc-windows-gnu',*tail]
         output=run(command)
         item=dict(command=command,exit_code=0,passed_tests=sum(int(n) for n in re.findall(r'test result: ok\. (\d+) passed',output)))
@@ -55,6 +59,15 @@ def main():
             assert digest(runner/'Cargo.toml')==build['runner_manifest_sha256']
             assert digest(runner/'Cargo.lock')==build['runner_lock_sha256']
             assert digest(runner/'target/release/caylex-comparison.exe')==build['binary_sha256']
+        benchmarks.append(dict(path=path.relative_to(ROOT).as_posix(),sha256=digest(path)))
+    if args.optimization_report:
+        from benchmark_optimization import verify,tree
+        path=args.optimization_report.resolve();report=json.loads(path.read_text(encoding='utf-8'))
+        verify(report)
+        assert report['stage']=='final'
+        from benchmark_optimization import HARNESS
+        assert report['harness_sha256']=={name:digest(HARNESS/name) for name in report['harness_sha256']},'current optimization harness mismatch'
+        assert report['builds']['final']['timing']['source_sha256']==tree(ROOT),'optimization source mismatch'
         benchmarks.append(dict(path=path.relative_to(ROOT).as_posix(),sha256=digest(path)))
     assert sources()==initial,'Source changed during validation'
     assert digest(binary)==binary_hash,'Binary changed during validation'

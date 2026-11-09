@@ -910,7 +910,11 @@ impl<'a> Search<'a> {
             }
             if orbits_active {
                 let orbits = frame.orbits.as_mut().unwrap();
-                while orbits.processed < self.generators.len() {
+                // These orbits are a certified subgroup of the prefix
+                // stabilizer. Once this candidate joins a searched orbit,
+                // further generators cannot change its pruning decision.
+                // Leave them pending for a later, still-uncovered candidate.
+                while orbits.needs_search(candidate) && orbits.processed < self.generators.len() {
                     let g_idx = orbits.processed;
                     let g = &self.generators[g_idx];
                     orbits.processed += 1;

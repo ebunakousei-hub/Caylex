@@ -24,7 +24,8 @@ def sources():
         files+=list((ROOT/directory).rglob('*.rs'))
     files+=list((ROOT/'crates').rglob('Cargo.toml'))
     files+=list((ROOT/'scripts').glob('*.py'))
-    files += [ROOT/'benchmarks/comparison'/name for name in ['Cargo.toml','Cargo.lock','main.rs'] if (ROOT/'benchmarks/comparison'/name).exists()]
+    for harness in ['comparison','optimization']:
+        files += [ROOT/'benchmarks'/harness/name for name in ['Cargo.toml','Cargo.lock','main.rs','allocations.rs'] if (ROOT/'benchmarks'/harness/name).exists()]
     files+=list((ROOT/'datasets').glob('*.json'))
     files+=list((ROOT/'licenses').glob('*.json'))
     files += [ROOT/'LICENSE', ROOT/'NOTICE', ROOT/'crates/drlib/LICENSE', ROOT/'crates/condense/LICENSE']

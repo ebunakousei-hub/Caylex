@@ -133,12 +133,18 @@ fn regular_cyclic_normalizer_uses_partial_orbital_constraints() {
 #[test]
 fn coset_shortcut_keeps_canonical_result_and_needs_only_ten_leaves() {
     let graph = Graph::new(vec![0; 10], &[]).unwrap();
-    let fast = graph.analyze(SearchConfig::default()).unwrap();
+    let trivial = PermutationGroup::new(10, vec![]).unwrap();
+    let fast = graph
+        .analyze_with_automorphisms(&trivial, SearchConfig::default())
+        .unwrap();
     let old = graph
-        .analyze(SearchConfig {
-            coset_pruning: false,
-            ..SearchConfig::default()
-        })
+        .analyze_with_automorphisms(
+            &trivial,
+            SearchConfig {
+                coset_pruning: false,
+                ..SearchConfig::default()
+            },
+        )
         .unwrap();
     assert_eq!(fast.stats.leaves, 10);
     // Multi-level prefix closure now also prunes the old 38-leaf path.

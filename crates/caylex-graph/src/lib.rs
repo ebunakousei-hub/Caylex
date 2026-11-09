@@ -265,6 +265,33 @@ impl Graph {
         }
     }
     pub fn analyze(&self, config: SearchConfig) -> Result<GraphResult> {
+        let n = self.degree();
+        // For a monochromatic empty/complete graph every permutation is an
+        // automorphism. Adjacent transpositions also generate each suffix
+        // stabilizer on the first search path, before any leaf is discovered.
+        // Bound the extra dense seeds; general graphs keep the usual path.
+        if config.orbit_pruning
+            && (4..=64).contains(&n)
+            && (self.adjacency.neighbors.is_empty()
+                || self.adjacency.neighbors.len() == n * (n - 1))
+            && self.colors.iter().all(|&c| c == self.colors[0])
+        {
+            let scope = caylex_core::ResourceScope::enter(config.resource_limits())?;
+            let mut seeds = Vec::with_capacity(n - 1);
+            // Deepest suffix generators first: the lazy orbit update can
+            // settle a candidate before sifting generators moving the prefix.
+            for point in (0..n as u32 - 1).rev() {
+                caylex_core::resources::checkpoint()?;
+                seeds.push(Permutation::from_cycles(n, &[&[point, point + 1]])?);
+            }
+            let mut result = analyze_seeded(n, self, config, &seeds)?;
+            result.stats.peak_memory_bytes += seeds.capacity()
+                * (std::mem::size_of::<Permutation>() + n * std::mem::size_of::<u32>());
+            caylex_core::resources::checkpoint()?;
+            result.stats.elapsed_ns = scope.elapsed_ns();
+            return Ok(result);
+        }
+
         analyze(self.degree(), self, config)
     }
     /// Seed the common search with a known subgroup of the graph automorphisms.

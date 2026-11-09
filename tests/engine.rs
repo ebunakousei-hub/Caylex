@@ -475,6 +475,15 @@ fn incremental_insertions_reuse_trees_and_never_repeat_a_relation_pair() {
     for n in 2..=8 {
         let mut group = PermutationGroup::new(n, vec![cycle(n)]).unwrap();
         let original = group.clone();
+        // The initial regular cycle is now closed by its exact order n.
+        // Those certified pairs must never be re-examined after insertion.
+        let certified_pairs: usize = original
+            .orbit_sizes()
+            .zip(original.level_generator_counts())
+            .map(|(o, g)| o * g)
+            .sum();
+        assert_eq!(original.stats().schreier_candidates, 0);
+        assert_eq!(original.stats().known_order_early_exits, 1);
         let mut generators = vec![cycle(n)];
         for _ in 0..4 {
             let p = rng.permutation(n);
@@ -492,7 +501,9 @@ fn incremental_insertions_reuse_trees_and_never_repeat_a_relation_pair() {
                 .map(|(o, g)| o * g)
                 .sum();
             assert_eq!(
-                group.stats().schreier_candidates + group.stats().tree_edges_skipped,
+                group.stats().schreier_candidates
+                    + group.stats().tree_edges_skipped
+                    + certified_pairs as u64,
                 pairs as u64
             );
             group.verify().unwrap();
