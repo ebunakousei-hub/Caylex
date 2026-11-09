@@ -1956,6 +1956,7 @@ impl PermutationGroup {
     /// Enumerate the whole group only if its exact order is at most `limit`.
     /// Never return a truncated enumeration as a complete result.
     pub fn elements(&self, limit: usize) -> Result<Option<Vec<Permutation>>> {
+        checkpoint()?;
         if self
             .order()
             .to_u128()
@@ -1967,22 +1968,30 @@ impl PermutationGroup {
         let mut representative = Vec::new();
         let mut word = Vec::new();
         for level in self.levels.iter().rev() {
+            checkpoint()?;
             let mut next = Vec::with_capacity(elements.len() * level.orbit.len());
             for &point in &level.orbit {
+                checkpoint()?;
                 level.transversal(point, &self.arena, &mut representative, &mut word);
                 let representative = Permutation::new(representative.clone())?;
-                for element in &elements {
+                for (i, element) in elements.iter().enumerate() {
+                    if i % 256 == 0 {
+                        checkpoint()?;
+                    }
                     next.push(element.compose(&representative)?);
                 }
             }
             elements = next;
         }
+        checkpoint()?;
         Ok(Some(elements))
     }
 
     /// True if this group contains only the identity permutation.
     pub fn is_trivial(&self) -> bool {
-        self.levels.is_empty()
+        // A preferred base may retain singleton levels even for the identity
+        // group. The complete SGS contains only nonidentity generators.
+        self.strong.is_empty()
     }
 
     /// True if all generators commute pairwise.
@@ -2208,6 +2217,7 @@ impl PermutationGroup {
     /// vector of length `degree` (with `block[0] == 0`). Returns an empty vector
     /// if the group is intransitive or primitive.
     pub fn minimal_block_systems(&self) -> Result<Vec<Vec<u32>>> {
+        checkpoint()?;
         let n = self.degree;
         if n <= 2 || !self.is_transitive() {
             return Ok(Vec::new());
@@ -2226,12 +2236,10 @@ impl PermutationGroup {
         let mut queue = Vec::with_capacity(n);
 
         for alpha in 1..n {
-            if zero_blocks
-                .iter()
-                .any(|(zb, _)| zb.binary_search(&(alpha as u32)).is_ok())
-            {
-                continue;
-            }
+            checkpoint()?;
+            // Containment in a previously found block does not imply the
+            // same minimal congruence. E.g. in C12, (0,2) generates a block
+            // of size 6, while (0,4) generates a strictly smaller one of size 3.
             for i in 0..n {
                 parent[i] = i;
                 size[i] = 1;
@@ -2242,6 +2250,7 @@ impl PermutationGroup {
             queue.push((0usize, alpha));
             let mut collapsed = false;
             while let Some((u, v)) = queue.pop() {
+                checkpoint()?;
                 for &g in &gens {
                     let gu = g[u] as usize;
                     let gv = g[v] as usize;
@@ -2295,6 +2304,7 @@ impl PermutationGroup {
         }
         minimal.sort_unstable();
         minimal.dedup();
+        checkpoint()?;
         Ok(minimal)
     }
 
@@ -2724,9 +2734,13 @@ impl RightCoset {
             return Ok(None);
         };
         let mut coset_elements = Vec::with_capacity(group_elements.len());
-        for g in group_elements {
+        for (i, g) in group_elements.into_iter().enumerate() {
+            if i % 256 == 0 {
+                checkpoint()?;
+            }
             coset_elements.push(g.compose(&self.canonical)?);
         }
+        checkpoint()?;
         Ok(Some(coset_elements))
     }
 }

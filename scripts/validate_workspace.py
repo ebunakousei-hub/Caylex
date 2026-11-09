@@ -25,6 +25,7 @@ def main():
     for tail in [['fmt','--all','--','--check'],['clippy','--workspace','--all-targets','--locked','--offline','--','-D','warnings'],
                  ['test','--workspace','--locked','--offline'],['test','--release','--workspace','--locked','--offline'],
                  ['build','--release','--workspace','--locked','--offline'],
+                 ['build','--release','--example','audit_structural','--locked','--offline'],
                  ['fmt','--manifest-path','benchmarks/comparison/Cargo.toml','--','--check'],
                  ['clippy','--manifest-path','benchmarks/comparison/Cargo.toml','--all-targets','--locked','--offline','--','-D','warnings'],
                  ['fmt','--manifest-path','benchmarks/optimization/Cargo.toml','--','--check'],
@@ -35,16 +36,19 @@ def main():
         item=dict(command=command,exit_code=0,passed_tests=sum(int(n) for n in re.findall(r'test result: ok\. (\d+) passed',output)))
         checks.append(item);print(json.dumps(item),flush=True)
     binary=ROOT/'target/release/caylex.exe';binary_hash=digest(binary)
+    structural_probe=ROOT/'target/release/examples/audit_structural.exe';structural_probe_hash=digest(structural_probe)
     version=run([str(binary),'--version']).strip();print(version,flush=True)
     reports=[]
     for script,kind in [('verify_gap','gap'),('verify_refiners_gap','refiners-gap'),('verify_audit2_gap','transitive-gap'),
-                         ('verify_realization_gap','realization-gap'),('verify_v5_gap','large-order-gap'),('verify_continuation_gap','continued-gap'),('verify_steps_gap','filters-gap'),('verify_review_gap','operations-gap'),('verify_limits','resources')]:
+                         ('verify_realization_gap','realization-gap'),('verify_v5_gap','large-order-gap'),('verify_continuation_gap','continued-gap'),('verify_steps_gap','filters-gap'),('verify_review_gap','operations-gap'),('verify_structural_gap','structural-gap'),('verify_limits','resources')]:
         path=ROOT/f'docs/validation/{kind}-{label}-{date}.json'
         command=['python','-X','utf8',str(ROOT/f'scripts/{script}.py'),'--output',str(path)]
         if script=='verify_gap':command+=['--random-cases','128']
         run(command)
         report=json.loads(path.read_text(encoding='utf-8'))
         assert report['passed'] and report['engine_executable_sha256']==binary_hash,path
+        if script=='verify_structural_gap':
+            assert report['example_executable_sha256']==structural_probe_hash,'structural probe binary changed'
         reports.append(dict(path=path.relative_to(ROOT).as_posix(),sha256=digest(path)))
         print(kind,'passed',flush=True)
     benchmarks=[]
@@ -71,10 +75,12 @@ def main():
         benchmarks.append(dict(path=path.relative_to(ROOT).as_posix(),sha256=digest(path)))
     assert sources()==initial,'Source changed during validation'
     assert digest(binary)==binary_hash,'Binary changed during validation'
+    assert digest(structural_probe)==structural_probe_hash,'Structural probe binary changed during validation'
     match=re.search(r'engine (\d+); canonical code (\d+)',version)
     assert match,version
     summary=dict(passed=True,engine_version=int(match[1]),canonical_code_version=int(match[2]),timestamp_utc=datetime.now(timezone.utc).isoformat(),version=version,checks=checks,
                  engine_executable_sha256=binary_hash,source_sha256=initial,reports=reports,benchmarks=benchmarks,
+                 structural_probe_executable_sha256=structural_probe_hash,
                  condense_executable_sha256=digest(ROOT/'target/release/condense.exe'))
     path=ROOT/f'docs/validation/checks-{label}-{date}.json'
     path.write_text(json.dumps(summary,indent=2)+'\n',encoding='utf-8')

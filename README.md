@@ -1,6 +1,6 @@
-# Caylex V6（0.6.2）
+# Caylex V6（0.6.3）
 
-Rustで独自設計した、有限置換群とRefinerによるバックトラック計算エンジンです。GAPを結果照合と性能比較の基準として使います。増分Schreier–Simsに加え、群の共通部分・中心化群・正規化群・集合/タプルの安定化群とTransporter、無向グラフおよび頂点/辺色付き有向グラフの自己同型・正準化を実装しています。ユーザーのグラフ実現理論（rust_drlib / condense）もワークスペースに取り込み、自己同型・正準化・タプル軌道をCaylexへ統合しました。最新の最適化・数学的根拠・実時間とメモリ比較は [docs/optimization-2026-11-09.md](docs/optimization-2026-11-09.md) にあります。入力・色付きAPIなどの監査対応は [docs/v6-review.md](docs/v6-review.md) を参照してください。
+Rustで独自設計した、有限置換群とRefinerによるバックトラック計算エンジンです。GAPを結果照合と性能比較の基準として使います。増分Schreier–Simsに加え、群の共通部分・中心化群・正規化群・集合/タプルの安定化群とTransporter、無向グラフおよび頂点/辺色付き有向グラフの自己同型・正準化を実装しています。ユーザーのグラフ実現理論（rust_drlib / condense）もワークスペースに取り込み、自己同型・正準化・タプル軌道をCaylexへ統合しました。構造的群演算・整数演算・列挙APIの追加監査は [docs/api-audit-2026-11-09.md](docs/api-audit-2026-11-09.md) にあります。0.6.2の最適化・数学的根拠・実時間とメモリ比較は [docs/optimization-2026-11-09.md](docs/optimization-2026-11-09.md) にあります。入力・色付きAPIなどの監査対応は [docs/v6-review.md](docs/v6-review.md) を参照してください。
 
 ## すぐに実行
 

@@ -109,11 +109,13 @@ fn analyze_with_automorphisms(
         ncopies: 0,
         c1: false,
         t: false,
-        aut_size: 1,
+        aut_size: automorphisms.order().to_u128().unwrap_or(u128::MAX),
         ty: None,
         f0: None,
         orbits_of_b: 0,
     };
+    let orbs = automorphisms.orbits();
+    result.orbits_of_b = orbs.len();
     if n < k {
         return Ok(Analysis {
             result,
@@ -128,9 +130,6 @@ fn analyze_with_automorphisms(
             .checked_mul((n - i) as u128)
             .ok_or_else(|| anyhow::anyhow!("embedding count range exceeds u128"))?;
     }
-    result.aut_size = automorphisms.order().to_u128().unwrap_or(u128::MAX);
-    let orbs = automorphisms.orbits();
-    result.orbits_of_b = orbs.len();
     let mut oid = vec![0usize; n];
     for (i, o) in orbs.iter().enumerate() {
         for &v in o {

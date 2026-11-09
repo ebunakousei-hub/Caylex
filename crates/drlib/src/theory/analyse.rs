@@ -69,9 +69,6 @@ pub fn analyse(p: &Probe, b: &Graph, opts: &AnalyseOpts) -> Analysis {
         f0: None,
         orbits_of_b: 0,
     };
-    if n < k {
-        return res;
-    }
     let a = opts
         .aut
         .clone()
@@ -79,6 +76,9 @@ pub fn analyse(p: &Probe, b: &Graph, opts: &AnalyseOpts) -> Analysis {
     res.aut_size = a.order();
     let orbs = a.orbits();
     res.orbits_of_b = orbs.len();
+    if n < k {
+        return res;
+    }
     let mut oid = vec![0usize; n];
     for (i, o) in orbs.iter().enumerate() {
         for &v in o {

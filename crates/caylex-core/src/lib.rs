@@ -356,16 +356,36 @@ impl GroupOrder {
 
     /// Prime factorization of a positive integer into `(prime, multiplicity)`
     /// pairs in ascending prime order. Returns an empty vector for `0` or `1`.
+    /// Exact trial division; large prime factors can take impractical time.
+    /// Use `try_factorize` to honor an active cooperative resource scope.
+    /// Panics if a prime multiplicity exceeds the return type's u32 capacity.
     pub fn factorize(&self) -> Vec<(Self, u32)> {
+        self.factorize_with_checkpoint(&mut || Ok(()))
+            .expect("prime multiplicity exceeds u32")
+    }
+
+    /// Exact trial division with cooperative resource-limit checks.
+    pub fn try_factorize(&self) -> Result<Vec<(Self, u32)>> {
+        self.factorize_with_checkpoint(&mut resources::checkpoint)
+    }
+
+    fn factorize_with_checkpoint(
+        &self,
+        check: &mut impl FnMut() -> Result<()>,
+    ) -> Result<Vec<(Self, u32)>> {
+        check()?;
         if self.is_zero() || self.is_one() {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         let mut rem = self.clone();
         let mut factors = Vec::new();
         let mut count = 0u32;
         while rem.0[0] % 2 == 0 {
             rem = rem.div_rem_u32(2).unwrap().0;
-            count += 1;
+            count = Self::next_multiplicity(count)?;
+            if count % 256 == 0 {
+                check()?;
+            }
         }
         if count > 0 {
             factors.push((Self::from_u128(2), count));
@@ -376,42 +396,92 @@ impl GroupOrder {
                 if u128::from(d) * u128::from(d) > n {
                     break;
                 }
-            } else if d > 100_000 {
-                break;
+            }
+            if d % 512 == 1 {
+                check()?;
             }
             if let Some((q, 0)) = rem.div_rem_u32(d) {
                 let mut exp = 1u32;
                 rem = q;
                 while let Some((q2, 0)) = rem.div_rem_u32(d) {
                     rem = q2;
-                    exp += 1;
+                    exp = Self::next_multiplicity(exp)?;
+                    if exp % 256 == 0 {
+                        check()?;
+                    }
                 }
                 factors.push((Self::from_u128(u128::from(d)), exp));
             }
-            d += 2;
-        }
-        if !rem.is_one() {
-            if let Some(mut n) = rem.to_u128() {
-                let mut p = u64::from(d);
-                while u128::from(p) * u128::from(p) <= n {
-                    if n % u128::from(p) == 0 {
-                        let mut exp = 0u32;
-                        while n % u128::from(p) == 0 {
-                            n /= u128::from(p);
-                            exp += 1;
-                        }
-                        factors.push((Self::from_u128(u128::from(p)), exp));
-                    }
-                    p += 2;
-                }
-                if n > 1 {
-                    factors.push((Self::from_u128(n), 1));
-                }
+            if let Some(next) = d.checked_add(2) {
+                d = next;
             } else {
-                factors.push((rem, 1));
+                // No bounded divisor type is sufficient for arbitrary orders.
+                // Every odd divisor through u32::MAX was tested exactly.
+                Self::factorize_tail(rem, Self::from_u128(u128::from(d) + 2), &mut factors, check)?;
+                check()?;
+                return Ok(factors);
             }
         }
-        factors
+        if !rem.is_one() {
+            // Only the proven bound d*d > rem exits the trial loop here.
+            factors.push((rem, 1));
+        }
+        check()?;
+        Ok(factors)
+    }
+
+    fn factorize_tail(
+        mut rem: Self,
+        mut divisor: Self,
+        factors: &mut Vec<(Self, u32)>,
+        check: &mut impl FnMut() -> Result<()>,
+    ) -> Result<()> {
+        let mut trials = 0usize;
+        while !rem.is_one() {
+            if trials % 256 == 0 {
+                check()?;
+            }
+            trials = trials.wrapping_add(1);
+            let mut square = divisor.clone();
+            square.multiply_order(&divisor);
+            if square > rem {
+                factors.push((rem, 1));
+                break;
+            }
+            let mut exponent = 0u32;
+            while let Some((quotient, remainder)) = rem.div_rem(&divisor) {
+                if !remainder.is_zero() {
+                    break;
+                }
+                rem = quotient;
+                exponent = Self::next_multiplicity(exponent)?;
+                if exponent % 256 == 0 {
+                    check()?;
+                }
+            }
+            if exponent != 0 {
+                factors.push((divisor.clone(), exponent));
+            }
+            let mut carry = 2u64;
+            for limb in &mut divisor.0 {
+                let sum = u64::from(*limb) + carry;
+                *limb = (sum % Self::BASE) as u32;
+                carry = sum / Self::BASE;
+                if carry == 0 {
+                    break;
+                }
+            }
+            if carry != 0 {
+                divisor.0.push(carry as u32);
+            }
+        }
+        Ok(())
+    }
+
+    fn next_multiplicity(exponent: u32) -> Result<u32> {
+        exponent
+            .checked_add(1)
+            .ok_or_else(|| Error::InvalidConstraint("prime multiplicity exceeds u32".into()))
     }
 }
 
@@ -429,6 +499,89 @@ impl fmt::Display for GroupOrder {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn division_gcd_and_lcm_match_coprime_identities_beyond_u128() {
+        let mut a = GroupOrder::from_u128(u128::MAX);
+        a.multiply_u128(u128::MAX);
+        let mut b = GroupOrder::from_u128(u128::MAX - 2);
+        b.multiply_u128(u128::MAX - 2);
+        let mut expected_lcm = a.clone();
+        expected_lcm.multiply_order(&b);
+        expected_lcm.multiply(42);
+        a.multiply(42);
+        b.multiply(42);
+        let (quotient, remainder) = a.div_rem(&b).unwrap();
+        let mut expected_remainder = GroupOrder::from_u128(u128::MAX - 1);
+        expected_remainder.multiply(168);
+        assert_eq!(quotient, GroupOrder::one());
+        assert_eq!(remainder, expected_remainder);
+        assert_eq!(a.gcd(&b), GroupOrder::from_u128(42));
+        assert_eq!(a.lcm(&b), expected_lcm);
+        assert!(a.div_exact(&b).is_none());
+    }
+    #[test]
+    fn trial_factorization_handles_divisors_above_u32_without_truncation() {
+        for (prime, start, bound) in [
+            (1_000_000_007u128, 999_999_999u128, 31_623),
+            (4_294_967_311, 4_294_967_311, 65_537),
+        ] {
+            assert!((2..=bound).all(|d| prime % d != 0));
+            let p = GroupOrder::from_u128(prime);
+            let mut n = GroupOrder::one();
+            for _ in 0..5 {
+                n.multiply_order(&p);
+            }
+            assert!(n.to_u128().is_none());
+            let mut factors = Vec::new();
+            GroupOrder::factorize_tail(n, GroupOrder::from_u128(start), &mut factors, &mut || {
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(factors, vec![(p, 5)]);
+        }
+    }
+
+    #[test]
+    fn interrupted_factorization_returns_an_error_and_preserves_the_input() {
+        let n = GroupOrder::from_u128(100_003u128.pow(4));
+        let mut calls = 0;
+        let answer = n.factorize_with_checkpoint(&mut || {
+            calls += 1;
+            if calls > 1 {
+                Err(Error::TimeLimit {
+                    elapsed_ms: 2,
+                    limit_ms: 1,
+                })
+            } else {
+                Ok(())
+            }
+        });
+        assert!(matches!(answer, Err(Error::TimeLimit { .. })));
+        assert_eq!(n.factorize(), vec![(GroupOrder::from_u128(100_003), 4)]);
+        assert!(GroupOrder::next_multiplicity(u32::MAX).is_err());
+    }
+
+    #[test]
+    fn factorization_matches_independent_small_integer_trial_division() {
+        for n in 0..=2048u128 {
+            let mut rem = n;
+            let mut expected = vec![];
+            for d in 2..=n {
+                let mut exp = 0;
+                while rem > 1 && rem % d == 0 {
+                    rem /= d;
+                    exp += 1;
+                }
+                if exp != 0 {
+                    expected.push((GroupOrder::from_u128(d), exp));
+                }
+                if rem <= 1 {
+                    break;
+                }
+            }
+            assert_eq!(GroupOrder::from_u128(n).try_factorize().unwrap(), expected);
+        }
+    }
     #[test]
     fn factorial_beyond_machine_integer() {
         let mut order = GroupOrder::one();
