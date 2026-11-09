@@ -280,6 +280,7 @@ impl Default for JointScanOpts {
 }
 
 fn process(fam: &Family, line: &str, opts: &JointScanOpts, out: &mut JointScan) -> Result<()> {
+    caylex_core::resources::checkpoint()?;
     out.read += 1;
     let line = line.trim_end();
     if line.is_empty() {
@@ -334,33 +335,42 @@ pub fn scan_family_stream<I>(fam: &Family, graphs: I, opts: &JointScanOpts) -> R
 where
     I: Iterator<Item = String> + Send,
 {
-    let source = Mutex::new(graphs);
-    let total = Mutex::new(JointScan::default());
-    let err: Mutex<Option<anyhow::Error>> = Mutex::new(None);
-    std::thread::scope(|s| {
-        for _ in 0..opts.jobs.max(1) {
-            s.spawn(|| {
-                let mut local = JointScan::default();
-                loop {
-                    let batch: Vec<String> = source.lock().unwrap().by_ref().take(128).collect();
-                    if batch.is_empty() {
-                        break;
-                    }
-                    for l in &batch {
-                        if let Err(e) = process(fam, l, opts, &mut local) {
-                            *err.lock().unwrap() = Some(e);
-                            return;
+    let resources = caylex_core::ResourceContext::capture();
+    crate::resource_work(&resources, || {
+        let source = Mutex::new(graphs);
+        let total = Mutex::new(JointScan::default());
+        let err: Mutex<Option<anyhow::Error>> = Mutex::new(None);
+        let inherited = &resources;
+        std::thread::scope(|s| {
+            for _ in 0..opts.jobs.max(1) {
+                s.spawn(|| {
+                    let run = || -> Result<()> {
+                        let mut local = JointScan::default();
+                        loop {
+                            caylex_core::resources::checkpoint()?;
+                            let batch: Vec<String> =
+                                source.lock().unwrap().by_ref().take(128).collect();
+                            if batch.is_empty() {
+                                break;
+                            }
+                            for l in &batch {
+                                process(fam, l, opts, &mut local)?;
+                            }
                         }
+                        total.lock().unwrap().merge(local, opts.max_witness);
+                        Ok(())
+                    };
+                    if let Err(error) = crate::resource_work(inherited, run) {
+                        *err.lock().unwrap() = Some(error);
                     }
-                }
-                total.lock().unwrap().merge(local, opts.max_witness);
-            });
+                });
+            }
+        });
+        if let Some(e) = err.into_inner().unwrap() {
+            return Err(e);
         }
-    });
-    if let Some(e) = err.into_inner().unwrap() {
-        return Err(e);
-    }
-    Ok(total.into_inner().unwrap())
+        Ok(total.into_inner().unwrap())
+    })
 }
 
 /// Joint keys realized by the connected graphs on `n` vertices: the native
@@ -371,69 +381,75 @@ pub fn scan_family(
     geng: Option<&str>,
     opts: &JointScanOpts,
 ) -> Result<JointScan> {
-    let kmax = fam.probes.iter().map(|p| p.k).max().unwrap();
-    ensure!(n >= kmax, "host order {n} is smaller than a probe");
-    let Some(geng) = geng else {
-        let graphs = super::scan::connected_graphs(n);
-        return scan_family_stream(fam, graphs.into_iter().map(|g| g.to_graph6()), opts);
-    };
-    let jobs = opts.jobs.max(1);
-    // every probe's `DR_DegreeRange` holds: intersect them (degrees of the
-    // working graphs, converted to the host for complemented probes)
-    let (mut lo, mut hi) = (0usize, n - 1);
-    for p in &fam.probes {
-        let (a, b) = super::scan::degree_range(p, n, None, opts.mode);
-        let (a, b) = if p.comp {
-            (n - 1 - b.min(n - 1), n - 1 - a.min(n - 1))
-        } else {
-            (a, b)
+    let resources = caylex_core::ResourceContext::capture();
+    crate::resource_work(&resources, || {
+        let kmax = fam.probes.iter().map(|p| p.k).max().unwrap();
+        ensure!(n >= kmax, "host order {n} is smaller than a probe");
+        let Some(geng) = geng else {
+            let graphs = super::scan::connected_graphs(n);
+            return scan_family_stream(fam, graphs.into_iter().map(|g| g.to_graph6()), opts);
         };
-        lo = lo.max(a);
-        hi = hi.min(b);
-    }
-    if lo > hi {
-        return Ok(JointScan::default());
-    }
-    let dargs = [format!("-d{lo}"), format!("-D{hi}")];
-    let dargs = &dargs;
-    let total = Mutex::new(JointScan::default());
-    let err: Mutex<Option<anyhow::Error>> = Mutex::new(None);
-    std::thread::scope(|s| {
-        for r in 0..jobs {
-            let (total, err) = (&total, &err);
-            s.spawn(move || {
-                let run = || -> Result<JointScan> {
-                    let mut child = Command::new(geng)
-                        .args(["-c", "-q"])
-                        .args(dargs)
-                        .arg(n.to_string())
-                        .arg(format!("{r}/{jobs}"))
-                        .stdout(Stdio::piped())
-                        .stderr(Stdio::null())
-                        .spawn()
-                        .with_context(|| format!("cannot run {geng}"))?;
-                    let rd = BufReader::with_capacity(
-                        1 << 20,
-                        child.stdout.take().context("no stdout")?,
-                    );
-                    let mut local = JointScan::default();
-                    for line in rd.lines() {
-                        process(fam, &line?, opts, &mut local)?;
-                    }
-                    child.wait()?;
-                    Ok(local)
-                };
-                match run() {
-                    Ok(local) => total.lock().unwrap().merge(local, opts.max_witness),
-                    Err(e) => *err.lock().unwrap() = Some(e),
-                }
-            });
+        let jobs = opts.jobs.max(1);
+        // every probe's `DR_DegreeRange` holds: intersect them (degrees of the
+        // working graphs, converted to the host for complemented probes)
+        let (mut lo, mut hi) = (0usize, n - 1);
+        for p in &fam.probes {
+            let (a, b) = super::scan::degree_range(p, n, None, opts.mode);
+            let (a, b) = if p.comp {
+                (n - 1 - b.min(n - 1), n - 1 - a.min(n - 1))
+            } else {
+                (a, b)
+            };
+            lo = lo.max(a);
+            hi = hi.min(b);
         }
-    });
-    if let Some(e) = err.into_inner().unwrap() {
-        return Err(e);
-    }
-    Ok(total.into_inner().unwrap())
+        if lo > hi {
+            return Ok(JointScan::default());
+        }
+        let dargs = [format!("-d{lo}"), format!("-D{hi}")];
+        let dargs = &dargs;
+        let total = Mutex::new(JointScan::default());
+        let err: Mutex<Option<anyhow::Error>> = Mutex::new(None);
+        let inherited = &resources;
+        std::thread::scope(|s| {
+            for r in 0..jobs {
+                let (total, err) = (&total, &err);
+                s.spawn(move || {
+                    let run = || -> Result<JointScan> {
+                        let mut child = crate::OwnedChild(
+                            Command::new(geng)
+                                .args(["-c", "-q"])
+                                .args(dargs)
+                                .arg(n.to_string())
+                                .arg(format!("{r}/{jobs}"))
+                                .stdout(Stdio::piped())
+                                .stderr(Stdio::null())
+                                .spawn()
+                                .with_context(|| format!("cannot run {geng}"))?,
+                        );
+                        let rd = BufReader::with_capacity(
+                            1 << 20,
+                            child.stdout.take().context("no stdout")?,
+                        );
+                        let mut local = JointScan::default();
+                        for line in rd.lines() {
+                            process(fam, &line?, opts, &mut local)?;
+                        }
+                        child.wait()?;
+                        Ok(local)
+                    };
+                    match crate::resource_work(inherited, run) {
+                        Ok(local) => total.lock().unwrap().merge(local, opts.max_witness),
+                        Err(e) => *err.lock().unwrap() = Some(e),
+                    }
+                });
+            }
+        });
+        if let Some(e) = err.into_inner().unwrap() {
+            return Err(e);
+        }
+        Ok(total.into_inner().unwrap())
+    })
 }
 
 #[cfg(test)]

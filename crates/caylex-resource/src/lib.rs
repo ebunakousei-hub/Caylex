@@ -1,5 +1,14 @@
 //! Safe resource boundary. OS FFI is confined to the Windows implementation.
 use std::io;
+use std::sync::atomic::{AtomicUsize, Ordering};
+static ENFORCED_MEMORY_BYTES: AtomicUsize = AtomicUsize::new(0);
+/// A successfully installed OS ceiling; zero is reserved for "not installed".
+pub fn enforced_worker_memory_limit() -> Option<usize> {
+    match ENFORCED_MEMORY_BYTES.load(Ordering::Relaxed) {
+        0 => None,
+        bytes => Some(bytes),
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ProcessMemory {
@@ -88,6 +97,25 @@ mod platform {
                 let error = io::Error::last_os_error();
                 CloseHandle(job);
                 return Err(error);
+            }
+            if let Some(bytes) = bytes {
+                let mut previous = ENFORCED_MEMORY_BYTES.load(Ordering::Relaxed);
+                loop {
+                    let next = if previous == 0 {
+                        bytes
+                    } else {
+                        previous.min(bytes)
+                    };
+                    match ENFORCED_MEMORY_BYTES.compare_exchange_weak(
+                        previous,
+                        next,
+                        Ordering::Relaxed,
+                        Ordering::Relaxed,
+                    ) {
+                        Ok(_) => break,
+                        Err(actual) => previous = actual,
+                    }
+                }
             }
             Ok(())
         }

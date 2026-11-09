@@ -1,0 +1,165 @@
+# Caylex V6（0.6.1）
+
+Rustで独自設計した、有限置換群とRefinerによるバックトラック計算エンジンです。GAPを結果照合と性能比較の基準として使います。増分Schreier–Simsに加え、群の共通部分・中心化群・正規化群・集合/タプルの安定化群とTransporter、無向グラフおよび頂点/辺色付き有向グラフの自己同型・正準化を実装しています。ユーザーのグラフ実現理論（rust_drlib / condense）もワークスペースに取り込み、自己同型・正準化・タプル軌道をCaylexへ統合しました。最新のレビュー対応と実時間・メモリ比較は [docs/v6-review.md](docs/v6-review.md) にあります。
+
+## すぐに実行
+
+このフォルダーには検証済みの実行ファイルが生成されています。PowerShellで:
+
+```powershell
+.\target\release\caylex.exe demo
+.\target\release\caylex.exe group datasets/s4.json
+.\target\release\caylex.exe graph datasets/cycle6.json
+.\target\release\caylex.exe canonical datasets/relative-dihedral-path4.json
+.\target\release\caylex.exe factorize datasets/factorization-input-slp.json
+.\target\release\caylex.exe search datasets/intersection.json
+.\target\release\caylex.exe search datasets/audit2-transitive-intersection.json
+.\target\release\caylex.exe realize datasets/realization-edge-cycle4.json
+.\target\release\caylex.exe dr profile --probe A_ --host Cl
+.\target\release\caylex.exe --time-limit-ms 5000 --memory-limit-bytes 67108864 group datasets/s4.json
+```
+
+`demo` は `S4` の位数 `24`、`(0 2)` の所属 `true`、点 `0` の安定化群の位数 `6` を返します。6頂点のサイクルの自己同型群の位数は `12` です。
+
+## ビルド
+
+通常のRust環境では:
+
+```sh
+cargo build --release --workspace --locked
+cargo run --release -p caylex-cli -- demo
+cargo test --workspace --locked
+```
+
+このWindows環境にはMSVCのリンカーがなく、インストール済みのGNU版Rustで検証しました:
+
+```powershell
+cargo +stable-x86_64-pc-windows-gnu build --release --workspace --locked --offline
+cargo +stable-x86_64-pc-windows-gnu test --workspace --locked --offline
+```
+
+Rustの宣言上の最小バージョンは1.85、実際の検証環境はRust 1.99.1 / Windows GNUです。`--offline` は依存クレートがローカルにある場合に使えます。数学アルゴリズムはワークスペース内部のクレートで実装し、Windowsのプロセス資源制御には `windows-sys` を使います。実現理論とCLIは `anyhow`、`clap`、`serde`、`serde_json` も使います。依存はCargo.lockで固定しています。
+
+## Rust API
+
+```rust
+use caylex::{Permutation, PermutationGroup, Result};
+
+fn main() -> Result<()> {
+    let cycle = Permutation::from_cycles(4, &[&[0, 1, 2, 3]])?;
+    let swap = Permutation::from_cycles(4, &[&[0, 1]])?;
+    let g = PermutationGroup::new(4, vec![cycle, swap])?;
+    assert_eq!(g.order().to_string(), "24");
+    assert!(g.contains(&Permutation::from_cycles(4, &[&[0, 2]])?)?);
+    assert_eq!(g.point_stabilizer(0)?.order().to_string(), "6");
+    g.verify()?;
+    Ok(())
+}
+```
+
+置換演算は `compose`、`compose_into`、`inverse`、符号付き `pow`。群APIは `order`、`contains`、作業バッファを再利用する `contains_with_workspace`、`orbit`、`point_stabilizer`、`pointwise_stabilizer`、`strong_generators`、`verify` を提供します。`orbits` / `is_transitive` は全軌道分解と推移性、`elements(limit)` は位数上限を守る全要素列挙です。`factorize` / `evaluate_word` は強生成系の符号付き語、`factorize_in_input_generators` / `evaluate_input_slp` は元の入力生成元列上のSLP（`InputGeneratorSlp`）、`canonical_tuple` はタプルの最小像とその写像、`right_coset` は右剰余類（`RightCoset`）の辞書式最小代表元と証人を返します。`jerrum_filter` / `jerrum_reduced_generators` は無閉路森により生成系を最大 `degree - 1` 個へ圧縮し、`with_adjacent_base_swap` は隣接基底点を局所交換します。`adjoin_generator` は既存の木と検査済み関係を保持して群を拡張し、`rebased` は一般の非プレフィックス指定も隣接交換の繰り返しで整列し、交換範囲外の段とキャッシュを共有します。Jerrumフィルタは高冗長な初期生成系と各段の完成した生成系にも適用し、SLP証明を維持します。SLP抽出は到達可能な命令だけを扱い、評価時は使い終えた中間置換を解放します。
+
+点はすべて **0始まり**、積は **GAPの右作用規約**です。`p.compose(q)` は `p` の後に `q` を作用させ、`(p*q)[x] = q[p[x]]`。次数を固定し、異なる次数の置換を暗黙に拡張しません。GAPとの比較スクリプトが1始まりへの変換を担当します。位数はオーバーフローしない十進多倍長整数で、JSONでは文字列です。
+
+## CLIの入力
+
+JSONコマンドはファイル、または標準入力 `-` を受け取ります。入力は8MiBまでで、読み込み・解析を含めて既定30秒の監視ワーカー内で処理し、Windowsでは256MiBの枠も適用します。全体のCLIフラグで時間・メモリ枠を変更できます。単一オブジェクトでも、その配列による一括処理でも使えます。
+
+```json
+{
+  "degree": 4,
+  "generators": [[1, 2, 3, 0], [1, 0, 2, 3]],
+  "queries": [[2, 1, 0, 3]],
+  "stabilizer_points": [0],
+  "verify": true
+}
+```
+
+生成元と照会は像の配列です。任意の基底の先頭を `base` で指定できます。`transversal_cache_bytes` は**構築時の全段合計の密な代表元配列予算**で、既定値は8MiBです。完成後は前向きの表を捨て、深さ1を超える経路の逆代表元だけを圧縮して保持します。`0` なら密な表を使わず木の経路を辿ります。正則巡回群は別途O(n)の座標配列で所属を判定します。完成後の表の量は `retained_transversal_bytes` で確認できます。
+
+```json
+{
+  "degree": 6,
+  "colors": [0, 0, 0, 0, 0, 0],
+  "edges": [[0, 1], [1, 2], [2, 3], [3, 4], [4, 5], [5, 0]],
+  "node_limit": 1000000,
+  "depth_limit": 256,
+  "orbit_pruning": true
+}
+```
+
+`graph` は単純無向グラフで、`colors` の省略時は全頂点が同色です。ループ・重複辺・範囲外頂点はエラーになります。`digraph` では `edges` に `[始点,終点,辺色]` を指定し、有向ループや異なる色の並行辺も扱えます。
+
+`graph6` コマンドは `{"degree":4,"edges":[[0,1]]}` をエンコードし、`{"graph6":"Cl"}` をデコードして再出力します。`graph` も `graph6` 入力と `return_graph6:true` に対応します。`canonical` は指定した `generators` の群内で `object`（graph / digraph / set / tuple）を相対正準化します。`factorize` は `permutation` を強生成系の語と元の入力生成元上のSLPへ分解します。入力例・SLPの添字規約は [docs/continuation.md](docs/continuation.md#新しいjson-cli) にあります。
+
+完了時に自己同型群、元の頂点から正準位置への置換、正準コード、RBase、探索統計を返します。`canonical_code_version` は引き続き **5** です。V5からV6への本体コードの再生成は不要です。多色精製トレースは、分割が離散になった時点で、その分割を生んだセルのイベントを記録し終えて直ちに終了します。コード4以前のキー、および旧ネイティブ実現エンジンのハッシュトレースによるキーは再生成してください。`trace_pruning:false`、`orbit_pruning:false`、`coset_pruning:false` で枝刈りを無効にしても、v5の同じ正準化規則を使います。
+
+上限到達時は非ゼロ終了し、途中結果を完全な結果として返しません。ノード数・深さに加え、JSONの `time_limit_ms` / `memory_limit_bytes` で、前処理用の外側の枠の内に要求ごとの独立ワーカーを制限します。前処理も同じ上限にするには全体のCLIフラグを使います。コマンド全体には `--time-limit-ms` / `--memory-limit-bytes` を使います。WindowsではJob Objectでワーカーと子孫のプライベートコミットを制限し、親が後処理・JSON生成まで実時間を監視します。`resources` に実プロセス計測値を返します。ライブラリAPIは入れ子の協調チェックです。他OSのハードメモリ制限を含む境界は [資源制限の仕様](docs/v6-review.md#入力と資源制限) にあります。
+
+`perm` の入力例は `{"left":[1,0,2],"right":[0,2,1],"exponent":-3}`。積・左置換の逆元・左置換の冪を返します。成功時は標準出力にJSON、エラー時は標準エラーに診断を出力します。
+
+`search` の例は [datasets/intersection.json](datasets/intersection.json)。`operation` は `intersection`、`centralizer`、`normalizer`、`set_stabilizer`、`tuple_stabilizer`、`set_transporter`、`tuple_transporter`。最初の3つは `other_generators`、安定化群は `points`、Transporterは `left` / `right` を受け取ります。Transporterが存在しない場合の `permutation` は `null` です。
+
+`Graph::from_graph6` / `to_graph6` は64頂点を超えるgraph6にも対応します。
+
+Rustでは `SearchProblem` に `GroupRefiner`、`SetRefiner`、`TupleRefiner`、`Graph`、`GraphTransporter`、`ColoredDigraph`、`CentralizerRefiner`、`NormalizerRefiner` を組み合わせられます。例は [tests/refiners.rs](tests/refiners.rs) にあります。部分群探索には左右が同じ構造のRefinerを使い、異なる構造間では `transporter` を使います。
+
+`GroupRefiner` は参照パスの安定化群軌道でPartition自体を分割し、右側では部分写像の逆代表元でラベルを引き戻します。確定したRBaseに合わせたBSGSを準備し、候補ごとのBSGS再構築を避けます。`NormalizerRefiner` は正則巡回群ならアフィン変換から正規化群を構成し、それ以外では順序対軌道の対応を途中で検査します。`dynamic_constraints:false` で途中の群制約を無効にできます。Refinerは `Send + Sync`、作業領域は探索ごとの `RefinerSession` が所有します。`analyze_parallel(&[&dyn Refiner], workers, config)` は独立した構造の正準化を入力順で返す並列バッチAPIです。外側のResourceScopeは元の期限のまま自動継承し、独自スレッドには `ResourceContext::capture` / `enter` を使います。
+
+`canonical_in_group` は、群の軌道による動的分割と構造Refinerの精製・正確なトレース比較を単一の探索木で実行します。葉のラベルを右剰余類で正規化して、必ず指定群内の写像を返します。事前の安定化群探索と、その後の全剰余類列挙は行いません。`TupleRefiner` の重複位置パターンも正準コードに含まれます。
+
+**部分群相対正準キーの互換性:** 相対正準化の選択規則は `(精製トレース, 構造コード)` となり、`RELATIVE_CANONICAL_CODE_VERSION = 2` です。従来の `canonical_in_group` で保存したキーは再生成してください。通常のグラフ正準化の `CANONICAL_CODE_VERSION = 5` は変わりません。相対正準化の群軌道精製は正準順序の一部なので、`dynamic_constraints:false` でも維持します。
+
+最新の改善と検証結果は [docs/v6-review.md](docs/v6-review.md)、相対正準化を共通探索へ移した設計は [docs/supplement-p0.md](docs/supplement-p0.md) にまとめています。`caylex dr analyse` / `profile` / `joint` もCaylexの完全自己同型群と集合安定化群に接続し、`joint` は一つの自己同型群を共有します。
+
+## 設計と検証
+
+11個の機能クレートと最上位の `caylex` ファサードに分離しています:
+
+| クレート | 内容 |
+|---|---|
+| `caylex-resource` | プロセスメモリ計測と独立ワーカーのOS制限。Win32 FFIを隔離 |
+| `caylex-core` | エラー、次数検証、正確な群位数 |
+| `caylex-permutation` | 検証済み `Box<[u32]>` 置換 |
+| `caylex-bsgs` | 生成元arena、Schreier木、決定的Schreier–Sims、所属・安定化群 |
+| `caylex-backtrack` | 分割、疎集合、Refiner、精製トレース、RBase、軌道配列。BSGSに依存しない探索 |
+| `caylex-graph` | 無向/辺色付き有向CSRグラフのRefiner、正準化、探索完了後のBSGS構築 |
+| `caylex-search` | 群所属・集合・タプル等のRefinerと、群演算のAPI |
+| `caylex-cli` | JSONインターフェースと `dr` コマンド |
+| `caylex-realization` | Caylexの群・グラフと実現理論の接続、有限ホストの解析・判定 |
+| `rust_drlib` | 取り込んだ実現理論、軌道前層、同時実現、探索 |
+| `condense` | 取り込んだ検証済みグラフ型・実現クラス・互換CLI |
+
+現行の改修と制約は [docs/v6-review.md](docs/v6-review.md)、実現理論の使い方は [docs/realization.md](docs/realization.md)、先行段階の不変条件は [docs/design.md](docs/design.md)、Voleの参照箇所と依存ライセンスは [licenses/README.md](licenses/README.md) にあります。Voleはコミットを固定してソースを読み、構造を参考にしました。Caylex中核は独自実装です。実現理論の取り込み元にはMITの表示を保持しています。
+
+```powershell
+python scripts/verify_gap.py --random-cases 128 --output results/gap.json
+python scripts/verify_refiners_gap.py --output results/refiners-gap.json
+python scripts/verify_audit2_gap.py --output results/transitive-gap.json
+python scripts/verify_realization_gap.py --output results/realization-gap.json
+python -X utf8 scripts/validate_v5.py --date 2026-11-09 --label review --benchmark-report docs/validation/performance-review-2026-11-09.json
+```
+
+GAPのコンソール実行ファイルとDigraphsが必要です。WindowsのGAP標準配置は自動検出し、それ以外は `--gap <実行ファイル>` または `GAP_BIN` を指定します。`--caylex` で比較するバイナリも指定できます。Digraphsなしでは明示的に `--skip-graphs` を指定し、レポートにもスキップを記録します。
+
+改修後のGAP 4.16.1照合: 139群・1112所属照会・392点安定化群・128置換演算ケース・134無向グラフが一致しました。追加で60件の群演算結果、24件のTransporter、20件の辺色付き有向グラフを照合しています。さらに推移群の回帰問題を含む10件の群計算が一致しました。[中核の結果](docs/validation/gap-review-2026-11-09.json)、[Refinerの結果](docs/validation/refiners-gap-review-2026-11-09.json)、[推移群の結果](docs/validation/transitive-gap-review-2026-11-09.json)。実現解析200件（非空コピー型145件）、相対安定化群30件、入力SLP3件もGAPと一致しました。[実現理論](docs/validation/realization-gap-review-2026-11-09.json)、[相対正準化とSLP](docs/validation/continued-gap-review-2026-11-09.json)。Debug・Release各184件（doctest含む）が成功し、fmtと全ターゲットClippyも通過しています。Rust側では実現理論の全6頂点グラフの総当たり検査に加え、共役した3種類の群それぞれで全1,024グラフの相対正準化を独立な全列挙と照合しています。
+
+## 性能測定
+
+```powershell
+New-Item -ItemType Directory -Path results -Force | Out-Null
+cargo +stable-x86_64-pc-windows-gnu bench --bench engine --locked --offline |
+    Set-Content results/rust.csv -Encoding utf8
+python scripts/benchmark_gap.py --rust-csv results/rust.csv --output results/comparison.json
+cargo +stable-x86_64-pc-windows-gnu bench --bench workloads --locked --offline |
+    Set-Content results/workloads.csv -Encoding utf8
+python scripts/benchmark_deep_gap.py --rust-csv results/workloads.csv --output results/deep-gap.json
+```
+
+Linux等では通常の `cargo bench --bench engine --locked > results/rust.csv` を使えます。両実装が同じ [JSON生成元](datasets/benchmark_groups.json) を読み、起動・入力処理を除外して構築と所属判定を分離します。既定は7回の中央値です。変更する場合は `CAYLEX_BENCH_REPEATS` と `--repeats` を同じ値にします。
+
+現行の仕様・検証と制約は [docs/v6-review.md](docs/v6-review.md)、前段階の測定記録は [docs/audit4.md](docs/audit4.md)、[docs/audit3.md](docs/audit3.md)、[docs/audit2.md](docs/audit2.md) にあります。最終バイナリとソース・全GAPレポートの対応は [検証manifest](docs/validation/checks-review-2026-11-09.json) で確認できます。V5の測定ではS8^3の候補検査数を418から172へ減らしました。0.6.1では同じハーネスで19ケースを各9回測定し、高冗長S6の構築を元V6の791µsから230µsへ改善しました。V5より遅いケースも残るため、[全試行とメモリ比較](docs/validation/performance-review-2026-11-09.json) に全結果を保存しています。`storage_bytes_lower_bound` は主要配列の格納量の下限、`peak_transversal_cache_bytes` は構築中の代表元配列の最大値です。Vec容量・allocator・プロセスRSSを表すものではありません。Rust化による一般的な高速化は主張しません。
+
+## 現在の範囲
+
+基本的な群演算を共通のRefiner探索に接続していますが、一般に大規模入力へ適するとは限りません。群所属には動的セル分割を使います。一般の正規化群には不完全なorbital制約と葉での厳密な判定を使い、orbital表は100万順序対までです。正則巡回群の正規化群は別の厳密な経路で構成します。任意の群で短いRBaseや多項式時間を保証するものではありません。入力生成元上のSLP分解（`InputGeneratorSlp`）、Jerrumフィルタ（`jerrum_filter`）、局所隣接基底交換（`with_adjacent_base_swap`）、右剰余類API（`RightCoset`）、部分群相対正準化（`canonical_in_group`）を備えます。集合族Refiner、Voleの深さ付きグローバル軌道管理・一般のグラフスタック・追加頂点refiner、ランダム化BSGS、外部証明書、Todd–Coxeter、Knuth–Bendix、行列群、単一探索木の並列化は未実装です。実現解析ではCaylexの集合安定化群と任意精度の位数を使い、コピー軌道のBFSを避けます。取り込んだ `PermGroup` のBSGSもCaylexへ接続しました。グラフ正準化とTupleOrbitsもCaylexへ統合しました。ハードメモリ制限はWindowsのみ実装し、他OSでは要求を明示的に拒否します。全ワークスペースはMITで、取り込み元の著作権表示を保持し、各パッケージは `publish = false` にしています。

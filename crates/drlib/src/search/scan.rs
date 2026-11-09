@@ -325,6 +325,7 @@ fn process_line(
     m: usize,
     out: &mut ScanResult,
 ) -> Result<()> {
+    caylex_core::resources::checkpoint()?;
     out.stats.read += 1;
     if opts.filter {
         if let Some(kinds) = degree_kinds_g6(line.trim_end().as_bytes()) {
@@ -475,61 +476,67 @@ fn geng_degree_args(p: &Probe, n: usize, opts: &ScanOpts) -> Vec<String> {
 /// process each stream in its own thread: generation, parsing and filtering all
 /// run in parallel with no shared queue.
 pub fn scan_geng(p: &Probe, geng: &str, n: usize, opts: &ScanOpts) -> Result<ScanResult> {
-    ensure!(
-        n >= p.k,
-        "host order {n} is smaller than the probe order {}",
-        p.k
-    );
-    let (tkeys, m) = scan_setup(p, opts)?;
-    let jobs = opts.jobs.max(1);
-    let (lo, hi) = degree_range(p, n, opts.targets.as_deref(), opts.mode);
-    if lo > hi {
-        return Ok(ScanResult::default());
-    }
-    let dargs = geng_degree_args(p, n, opts);
-    let total = Mutex::new(ScanResult::default());
-    let err: Mutex<Option<anyhow::Error>> = Mutex::new(None);
-    std::thread::scope(|s| {
-        for r in 0..jobs {
-            let (tkeys, total, err, dargs) = (&tkeys, &total, &err, &dargs);
-            s.spawn(move || {
-                let run = || -> Result<ScanResult> {
-                    let mut child = Command::new(geng)
-                        .args(["-c", "-q"])
-                        .args(dargs)
-                        .arg(n.to_string())
-                        .arg(format!("{r}/{jobs}"))
-                        .stdout(Stdio::piped())
-                        .stderr(Stdio::null())
-                        .spawn()
-                        .with_context(|| format!("cannot run {geng}"))?;
-                    let mut rd = BufReader::with_capacity(
-                        1 << 20,
-                        child.stdout.take().context("no stdout")?,
-                    );
-                    let mut local = ScanResult::default();
-                    let mut line = String::new();
-                    loop {
-                        line.clear();
-                        if rd.read_line(&mut line)? == 0 {
-                            break;
-                        }
-                        process_line(p, &line, opts, tkeys, m, &mut local)?;
-                    }
-                    child.wait()?;
-                    Ok(local)
-                };
-                match run() {
-                    Ok(local) => total.lock().unwrap().merge(local, opts.max_witness),
-                    Err(e) => *err.lock().unwrap() = Some(e),
-                }
-            });
+    let resources = caylex_core::ResourceContext::capture();
+    crate::resource_work(&resources, || {
+        ensure!(
+            n >= p.k,
+            "host order {n} is smaller than the probe order {}",
+            p.k
+        );
+        let (tkeys, m) = scan_setup(p, opts)?;
+        let jobs = opts.jobs.max(1);
+        let (lo, hi) = degree_range(p, n, opts.targets.as_deref(), opts.mode);
+        if lo > hi {
+            return Ok(ScanResult::default());
         }
-    });
-    if let Some(e) = err.into_inner().unwrap() {
-        return Err(e);
-    }
-    Ok(total.into_inner().unwrap())
+        let dargs = geng_degree_args(p, n, opts);
+        let total = Mutex::new(ScanResult::default());
+        let err: Mutex<Option<anyhow::Error>> = Mutex::new(None);
+        let inherited = &resources;
+        std::thread::scope(|s| {
+            for r in 0..jobs {
+                let (tkeys, total, err, dargs) = (&tkeys, &total, &err, &dargs);
+                s.spawn(move || {
+                    let run = || -> Result<ScanResult> {
+                        let mut child = crate::OwnedChild(
+                            Command::new(geng)
+                                .args(["-c", "-q"])
+                                .args(dargs)
+                                .arg(n.to_string())
+                                .arg(format!("{r}/{jobs}"))
+                                .stdout(Stdio::piped())
+                                .stderr(Stdio::null())
+                                .spawn()
+                                .with_context(|| format!("cannot run {geng}"))?,
+                        );
+                        let mut rd = BufReader::with_capacity(
+                            1 << 20,
+                            child.stdout.take().context("no stdout")?,
+                        );
+                        let mut local = ScanResult::default();
+                        let mut line = String::new();
+                        loop {
+                            line.clear();
+                            if rd.read_line(&mut line)? == 0 {
+                                break;
+                            }
+                            process_line(p, &line, opts, tkeys, m, &mut local)?;
+                        }
+                        child.wait()?;
+                        Ok(local)
+                    };
+                    match crate::resource_work(inherited, run) {
+                        Ok(local) => total.lock().unwrap().merge(local, opts.max_witness),
+                        Err(e) => *err.lock().unwrap() = Some(e),
+                    }
+                });
+            }
+        });
+        if let Some(e) = err.into_inner().unwrap() {
+            return Err(e);
+        }
+        Ok(total.into_inner().unwrap())
+    })
 }
 
 /// Scan a stream of graph6 hosts in parallel.
@@ -537,35 +544,43 @@ pub fn scan_stream<I>(p: &Probe, graphs: I, opts: &ScanOpts) -> Result<ScanResul
 where
     I: Iterator<Item = String> + Send,
 {
-    let (tkeys, m) = scan_setup(p, opts)?;
-    let source = Mutex::new(graphs);
-    let total = Mutex::new(ScanResult::default());
-    let err: Mutex<Option<anyhow::Error>> = Mutex::new(None);
-    std::thread::scope(|s| {
-        for _ in 0..opts.jobs.max(1) {
-            s.spawn(|| {
-                let mut local = ScanResult::default();
-                loop {
-                    let batch: Vec<String> = {
-                        let mut it = source.lock().unwrap();
-                        it.by_ref().take(128).collect()
+    let resources = caylex_core::ResourceContext::capture();
+    crate::resource_work(&resources, || {
+        let (tkeys, m) = scan_setup(p, opts)?;
+        let source = Mutex::new(graphs);
+        let total = Mutex::new(ScanResult::default());
+        let err: Mutex<Option<anyhow::Error>> = Mutex::new(None);
+        let inherited = &resources;
+        std::thread::scope(|s| {
+            for _ in 0..opts.jobs.max(1) {
+                s.spawn(|| {
+                    let run = || -> Result<()> {
+                        let mut local = ScanResult::default();
+                        loop {
+                            caylex_core::resources::checkpoint()?;
+                            let batch: Vec<String> = {
+                                let mut it = source.lock().unwrap();
+                                it.by_ref().take(128).collect()
+                            };
+                            if batch.is_empty() {
+                                break;
+                            }
+                            process(p, &batch, opts, &tkeys, m, &mut local)?;
+                        }
+                        total.lock().unwrap().merge(local, opts.max_witness);
+                        Ok(())
                     };
-                    if batch.is_empty() {
-                        break;
+                    if let Err(error) = crate::resource_work(inherited, run) {
+                        *err.lock().unwrap() = Some(error);
                     }
-                    if let Err(e) = process(p, &batch, opts, &tkeys, m, &mut local) {
-                        *err.lock().unwrap() = Some(e);
-                        break;
-                    }
-                }
-                total.lock().unwrap().merge(local, opts.max_witness);
-            });
+                });
+            }
+        });
+        if let Some(e) = err.into_inner().unwrap() {
+            return Err(e);
         }
-    });
-    if let Some(e) = err.into_inner().unwrap() {
-        return Err(e);
-    }
-    Ok(total.into_inner().unwrap())
+        Ok(total.into_inner().unwrap())
+    })
 }
 
 /// Native generation of all connected graphs on `n` vertices (isomorphism-free),
@@ -662,16 +677,19 @@ pub fn geng_source(
 
 /// Scan all connected `n`-vertex graphs with the native generator.
 pub fn scan_n(p: &Probe, n: usize, opts: &ScanOpts) -> Result<ScanResult> {
-    ensure!(
-        n >= p.k,
-        "host order {n} is smaller than the probe order {}",
-        p.k
-    );
-    scan_stream(
-        p,
-        connected_graphs(n).into_iter().map(|g| g.to_graph6()),
-        opts,
-    )
+    let resources = caylex_core::ResourceContext::capture();
+    crate::resource_work(&resources, || {
+        ensure!(
+            n >= p.k,
+            "host order {n} is smaller than the probe order {}",
+            p.k
+        );
+        scan_stream(
+            p,
+            connected_graphs(n).into_iter().map(|g| g.to_graph6()),
+            opts,
+        )
+    })
 }
 
 #[cfg(test)]

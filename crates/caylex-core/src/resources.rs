@@ -1,7 +1,10 @@
 //! Cooperative, nested deadlines across all algorithm phases on this thread.
 use crate::{Error, Result};
 pub use caylex_resource::{ProcessMemory, process_memory};
-use std::{cell::RefCell, time::Instant};
+use std::{
+    cell::{Cell, RefCell},
+    time::Instant,
+};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ResourceLimits {
@@ -15,6 +18,7 @@ struct State {
     limits: ResourceLimits,
 }
 thread_local! { static SCOPES: RefCell<Vec<Option<State>>> = const { RefCell::new(Vec::new()) }; }
+thread_local! { static ACTIVE: Cell<usize> = const { Cell::new(0) }; }
 
 /// A Send+Sync snapshot of absolute deadlines and process-memory budgets.
 /// Capture before spawning threads, then enter it on each worker thread.
@@ -40,6 +44,7 @@ impl ResourceContext {
                 scopes.push(Some(state.clone()));
                 depth
             });
+            ACTIVE.with(|active| active.set(active.get() + 1));
             scopes.push(ResourceScope {
                 start: state.start,
                 depth,
@@ -62,12 +67,21 @@ pub struct ResourceScope {
 impl ResourceScope {
     pub fn enter(limits: ResourceLimits) -> Result<Self> {
         let start = Instant::now();
+        if limits.time_limit_ms.is_none() && limits.memory_limit_bytes.is_none() {
+            checkpoint()?;
+            return Ok(Self {
+                start,
+                depth: usize::MAX,
+                _local: std::marker::PhantomData,
+            });
+        }
         let depth = SCOPES.with(|scopes| {
             let mut scopes = scopes.borrow_mut();
             let depth = scopes.len();
             scopes.push(Some(State { start, limits }));
             depth
         });
+        ACTIVE.with(|active| active.set(active.get() + 1));
         let scope = Self {
             start,
             depth,
@@ -82,6 +96,9 @@ impl ResourceScope {
 }
 impl Drop for ResourceScope {
     fn drop(&mut self) {
+        if self.depth == usize::MAX {
+            return;
+        }
         SCOPES.with(|scopes| {
             let mut scopes = scopes.borrow_mut();
             scopes[self.depth] = None;
@@ -89,9 +106,23 @@ impl Drop for ResourceScope {
                 scopes.pop();
             }
         });
+        ACTIVE.with(|active| active.set(active.get() - 1));
     }
 }
+#[inline]
 pub fn checkpoint() -> Result<()> {
+    if !budget_active() {
+        return Ok(());
+    }
+    check_active()
+}
+#[inline]
+pub fn budget_active() -> bool {
+    ACTIVE.with(Cell::get) != 0
+}
+#[cold]
+#[inline(never)]
+fn check_active() -> Result<()> {
     SCOPES.with(|scopes| {
         let scopes = scopes.borrow();
         let mut memory = None;
@@ -106,6 +137,13 @@ pub fn checkpoint() -> Result<()> {
                 }
             }
             if let Some(limit_bytes) = state.limits.memory_limit_bytes {
+                // The OS already rejects every allocation exceeding this
+                // ceiling. A smaller library-only budget still needs sampling.
+                if caylex_resource::enforced_worker_memory_limit()
+                    .is_some_and(|cap| cap <= limit_bytes)
+                {
+                    continue;
+                }
                 let used_bytes = match memory {
                     Some(bytes) => bytes,
                     None => {

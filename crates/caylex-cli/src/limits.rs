@@ -17,7 +17,11 @@ pub const MAX_JSON_INPUT_BYTES: usize = 8 * 1024 * 1024;
 
 pub fn json_envelope(mut limits: ResourceLimits) -> ResourceLimits {
     limits.time_limit_ms.get_or_insert(30_000);
-    limits.memory_limit_bytes.get_or_insert(256 * 1024 * 1024);
+    // Do not implicitly request an unsupported hard-memory backend on other
+    // platforms. Explicit memory requests still fail closed there.
+    if cfg!(windows) {
+        limits.memory_limit_bytes.get_or_insert(256 * 1024 * 1024);
+    }
     limits
 }
 

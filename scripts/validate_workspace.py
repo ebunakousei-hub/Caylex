@@ -13,6 +13,7 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--date',default=datetime.now().date().isoformat(),help='Report date, YYYY-MM-DD')
     parser.add_argument('--label',default='steps',help='Report series name; old reports are preserved')
+    parser.add_argument('--benchmark-report',type=Path,help='Verify and bind an existing identical-harness benchmark to current source')
     args=parser.parse_args()
     date=args.date
     label=args.label
@@ -22,7 +23,9 @@ def main():
     initial=sources();checks=[]
     for tail in [['fmt','--all','--','--check'],['clippy','--workspace','--all-targets','--locked','--offline','--','-D','warnings'],
                  ['test','--workspace','--locked','--offline'],['test','--release','--workspace','--locked','--offline'],
-                 ['build','--release','--workspace','--locked','--offline']]:
+                 ['build','--release','--workspace','--locked','--offline'],
+                 ['fmt','--manifest-path','benchmarks/comparison/Cargo.toml','--','--check'],
+                 ['clippy','--manifest-path','benchmarks/comparison/Cargo.toml','--all-targets','--locked','--offline','--','-D','warnings']]:
         command=['cargo','+stable-x86_64-pc-windows-gnu',*tail]
         output=run(command)
         item=dict(command=command,exit_code=0,passed_tests=sum(int(n) for n in re.findall(r'test result: ok\. (\d+) passed',output)))
@@ -31,7 +34,7 @@ def main():
     version=run([str(binary),'--version']).strip();print(version,flush=True)
     reports=[]
     for script,kind in [('verify_gap','gap'),('verify_refiners_gap','refiners-gap'),('verify_audit2_gap','transitive-gap'),
-                         ('verify_realization_gap','realization-gap'),('verify_v5_gap','large-order-gap'),('verify_continuation_gap','continued-gap'),('verify_steps_gap','filters-gap'),('verify_limits','resources')]:
+                         ('verify_realization_gap','realization-gap'),('verify_v5_gap','large-order-gap'),('verify_continuation_gap','continued-gap'),('verify_steps_gap','filters-gap'),('verify_review_gap','operations-gap'),('verify_limits','resources')]:
         path=ROOT/f'docs/validation/{kind}-{label}-{date}.json'
         command=['python','-X','utf8',str(ROOT/f'scripts/{script}.py'),'--output',str(path)]
         if script=='verify_gap':command+=['--random-cases','128']
@@ -40,12 +43,25 @@ def main():
         assert report['passed'] and report['engine_executable_sha256']==binary_hash,path
         reports.append(dict(path=path.relative_to(ROOT).as_posix(),sha256=digest(path)))
         print(kind,'passed',flush=True)
+    benchmarks=[]
+    if args.benchmark_report:
+        from benchmark_review import tree,HARNESS,DATASET
+        path=args.benchmark_report.resolve();report=json.loads(path.read_text(encoding='utf-8'))
+        assert report['passed'] and report['builds']['review']['source_sha256']==tree(ROOT),'benchmark source mismatch'
+        assert report['harness_sha256']==digest(HARNESS) and report['dataset_sha256']==digest(DATASET)
+        for build in report['builds'].values():
+            assert tree(Path(build['root']))==build['source_sha256']
+            runner=Path(build['command'][-1]).parent
+            assert digest(runner/'Cargo.toml')==build['runner_manifest_sha256']
+            assert digest(runner/'Cargo.lock')==build['runner_lock_sha256']
+            assert digest(runner/'target/release/caylex-comparison.exe')==build['binary_sha256']
+        benchmarks.append(dict(path=path.relative_to(ROOT).as_posix(),sha256=digest(path)))
     assert sources()==initial,'Source changed during validation'
     assert digest(binary)==binary_hash,'Binary changed during validation'
     match=re.search(r'engine (\d+); canonical code (\d+)',version)
     assert match,version
     summary=dict(passed=True,engine_version=int(match[1]),canonical_code_version=int(match[2]),timestamp_utc=datetime.now(timezone.utc).isoformat(),version=version,checks=checks,
-                 engine_executable_sha256=binary_hash,source_sha256=initial,reports=reports,
+                 engine_executable_sha256=binary_hash,source_sha256=initial,reports=reports,benchmarks=benchmarks,
                  condense_executable_sha256=digest(ROOT/'target/release/condense.exe'))
     path=ROOT/f'docs/validation/checks-{label}-{date}.json'
     path.write_text(json.dumps(summary,indent=2)+'\n',encoding='utf-8')

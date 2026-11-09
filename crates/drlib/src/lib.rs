@@ -111,3 +111,44 @@ pub mod search {
 pub mod interface {
     pub use crate::{cli, io};
 }
+
+/// Keep legacy infallible kernel calls inside a fallible resource boundary.
+/// Unexpected panics still unwind; only an expired budget becomes a limit error.
+pub(crate) fn resource_work<T>(
+    context: &caylex_core::ResourceContext,
+    work: impl FnOnce() -> anyhow::Result<T>,
+) -> anyhow::Result<T> {
+    let _guard = context.enter()?;
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)) {
+        Ok(result) => {
+            let value = result?;
+            caylex_core::resources::checkpoint()?;
+            Ok(value)
+        }
+        Err(payload) => match caylex_core::resources::checkpoint() {
+            Err(error) => Err(error.into()),
+            Ok(()) => std::panic::resume_unwind(payload),
+        },
+    }
+}
+
+pub(crate) struct OwnedChild(pub std::process::Child);
+impl std::ops::Deref for OwnedChild {
+    type Target = std::process::Child;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+impl std::ops::DerefMut for OwnedChild {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+impl Drop for OwnedChild {
+    fn drop(&mut self) {
+        if !matches!(self.0.try_wait(), Ok(Some(_))) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+}

@@ -77,13 +77,15 @@ assert_eq!(analysis.automorphisms.order().to_string(), "8");
 
 ## 元の機能と境界
 
-`caylex dr` と `condense dr` は取り込み元のネイティブCLIを呼ぶ。`analyse`、`types`、`profile`、`joint`、`joint-scan`、`scan`、`missing`、`target`、`verify`、`config` を保持した。`--help` で各オプションを確認できる。V5では `PermGroup` の基底・所属・点安定化群・全要素列挙をCaylexへ接続した。グラフの正準化とTupleOrbitsの専用増分フィルタは元の実装を保持しており、全ての探索を共通Refinerへ移したわけではない。小規模な独立閉包やGAPも引き続き照合に使う。
+`caylex dr analyse` / `profile` / `joint` はCaylexの完全自己同型群と集合安定化群で解析し、`joint` では一つの完全自己同型群を共有する。出力は `backend:"caylex"` と厳密な十進文字列 `aut_order` を含む。`profile` の前層・TupleOrbitsは取り込んだ理論を使う。
+
+残りの `caylex dr` コマンドと `condense dr` はネイティブの互換CLIを呼ぶ。`types`、`joint-scan`、`scan`、`missing`、`target`、`verify`、`config` を保持した。`--help` で各オプションを確認できる。V5では `PermGroup` の基底・所属・点安定化群・全要素列挙もCaylexへ接続した。V6では互換経路のグラフ自己同型・正準化もCaylexの厳密トレースへ移し、TupleOrbitsの安定化群と輸送もCaylex BSGSへ接続した。旧ハッシュトレースによるネイティブ正準キーは再生成する。`native::aut::CANONICAL_BACKEND_VERSION` は2。小規模な独立閉包やGAPも引き続き照合に使う。
 
 `condense realize copies` は予算付きの独立なコピー列挙。予算到達時の不完全フラグを保持する。従来の `condense realize analyze/check` は外部drscan用の互換経路で、必要なら `--backend` または `CONDENSE_DRSCAN` を指定する。Caylexには外部のdrscan・GAP・nautyの実行ファイルを同梱しない。`caylex realize` の有限ホスト判定には外部実行ファイルは不要である。大きなグラフの生成にはネイティブCLIが任意で `geng` を使う。
 
-接続APIと `caylex realize` はプローブ1〜7頂点、ホスト64頂点以下、単純無向の無色グラフを扱う。Caylexグラフの頂点色が異なる場合は、無断で色を捨てずエラーにする。ネイティブ実装の別APIはこの接続APIより大きいホストも扱うが、それぞれの上限・整数仕様・列挙費用が適用される。
+`analyze(&Graph, &Graph, ...)` と `caylex realize` はプローブ1〜7頂点、ホスト64頂点以下、単純無向の無色グラフを扱う。Caylexグラフの頂点色が異なる場合は、無断で色を捨てずエラーにする。`analyze_native` / `analyze_family` および上記3つの `caylex dr` コマンドにはホスト64頂点の制限はない。プローブは1〜7頂点で、探索上限・整数仕様・列挙費用が適用される。コピー計数の上限となる順序付き埋め込み数がu128を超える場合は計数前に拒否する。
 
-`SearchConfig` の上限はCaylexの自己同型探索に適用する。ネイティブのコピー計数全体に実時間・メモリの上限を設けたものではない。取り込み元の群位数APIはu128で飽和する仕様を保持し、Caylex自身の群位数は任意精度のままにしている。接続APIのホスト上限64では64!もu128を超え得るので、公開する完全群位数はCaylex側を使う。互換APIの飽和表示値は群位数の証明・安定化群の割り算に使わず、内部計算はCaylexの任意精度のまま行う。完全・空ホストのコピー計数には適合する場合に二項係数を使う。
+ライブラリの `SearchConfig` は外側のResourceScopeを維持する協調チェックであり、任意のネイティブ再帰を強制停止しない。CLIの `--time-limit-ms` / `--memory-limit-bytes` は独立ワーカーでコピー計数・前層・後処理まで監視する。Windowsのメモリ制限はOSによるプライベートコミットの上限。仕様は [現行の資源制限](v6-review.md#入力と資源制限) を参照。取り込み元の群位数APIはu128で飽和する仕様を保持し、Caylex自身の群位数は任意精度のままにしている。接続APIのホスト上限64では64!もu128を超え得るので、公開する完全群位数はCaylex側を使う。互換APIの飽和表示値は群位数の証明・安定化群の割り算に使わず、内部計算はCaylexの任意精度のまま行う。完全・空ホストのコピー計数には適合する場合に二項係数を使う。
 
 共通RefinerはSend+Syncだが、取り込み元の軌道前層・tupleキャッシュにはRc/RefCellを使う型も残る。実現理論全体のスレッド共有や一つの前層計算の並列化は追加していない。
 
@@ -103,6 +105,8 @@ cargo +stable-x86_64-pc-windows-gnu test --release --workspace --locked --offlin
 python scripts/verify_realization_gap.py --output results/realization-gap.json
 ```
 
-GAP照合は、独立に列挙した誘導コピーに対して、GAP/Digraphsの完全自己同型群、コピーへの推移性、コピーの集合安定化群の制限作用H、同じマーキングの融合piを検査する。[検証記録](validation/realization-gap-audit4-2026-11-08.json) を参照。有限ホストの確認を一般的な存在・非存在や算術的実現の証明とはしない。
+GAP照合は、独立に列挙した誘導コピーに対して、GAP/Digraphsの完全自己同型群、コピーへの推移性、コピーの集合安定化群の制限作用H、同じマーキングの融合piを検査する。[検証記録](validation/realization-gap-review-2026-11-09.json) を参照。有限ホストの確認を一般的な存在・非存在や算術的実現の証明とはしない。
 
-V5全体の変更と139テスト・大位数の追加照合、検証manifestは [audit4.md](audit4.md) を参照。
+現行の変更、Debug・Release各184件の検査とGAP照合、検証manifestは [v6-review.md](v6-review.md) を参照。大位数の実現解析も独立に照合している。
+
+色付きグラフの完全な正準形には `native::aut::try_canonical_colored_form` が返す `CanonicalColoredGraph` を使う。旧 `try_canonical_form` のSome(colors)は拒否する。自己同型部分群の包含は `verify_automorphism_subgroup`、完全群との等号は `try_verify_full_automorphism_group` で検査する。詳細は [レビュー対応](v6-review.md#色付き正準形と検証api) を参照。

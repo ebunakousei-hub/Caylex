@@ -1,0 +1,197 @@
+{
+  "source_root": "C:\\Users\\feruy\\Desktop\\graphtheory\\rust",
+  "license": "MIT",
+  "copyright": "Copyright (c) 2026 ebunakousei-hub",
+  "source_license_sha256": "ed6cc1af89f3344ed35e95962ed2c3a471ad1e801ef6d484ff37b79fa657a3e8",
+  "files": [
+    {
+      "source_relative": "drlib/benches/category_profile.rs",
+      "destination": "crates/drlib/benches/category_profile.rs",
+      "source_sha256": "b4e319ca8f70c330e57d58e6192d2e07268caa8f1f5119a25ed30e0d7750193b",
+      "integrated_sha256": "f5bb495cbdbb4edfede8e230c2bda478b4afe8648ce9ecd71c1adb66567688d3"
+    },
+    {
+      "source_relative": "drlib/Cargo.toml",
+      "destination": "crates/drlib/Cargo.toml",
+      "source_sha256": "57a9418a8a87a9c3348e27e6dbd4c66f7d4d4db375de00dc1ea2e3ddd4f93df0",
+      "integrated_sha256": "ca386dddb45721adcee9912bcbe1e2872b66cf7bb690c49db21cab045e64a4f9"
+    },
+    {
+      "source_relative": "drlib/examples/bench_big.rs",
+      "destination": "crates/drlib/examples/bench_big.rs",
+      "source_sha256": "6126499db2668e03e39f3cd2ea3604742cfa80dcc134b38c5c0a864e31bbdd59",
+      "integrated_sha256": "0ff1177880734f58465ec63cdebdce59ea176a1c256a95a166805ec24c813ecb"
+    },
+    {
+      "source_relative": "drlib/src/interface/cli.rs",
+      "destination": "crates/drlib/src/interface/cli.rs",
+      "source_sha256": "120c1a1f4ea16ca7bae1a6783870217f979a68c1fecae4f535f92f21619b0cde",
+      "integrated_sha256": "e06f98e7afbf803cb5e61212fa776822e8c5aa6ef3c92b94f5291d037bff30d5"
+    },
+    {
+      "source_relative": "drlib/src/interface/io.rs",
+      "destination": "crates/drlib/src/interface/io.rs",
+      "source_sha256": "fc1f468e899d3bd529d7a622d912b72f5a45f3a4564a0a775d8a16df700a195b",
+      "integrated_sha256": "8bc3ccd7c1285b5e63a03e6f0307960bf583e31661dd4cc9b0794109ba2ecb84"
+    },
+    {
+      "source_relative": "drlib/src/kernel/aut.rs",
+      "destination": "crates/drlib/src/kernel/aut.rs",
+      "source_sha256": "ae8f248467c40351c1033893e81ce4e89357dd2241c97e766a162408ae350a55",
+      "integrated_sha256": "21da3dead1d27c256fc33edb42a195ef0b0d0a13f588d3cffe6aa2be3d0240b2"
+    },
+    {
+      "source_relative": "drlib/src/kernel/graph.rs",
+      "destination": "crates/drlib/src/kernel/graph.rs",
+      "source_sha256": "8a778dd1fb332e34723ac7be998d0f71cbad26ac2442db0bdb3201e803b7b746",
+      "integrated_sha256": "7dc6fd223077293db24e5ddc6a5e71d4a007b5e8eea342458879f1b0aba577fa"
+    },
+    {
+      "source_relative": "drlib/src/kernel/perm.rs",
+      "destination": "crates/drlib/src/kernel/perm.rs",
+      "source_sha256": "bf29beac974e57f509d5057fbc397ce03f98f39204a4ff54c62ace16ad0425c8",
+      "integrated_sha256": "e5cf55b803a4f3947a0c3c6ec11eef62d980831067235d433f420c3a1726f4a9"
+    },
+    {
+      "source_relative": "drlib/src/lib.rs",
+      "destination": "crates/drlib/src/lib.rs",
+      "source_sha256": "864bce2a7e01ff2c23b5a526178d30428d29278e3fc45f1a33744e43040a0291",
+      "integrated_sha256": "98ded4d36d8a223760ce48d2417b390bc88af9cc7471a9d7e62ebb0e886c0c8d"
+    },
+    {
+      "source_relative": "drlib/src/search/config.rs",
+      "destination": "crates/drlib/src/search/config.rs",
+      "source_sha256": "f952896d535bad4fc232612336698cf32607ac5126c01f6634024db434d24b96",
+      "integrated_sha256": "6937ab501292f31b35eb3ea32f6ebb36668ae439baf7a66aab2c302afbebc670"
+    },
+    {
+      "source_relative": "drlib/src/search/coset.rs",
+      "destination": "crates/drlib/src/search/coset.rs",
+      "source_sha256": "091dc93d454a5fe9f0c207921c6423832dc3140d4bcaf75654f7faec6fca67b4",
+      "integrated_sha256": "e55ae2506a7081120676428be099fd53d67eae9ebcbdfb224fd1a346e7a3ca13"
+    },
+    {
+      "source_relative": "drlib/src/search/dpll.rs",
+      "destination": "crates/drlib/src/search/dpll.rs",
+      "source_sha256": "5bf3b62470255a6208d59aaa79345d3a339a343fb318d245a0280c168dd4f45f",
+      "integrated_sha256": "9567d2d61345c1e4da8037f2383d3bdba80c7f45af2bab3979198fc96616010b"
+    },
+    {
+      "source_relative": "drlib/src/search/gprofile.rs",
+      "destination": "crates/drlib/src/search/gprofile.rs",
+      "source_sha256": "12b4e0e0c20b9ca6f3a3c59d15b0b5c11d90fee9f51e6b041960eaa19ec9abb3",
+      "integrated_sha256": "63522200fad69daa1638e3bf5d8f28ac86a2acf735b72ce43b24c2f56fd29d70"
+    },
+    {
+      "source_relative": "drlib/src/search/groups.rs",
+      "destination": "crates/drlib/src/search/groups.rs",
+      "source_sha256": "0d4b86ba6a543233b13f2c003c607165a8ed6295a517497f58ff509e5dc13f8e",
+      "integrated_sha256": "e7d93924c500b3b7957fe90ce31e422994d234f8f736eac855584c913d5c8f3b"
+    },
+    {
+      "source_relative": "drlib/src/search/scan.rs",
+      "destination": "crates/drlib/src/search/scan.rs",
+      "source_sha256": "6255410e6f4494ef397fe9c7f97d08983dc43fa3bbf6dd23fa90a8ec1572ed6e",
+      "integrated_sha256": "f5fb009c3c2e57390897839844b96793f4aa0f502af04d56fd388ff724fb1355"
+    },
+    {
+      "source_relative": "drlib/src/theory/analyse.rs",
+      "destination": "crates/drlib/src/theory/analyse.rs",
+      "source_sha256": "ca231d6c1abea4b51126c724e602c053145e260e9e45734c79d2f443a4b15250",
+      "integrated_sha256": "ba3ca305607a17d0809b61ead263598e73498c5490519cc570c24031d21008d7"
+    },
+    {
+      "source_relative": "drlib/src/theory/category.rs",
+      "destination": "crates/drlib/src/theory/category.rs",
+      "source_sha256": "b9c5c691958491d8985c60442e74742efada8f31bcb4af783ea2e38d96eeac7f",
+      "integrated_sha256": "d4268fc9466926b40166ca596c33e75c4e6f1bc16c4730901e8b9804e48d1d2e"
+    },
+    {
+      "source_relative": "drlib/src/theory/copies.rs",
+      "destination": "crates/drlib/src/theory/copies.rs",
+      "source_sha256": "4508c8e559a70478fdc2d00aacde7379a30a120e855077649c851779d3958aca",
+      "integrated_sha256": "a07fd690bd7425b6675773ca5c38e77b495fd089817bd5ea6b0f1407bb766272"
+    },
+    {
+      "source_relative": "drlib/src/theory/joint.rs",
+      "destination": "crates/drlib/src/theory/joint.rs",
+      "source_sha256": "1ed409efbc6e55ac4299bc21f781486f0c5b8dc2418d9b248835c41af6d1b5d9",
+      "integrated_sha256": "54ce9148a1b12656fdde0431749f886b68b24d2e26e5ccab4af26ac7f1a58961"
+    },
+    {
+      "source_relative": "drlib/src/theory/tuple_orbits.rs",
+      "destination": "crates/drlib/src/theory/tuple_orbits.rs",
+      "source_sha256": "14a09ed07b4a9ee5b2b7f75c32c9517982b6009a58a5fa2ca103c7e38e61cd32",
+      "integrated_sha256": "d774a5c5dcad36f235cda730a180b353347aae758e6566cb371696889e4ea089"
+    },
+    {
+      "source_relative": "drlib/src/theory/types.rs",
+      "destination": "crates/drlib/src/theory/types.rs",
+      "source_sha256": "f3e02edb8c50c2182e98ef0e11635c758162448cf485af6a3ed8cc1324b1fab8",
+      "integrated_sha256": "d6f27456886021b2f4853a4c39aae594a30717323365892acd6465b7511f7ad5"
+    },
+    {
+      "source_relative": "condense/Cargo.toml",
+      "destination": "crates/condense/Cargo.toml",
+      "source_sha256": "f77554c6e4c342ceca77bab44c5ebfe678510f7e00c8a9bdd46258d2be601516",
+      "integrated_sha256": "919962ce90d5437d60e0b8a2706e32a51e8ad4e8ea7382d6377613c30aac0e72"
+    },
+    {
+      "source_relative": "condense/src/lib.rs",
+      "destination": "crates/condense/src/lib.rs",
+      "source_sha256": "4093230531bcd63c19c0dc42811e9c1bf7835df38d0d6867b45245acddb7b5e7",
+      "integrated_sha256": "5d9f0ed3d5bdd7fc64d741fc4d496b49c1144e3da956a09de16ccab39bc727bd"
+    },
+    {
+      "source_relative": "condense/src/main.rs",
+      "destination": "crates/condense/src/main.rs",
+      "source_sha256": "7e77aa401645ac1b7f8bc312605f7c39f6ac6ba733bf39950b0bfdf8e98d9932",
+      "integrated_sha256": "817caabe72ae8c60ab1e0e15e788f5d404f764e76164a1216bac89bb9cef25cd"
+    },
+    {
+      "source_relative": "condense/src/realize/graph.rs",
+      "destination": "crates/condense/src/realize/graph.rs",
+      "source_sha256": "19cde290d6b4f6298401aadfac709f3afdf4eb4f47b5a838a4c4ea9c0afb8fe9",
+      "integrated_sha256": "059bf0804a023e92b75c008a45db12932fa1a3d61a1d30402dd4fee3c0088433"
+    },
+    {
+      "source_relative": "condense/src/realize/mod.rs",
+      "destination": "crates/condense/src/realize/mod.rs",
+      "source_sha256": "671d5c40e552a22873a5747fd409ce18b9dab7d841b22e12ab7822f254b3079d",
+      "integrated_sha256": "671d5c40e552a22873a5747fd409ce18b9dab7d841b22e12ab7822f254b3079d"
+    },
+    {
+      "source_relative": "condense/src/realize/native_engine.rs",
+      "destination": "crates/condense/src/realize/native_engine.rs",
+      "source_sha256": "0d881d52b441d3fa9bb329d98dc0a36a415752ae882365574ca20e877f83bb90",
+      "integrated_sha256": "0d881d52b441d3fa9bb329d98dc0a36a415752ae882365574ca20e877f83bb90"
+    },
+    {
+      "source_relative": "condense/src/realize/realization.rs",
+      "destination": "crates/condense/src/realize/realization.rs",
+      "source_sha256": "5dd9d6d31b8aedb4ef76d7031f7629fb5e9d6c9f32802af96efbb44d9411c61c",
+      "integrated_sha256": "5dd9d6d31b8aedb4ef76d7031f7629fb5e9d6c9f32802af96efbb44d9411c61c"
+    },
+    {
+      "source_relative": "condense/src/realize/realization_type.rs",
+      "destination": "crates/condense/src/realize/realization_type.rs",
+      "source_sha256": "70a478cd490bea1a812104a3221fb06023f16549d93e3e7a828fecd563f43037",
+      "integrated_sha256": "70a478cd490bea1a812104a3221fb06023f16549d93e3e7a828fecd563f43037"
+    }
+  ],
+  "adaptations": [
+    "Workspace-local path dependencies and publish=false.",
+    "Caylex facade, graph/group adapters and CLI routes are new code.",
+    "Imported sources formatted with rustfmt.",
+    "FiniteGraph graph6 decoding corrected to standard column order.",
+    "Native graph6 boundary now rejects malformed alphabet, lengths and padding before allocation.",
+    "V5: compatibility PermGroup uses Caylex BSGS for membership, stabilizers and bounded enumeration; explicit legacy style allowances retained.",
+    "Strict rejection of non-canonical graph6 headers in all three models.",
+    "2026-11-09: expose analyse/profile/joint argument fields for Caylex-backed CLI adapters; original CLI remains available.",
+    "V6: native graph automorphisms/canonical forms and tuple stabilizer caches use Caylex; the hashed-trace graph search and standalone Sims tuple filter were removed. MIT workspace metadata inherited; original notices retained.",
+    "0.6.1 review: add complete colored canonical objects and reject lossy legacy colored projections; distinguish automorphism subgroup inclusion from exact full-group verification.",
+    "0.6.1 review: native stream/geng scan workers inherit captured resource contexts; known budget failures cross legacy infallible calls as Result errors and owned geng children are reaped on failure."
+  ],
+  "original_project_modified": false,
+  "source_readme_sha256": "137b81944f9dde0c542a33dc22779a008c911c2a0109246140f09200a74abab2"
+}
