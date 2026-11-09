@@ -2,7 +2,7 @@
 mod colored;
 pub use colored::{ColoredDigraph, ColoredDigraphTransporter};
 pub const CANONICAL_CODE_VERSION: u32 = 5;
-use caylex_backtrack::{Partition, RefinementContext, Refiner, Side, canonical_search};
+use caylex_backtrack::{Partition, RefinementContext, Refiner, Side};
 pub use caylex_backtrack::{RBase, SearchConfig, SearchStats};
 use caylex_bsgs::PermutationGroup;
 use caylex_core::{Error, Result, validate_degree};
@@ -267,6 +267,22 @@ impl Graph {
     pub fn analyze(&self, config: SearchConfig) -> Result<GraphResult> {
         analyze(self.degree(), self, config)
     }
+    /// Seed the common search with a known subgroup of the graph automorphisms.
+    /// Every seed is checked; completeness of the supplied subgroup is not assumed.
+    pub fn analyze_with_automorphisms(
+        &self,
+        group: &PermutationGroup,
+        config: SearchConfig,
+    ) -> Result<GraphResult> {
+        if group.degree() != self.degree() {
+            return Err(Error::DegreeMismatch {
+                expected: self.degree(),
+                actual: group.degree(),
+            });
+        }
+        let seeds: Vec<_> = group.generators().cloned().collect();
+        analyze_seeded(self.degree(), self, config, &seeds)
+    }
     pub fn isomorphism_to(
         &self,
         other: &Self,
@@ -277,6 +293,7 @@ impl Graph {
         {
             return Ok(None);
         }
+        let _scope = caylex_core::ResourceScope::enter(config.resource_limits())?;
         let left = self.analyze(config)?;
         let right = other.analyze(config)?;
         if left.canonical_code != right.canonical_code {
@@ -384,7 +401,17 @@ pub struct GraphResult {
     pub rbase: RBase,
 }
 fn analyze(degree: usize, refiner: &dyn Refiner, config: SearchConfig) -> Result<GraphResult> {
-    let raw = canonical_search(degree, &[refiner], config)?;
+    analyze_seeded(degree, refiner, config, &[])
+}
+fn analyze_seeded(
+    degree: usize,
+    refiner: &dyn Refiner,
+    config: SearchConfig,
+    seeds: &[Permutation],
+) -> Result<GraphResult> {
+    let scope = caylex_core::ResourceScope::enter(config.resource_limits())?;
+    let raw =
+        caylex_backtrack::canonical_search_with_generators(degree, &[refiner], config, seeds)?;
     // One BSGS construction, after the search. The first branch supplies its base.
     let automorphisms = PermutationGroup::with_base(degree, raw.generators, &raw.rbase.points)?;
     let mut images = vec![0; degree];
@@ -396,14 +423,8 @@ fn analyze(degree: usize, refiner: &dyn Refiner, config: SearchConfig) -> Result
     stats.peak_memory_bytes = stats
         .peak_memory_bytes
         .max(refiner.memory_bytes() + automorphisms.storage_bytes_lower_bound());
-    if let Some(limit_bytes) = config.memory_limit_bytes {
-        if stats.peak_memory_bytes > limit_bytes {
-            return Err(Error::MemoryLimit {
-                used_bytes: stats.peak_memory_bytes,
-                limit_bytes,
-            });
-        }
-    }
+    caylex_core::resources::checkpoint()?;
+    stats.elapsed_ns = scope.elapsed_ns();
     Ok(GraphResult {
         automorphisms,
         canonical_label: Permutation::new(images)?,

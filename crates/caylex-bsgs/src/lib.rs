@@ -1,6 +1,7 @@
 //! Incremental deterministic Schreier–Sims. Trees and checked relations survive
 //! insertion; inverse edges are used for BFS, not duplicated in the SGS.
 mod slp;
+use caylex_core::resources::checkpoint;
 use caylex_core::{Error, GroupOrder, Result, validate_degree};
 use caylex_permutation::Permutation;
 pub use slp::{InputGeneratorSlp, SlpInstruction};
@@ -171,9 +172,9 @@ impl Level {
             self.orbit.push(image);
         }
     }
-    fn add_generator(&mut self, id: GeneratorId, arena: &GeneratorArena) -> bool {
+    fn add_generator(&mut self, id: GeneratorId, arena: &GeneratorArena) -> Result<bool> {
         if self.generators.contains(&id) || self.generators.contains(&arena.inverse(id)) {
-            return false;
+            return Ok(false);
         }
         let old_len = self.orbit.len();
         self.generators.push(id);
@@ -181,12 +182,18 @@ impl Level {
         // Old points need only the newly added edges. Old representatives remain
         // unchanged, which is essential for keeping already checked relations.
         for i in 0..old_len {
+            if i & 255 == 0 {
+                checkpoint()?;
+            }
             let point = self.orbit[i];
             self.discover(point, id, arena);
             self.discover(point, arena.inverse(id), arena);
         }
         let mut head = old_len;
         while head < self.orbit.len() {
+            if head & 255 == 0 {
+                checkpoint()?;
+            }
             let point = self.orbit[head];
             for j in 0..self.generators.len() {
                 let id = self.generators[j];
@@ -195,7 +202,7 @@ impl Level {
             }
             head += 1;
         }
-        true
+        Ok(true)
     }
     fn contains(&self, point: u32) -> bool {
         self.parent[point as usize] != u32::MAX
@@ -544,6 +551,8 @@ pub struct BuildStats {
     pub known_order_early_exits: u64,
     pub adjacent_base_swaps: u64,
     pub base_swap_candidates: u64,
+    pub jerrum_filters: u64,
+    pub generators_removed: u64,
 }
 #[derive(Clone, Debug, Default)]
 pub struct MembershipWorkspace {
@@ -591,6 +600,18 @@ impl RegularCyclic {
     }
 }
 impl PermutationGroup {
+    pub fn with_resource_limits(
+        degree: usize,
+        generators: Vec<Permutation>,
+        prefix: &[u32],
+        options: BuildOptions,
+        limits: caylex_core::ResourceLimits,
+    ) -> Result<Self> {
+        let _scope = caylex_core::ResourceScope::enter(limits)?;
+        let group = Self::with_base_and_options(degree, generators, prefix, options)?;
+        checkpoint()?;
+        Ok(group)
+    }
     pub fn new(degree: usize, generators: Vec<Permutation>) -> Result<Self> {
         Self::with_base(degree, generators, &[])
     }
@@ -641,7 +662,9 @@ impl PermutationGroup {
         options: BuildOptions,
     ) -> Result<Self> {
         let mut group = Self::empty(degree, prefix, options, Arc::new(GeneratorArena::default()))?;
+        checkpoint()?;
         for p in generators {
+            checkpoint()?;
             group.validate_permutation(&p)?;
             let identity = p.is_identity();
             let id = Arc::make_mut(&mut group.arena).insert(p, group.inputs.len());
@@ -654,6 +677,9 @@ impl PermutationGroup {
             }
         }
         let mut seeds = group.original.clone();
+        if seeds.len() > degree.saturating_sub(1) {
+            seeds = group.filter_ids(&seeds)?;
+        }
         seeds.sort_by_key(|&id| {
             let p = group.arena.get(id);
             (
@@ -669,10 +695,11 @@ impl PermutationGroup {
         let mut sift_points = Vec::with_capacity(degree);
         let mut word = Vec::new();
         for id in seeds {
+            checkpoint()?;
             group.seed_with_scratch(id, true, &mut residue, &mut sift_points, &mut word)?;
         }
         group.close(None)?;
-        group.finish_storage();
+        group.finish_storage()?;
         Ok(group)
     }
     fn validate_permutation(&self, p: &Permutation) -> Result<()> {
@@ -735,7 +762,7 @@ impl PermutationGroup {
             }
             let root = Arc::make_mut(&mut self.levels[start]);
             let old_len = root.orbit.len();
-            root.add_generator(id, &self.arena);
+            root.add_generator(id, &self.arena)?;
             if root.orbit.len() != old_len {
                 self.stats.orbit_extensions += 1;
             }
@@ -813,7 +840,7 @@ impl PermutationGroup {
         for i in first..=depth {
             let level = Arc::make_mut(&mut self.levels[i]);
             let old_len = level.orbit.len();
-            level.add_generator(id, &self.arena);
+            level.add_generator(id, &self.arena)?;
             if level.orbit.len() != old_len {
                 self.stats.orbit_extensions += 1;
             }
@@ -905,6 +932,7 @@ impl PermutationGroup {
         let mut checked_extensions = None;
         let mut commuting: Vec<Vec<Option<(usize, bool)>>> = Vec::new();
         loop {
+            checkpoint()?;
             if let Some(order) = known_order {
                 if checked_extensions != Some(self.stats.orbit_extensions) {
                     checked_extensions = Some(self.stats.orbit_extensions);
@@ -1020,7 +1048,7 @@ impl PermutationGroup {
         if grew {
             self.close(None)?;
         }
-        self.finish_storage();
+        self.finish_storage()?;
         Ok(grew)
     }
     pub fn degree(&self) -> usize {
@@ -1085,7 +1113,7 @@ impl PermutationGroup {
         }
         let mut level = Level::new(self.degree, point);
         for &id in &self.original {
-            level.add_generator(id, &self.arena);
+            level.add_generator(id, &self.arena)?;
         }
         Ok(level.orbit)
     }
@@ -1098,11 +1126,12 @@ impl PermutationGroup {
         }
         let mut group = self.clone();
         group.swap_adjacent_base(index, true)?;
-        group.finish_storage();
+        group.finish_storage()?;
         Ok(group)
     }
 
     fn swap_adjacent_base(&mut self, index: usize, grow_caches: bool) -> Result<()> {
+        checkpoint()?;
         let a = self.base[index];
         let b = self.base[index + 1];
         let old = Arc::clone(&self.levels[index]);
@@ -1112,7 +1141,7 @@ impl PermutationGroup {
         } else {
             let mut level = Level::new(self.degree, b);
             for &id in &old.generators {
-                level.add_generator(id, &self.arena);
+                level.add_generator(id, &self.arena)?;
             }
             Some(level)
         };
@@ -1133,7 +1162,7 @@ impl PermutationGroup {
             .find(|l| !l.generators.is_empty())
         {
             for &id in &lower.generators {
-                bottom.add_generator(id, &self.arena);
+                bottom.add_generator(id, &self.arena)?;
             }
         }
         for &id in &old.generators {
@@ -1142,13 +1171,14 @@ impl PermutationGroup {
             }
             let imgs = self.arena.get(id).images();
             if imgs[b as usize] == b && !bottom.contains(imgs[a as usize]) {
-                bottom.add_generator(id, &self.arena);
+                bottom.add_generator(id, &self.arena)?;
             }
         }
         let mut residue = Vec::with_capacity(self.degree);
         let mut path = Vec::new();
         let mut word = Vec::new();
         for &point in &old.orbit {
+            checkpoint()?;
             if bottom.orbit.len() == target {
                 break;
             }
@@ -1190,7 +1220,7 @@ impl PermutationGroup {
                 let expression = arena.word_expression(&word);
                 arena.insert_new(Permutation::new(residue.clone())?, hash, expression)
             };
-            bottom.add_generator(generator, &self.arena);
+            bottom.add_generator(generator, &self.arena)?;
             self.stats.orbit_extensions += 1;
             self.stats.inserted_residues += 1;
             if !self.strong.contains(&generator)
@@ -1256,7 +1286,7 @@ impl PermutationGroup {
     pub fn rebased(&self, prefix: &[u32]) -> Result<Self> {
         let mut group = self.rebased_raw(prefix)?;
         group.refresh_caches_where(true);
-        group.finish_storage();
+        group.finish_storage()?;
         Ok(group)
     }
     fn rebased_raw(&self, prefix: &[u32]) -> Result<Self> {
@@ -1313,14 +1343,16 @@ impl PermutationGroup {
         g.base.drain(..points.len());
         g.levels.drain(..points.len());
         g.refresh_caches_where(true);
-        g.finish_storage();
+        g.finish_storage()?;
         Ok(g)
     }
     pub fn verify(&self) -> Result<VerificationReport> {
+        checkpoint()?;
         let mut relations = 0;
         let mut transversal = Vec::new();
         let mut path = Vec::new();
         for (i, l) in self.levels.iter().enumerate() {
+            checkpoint()?;
             if l.base != self.base[i] {
                 return Err(Error::Verification("base mismatch".into()));
             }
@@ -1331,7 +1363,7 @@ impl PermutationGroup {
                         "generator moves an earlier base point".into(),
                     ));
                 }
-                rebuilt.add_generator(id, &self.arena);
+                rebuilt.add_generator(id, &self.arena)?;
             }
             // Incremental tree paths need not equal a fresh BFS's paths. Audit
             // every edge and orbit instead of assuming identical representatives.
@@ -1418,8 +1450,52 @@ impl PermutationGroup {
                 .sum::<usize>()
     }
 
-    fn finish_storage(&mut self) {
+    fn filter_ids(&mut self, ids: &[GeneratorId]) -> Result<Vec<GeneratorId>> {
+        let generators: Vec<_> = ids.iter().map(|&id| self.arena.get(id).clone()).collect();
+        let roots: Vec<_> = ids.iter().map(|id| self.arena.expressions[id.0]).collect();
+        let arena = Arc::make_mut(&mut self.arena);
+        let reduced = jerrum_with_recipes(self.degree, &generators, &roots, &mut arena.recipes)?;
+        let mut result = Vec::with_capacity(reduced.len());
+        for (p, expression) in reduced {
+            let (hash, existing) = arena.find_images(p.images());
+            result.push(existing.unwrap_or_else(|| arena.insert_new(p, hash, expression)));
+        }
+        self.stats.jerrum_filters += 1;
+        self.stats.generators_removed += ids.len().saturating_sub(result.len()) as u64;
+        Ok(result)
+    }
+    fn finish_storage(&mut self) -> Result<()> {
+        checkpoint()?;
+        // Reduce complete level subgroups independently. Products retain their
+        // input SLP lineage. Rebuild only oversized levels, never the chain.
+        for i in 0..self.levels.len() {
+            if self.levels[i].generators.len() > self.degree.saturating_sub(i + 1) {
+                let ids = self.levels[i].generators.clone();
+                let ids = self.filter_ids(&ids)?;
+                let mut level = Level::new(self.degree, self.base[i]);
+                for id in ids {
+                    level.add_generator(id, &self.arena)?;
+                }
+                if level.orbit.len() != self.levels[i].orbit.len() {
+                    return Err(Error::Verification("filter changed the level orbit".into()));
+                }
+                level.checked.fill(level.orbit.len());
+                self.levels[i] = Arc::new(level);
+                self.stats.level_allocations += 1;
+            }
+        }
+        // A base swap may retire generators. All surviving tree edge labels
+        // belong to the level generating lists, including inverse orientations.
+        self.strong.clear();
+        for level in &self.levels {
+            for &id in &level.generators {
+                if !self.strong.contains(&id) && !self.strong.contains(&self.arena.inverse(id)) {
+                    self.strong.push(id);
+                }
+            }
+        }
         for level in &mut self.levels {
+            checkpoint()?;
             if !level.cache.forward.is_empty() {
                 Arc::make_mut(level).compact_cache();
             }
@@ -1476,6 +1552,7 @@ impl PermutationGroup {
                     None
                 });
         }
+        Ok(())
     }
     pub fn retained_transversal_bytes(&self) -> usize {
         self.levels.iter().map(|l| l.cache.bytes()).sum()
@@ -1647,6 +1724,7 @@ impl PermutationGroup {
     /// indices (`+k` for `strong_generators()[k - 1]`, `-k` for its inverse).
     /// Returns `Ok(None)` if `p` is not in the group.
     pub fn factorize(&self, p: &Permutation) -> Result<Option<Vec<isize>>> {
+        checkpoint()?;
         self.validate_permutation(p)?;
         if p.is_identity() {
             return Ok(Some(vec![]));
@@ -1713,12 +1791,14 @@ impl PermutationGroup {
             let id = if lit < 0 { self.arena.inverse(id) } else { id };
             roots.push(self.arena.expressions[id.0]);
         }
-        Ok(Some(InputGeneratorSlp::extract_chain(
+        let slp = InputGeneratorSlp::extract_chain(
             &self.arena.recipes,
             &roots,
             self.degree,
             self.inputs.len(),
-        )))
+        );
+        checkpoint()?;
+        Ok(Some(slp))
     }
 
     /// Evaluate an `InputGeneratorSlp` against this group's `input_generators()`.
@@ -1797,7 +1877,7 @@ impl PermutationGroup {
             }
             let mut orbit_level = Level::new(self.degree, cur_pt);
             for &id in &stab_level.generators {
-                orbit_level.add_generator(id, &current.arena);
+                orbit_level.add_generator(id, &current.arena)?;
             }
             let min_pt = *orbit_level.orbit.iter().min().expect("nonempty orbit");
             if min_pt != cur_pt {
@@ -2271,6 +2351,22 @@ impl PrefixSifter {
 /// Reduce any generating set on `0..degree` to at most `degree - 1` generators
 /// using Jerrum's (1986) acyclic forest filter while preserving the generated group.
 pub fn jerrum_filter(degree: usize, generators: &[Permutation]) -> Result<Vec<Permutation>> {
+    let mut recipes: Vec<_> = (0..generators.len()).map(SlpInstruction::Input).collect();
+    let roots: Vec<_> = (0..generators.len()).collect();
+    Ok(
+        jerrum_with_recipes(degree, generators, &roots, &mut recipes)?
+            .into_iter()
+            .map(|(p, _)| p)
+            .collect(),
+    )
+}
+
+fn jerrum_with_recipes(
+    degree: usize,
+    generators: &[Permutation],
+    roots: &[usize],
+    recipes: &mut Vec<SlpInstruction>,
+) -> Result<Vec<(Permutation, usize)>> {
     validate_degree(degree)?;
     for p in generators {
         if p.degree() != degree {
@@ -2290,6 +2386,8 @@ pub fn jerrum_filter(degree: usize, generators: &[Permutation]) -> Result<Vec<Pe
         perm: Permutation,
         inv: Permutation,
         active: bool,
+        expression: usize,
+        inverse_expression: usize,
     }
     let mut edges: Vec<ForestEdge> = Vec::with_capacity(degree.saturating_sub(1));
     let mut adj: Vec<Vec<(usize, usize)>> = vec![Vec::new(); degree];
@@ -2297,9 +2395,12 @@ pub fn jerrum_filter(degree: usize, generators: &[Permutation]) -> Result<Vec<Pe
     let mut parent_edge = vec![usize::MAX; degree];
     let mut queue = Vec::with_capacity(degree);
 
-    for generator in generators {
+    for (generator, &root) in generators.iter().zip(roots) {
+        checkpoint()?;
         let mut current = generator.clone();
+        let mut expression = root;
         while let Some(u32_pt) = current.first_moved_point() {
+            checkpoint()?;
             let u = u32_pt as usize;
             let v = current.images()[u] as usize;
             debug_assert!(u < v);
@@ -2327,12 +2428,16 @@ pub fn jerrum_filter(degree: usize, generators: &[Permutation]) -> Result<Vec<Pe
             if parent_vertex[v] == usize::MAX {
                 let eid = edges.len();
                 let inv = current.inverse();
+                let inverse_expression = recipes.len();
+                recipes.push(SlpInstruction::Inverse(expression));
                 edges.push(ForestEdge {
                     u,
                     v,
                     perm: current,
                     inv,
                     active: true,
+                    expression,
+                    inverse_expression,
                 });
                 adj[u].push((v, eid));
                 adj[v].push((u, eid));
@@ -2357,25 +2462,36 @@ pub fn jerrum_filter(degree: usize, generators: &[Permutation]) -> Result<Vec<Pe
                 .min_by_key(|&(_, &vx)| vx)
                 .unwrap();
             let current_inv = current.inverse();
+            let current_inv_expression = recipes.len();
+            recipes.push(SlpInstruction::Inverse(expression));
+            let mut h_expression = recipes.len();
+            recipes.push(SlpInstruction::Identity);
             let mut h_images: Vec<u32> = (0..degree as u32).collect();
             for step in 0..=k {
                 let idx = (min_idx + step) % (k + 1);
                 let next_idx = (min_idx + step + 1) % (k + 1);
                 let from = path_vertices[idx];
                 let to = path_vertices[next_idx];
+                let step_expression;
                 if idx < k {
                     let edge = &edges[path_edges[idx]];
                     if from == edge.u && to == edge.v {
                         multiply_images(&mut h_images, &edge.perm);
+                        step_expression = edge.expression;
                     } else {
                         multiply_images(&mut h_images, &edge.inv);
+                        step_expression = edge.inverse_expression;
                     }
                 } else {
                     // Closing edge from p_k = v to p_0 = u uses current^-1.
                     debug_assert_eq!(from, v);
                     debug_assert_eq!(to, u);
                     multiply_images(&mut h_images, &current_inv);
+                    step_expression = current_inv_expression;
                 }
+                let next = recipes.len();
+                recipes.push(SlpInstruction::Compose(h_expression, step_expression));
+                h_expression = next;
             }
             if min_idx > 0 {
                 let drop_eid = path_edges[min_idx - 1];
@@ -2388,16 +2504,22 @@ pub fn jerrum_filter(degree: usize, generators: &[Permutation]) -> Result<Vec<Pe
                     perm: current,
                     inv: current_inv,
                     active: true,
+                    expression,
+                    inverse_expression: current_inv_expression,
                 });
                 adj[u].push((v, eid));
                 adj[v].push((u, eid));
             }
             current = Permutation::new(h_images)?;
+            expression = h_expression;
         }
     }
     let mut active_edges: Vec<&ForestEdge> = edges.iter().filter(|e| e.active).collect();
     active_edges.sort_by_key(|e| (e.u, e.v));
-    Ok(active_edges.into_iter().map(|e| e.perm.clone()).collect())
+    Ok(active_edges
+        .into_iter()
+        .map(|e| (e.perm.clone(), e.expression))
+        .collect())
 }
 
 /// Right coset `G * representative` of a permutation group `G`, equipped with
@@ -2424,6 +2546,7 @@ impl RightCoset {
         let mut path = Vec::new();
         let mut depth = 0usize;
         for point in 0..n as u32 {
+            checkpoint()?;
             while depth < current.levels.len()
                 && current.levels[depth].orbit.len() == 1
                 && current.levels[depth].base != point

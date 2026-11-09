@@ -141,10 +141,14 @@ fn coset_shortcut_keeps_canonical_result_and_needs_only_ten_leaves() {
         })
         .unwrap();
     assert_eq!(fast.stats.leaves, 10);
-    assert_eq!(old.stats.leaves, 38);
+    // Multi-level prefix closure now also prunes the old 38-leaf path.
+    assert!(old.stats.leaves <= 38);
+    assert!(fast.stats.leaves <= old.stats.leaves);
+    assert!(old.stats.prefix_closure_products > 0);
     assert!(fast.stats.coset_returns > 0);
     assert_eq!(fast.canonical_code, old.canonical_code);
     assert_eq!(fast.automorphisms.order(), old.automorphisms.order());
+    assert_eq!(fast.automorphisms.order().to_u128(), Some(3_628_800));
 }
 #[test]
 fn cyclic_coordinates_survive_conjugation_and_cache_compaction_survives_growth() {

@@ -17,7 +17,7 @@ pub use caylex_bsgs::{
     BuildOptions, BuildStats, InputGeneratorSlp, MembershipWorkspace, PermutationGroup,
     PrefixSifter, RightCoset, SlpInstruction, VerificationReport, jerrum_filter,
 };
-pub use caylex_core::{ENGINE_VERSION, Error, GroupOrder, Result};
+pub use caylex_core::{ENGINE_VERSION, Error, GroupOrder, ResourceLimits, ResourceScope, Result};
 pub use caylex_graph::{
     CANONICAL_CODE_VERSION, ColoredDigraph, ColoredDigraphTransporter, Graph, GraphResult,
     GraphTransporter, SearchConfig, SearchStats, analyze_parallel,

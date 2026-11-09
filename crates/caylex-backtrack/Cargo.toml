@@ -1,4 +1,10 @@
 [package]
+description = "Exact-trace partition refinement and backtracking search"
+readme = "../../README.md"
+categories.workspace = true
+keywords.workspace = true
+authors.workspace = true
+license.workspace = true
 name = "caylex-backtrack"
 version.workspace = true
 edition.workspace = true

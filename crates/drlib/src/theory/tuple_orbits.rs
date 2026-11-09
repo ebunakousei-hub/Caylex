@@ -17,189 +17,53 @@
 //! stabilizer are extended.  This is `Emb(A, B)/G`, the level `O_{B,G}(A)` of
 //! the orbit presheaf, computed without `Emb(A, B)` itself.
 
+use super::graph::{BitIter, Graph};
+use super::perm::Perm;
+use caylex_bsgs::PermutationGroup;
+use caylex_permutation::Permutation;
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use super::graph::{BitIter, Graph};
-use super::perm::{Perm, inverse};
-
-const NONE: u32 = u32::MAX;
-
-/// Online Sims (Jerrum) filter keeping a small generating set for a subgroup.
-struct SimsFilter {
-    n: usize,
-    inv_table: Vec<Option<Perm>>,
-    gens: Vec<Perm>,
-}
-
-impl SimsFilter {
-    fn new(n: usize) -> Self {
-        SimsFilter {
-            n,
-            inv_table: vec![None; n * n],
-            gens: Vec::new(),
-        }
-    }
-
-    fn insert(&mut self, mut h: Perm) {
-        let n = self.n;
-        for i in 0..n {
-            let j = h[i] as usize;
-            if j != i {
-                let idx = i * n + j;
-                if let Some(ref inv_g) = self.inv_table[idx] {
-                    for x in h.iter_mut() {
-                        *x = inv_g[*x as usize];
-                    }
-                } else {
-                    self.inv_table[idx] = Some(inverse(&h));
-                    self.gens.push(h);
-                    return;
-                }
-            }
-        }
-    }
-}
-
 struct Node {
-    /// Generators and their inverses (the stabilizer of the prefix).
-    gens: Vec<Perm>,
-    inv: Vec<Perm>,
-    /// Smallest point of the orbit of each point.
+    group: PermutationGroup,
     min: Vec<u32>,
-    /// Parent point in the BFS tree from the orbit minimum (`NONE` at roots).
-    par: Vec<u32>,
-    /// Schreier vector rooted at the orbit minima: `x = gens[via[x]](par[x])`,
-    /// so `inv[via[x]]` moves `x` one step towards the minimum.
-    via: Vec<u32>,
+    transports: RefCell<HashMap<u32, Permutation>>,
 }
-
 impl Node {
-    fn new(n: usize, gens: Vec<Perm>) -> Node {
-        let inv: Vec<Perm> = gens.iter().map(|g| inverse(g)).collect();
-        let mut min = vec![NONE; n];
-        let mut par = vec![NONE; n];
-        let mut via = vec![NONE; n];
-        let mut queue = Vec::with_capacity(n);
-        for r in 0..n {
-            if min[r] != NONE {
-                continue;
-            }
-            // points are visited in increasing order: `r` is the minimum of its orbit
-            min[r] = r as u32;
-            queue.clear();
-            queue.push(r as u32);
-            let mut i = 0;
-            while i < queue.len() {
-                let x = queue[i];
-                i += 1;
-                for (gi, g) in gens.iter().enumerate() {
-                    let y = g[x as usize];
-                    if min[y as usize] == NONE {
-                        min[y as usize] = r as u32;
-                        par[y as usize] = x;
-                        via[y as usize] = gi as u32;
-                        queue.push(y);
-                    }
-                }
+    fn new(group: PermutationGroup) -> Self {
+        let mut min = vec![0; group.degree()];
+        for orbit in group.orbits() {
+            for &v in &orbit {
+                min[v as usize] = orbit[0];
             }
         }
-        Node {
-            gens,
-            inv,
+        Self {
+            group,
             min,
-            par,
-            via,
+            transports: RefCell::new(HashMap::new()),
         }
     }
-
-    /// Generators of the point stabilizer of `m` (an orbit minimum), computed
-    /// via Schreier's lemma and filtered online with [`SimsFilter`].
-    fn stabilizer_gens(&self, n: usize, m: u32) -> Vec<Perm> {
-        if self.gens.is_empty() {
-            return Vec::new();
+    fn move_to_min(&self, tuple: &mut [u32], i: usize) -> caylex_core::Result<()> {
+        let point = tuple[i];
+        if point as usize >= self.group.degree() {
+            return Err(caylex_core::Error::PointOutOfRange {
+                point,
+                degree: self.group.degree(),
+            });
         }
-        // Fast path: if every generator already fixes `m`, the stabilizer is `self`.
-        if self.gens.iter().all(|g| g[m as usize] == m) {
-            return self.gens.clone();
+        if self.min[point as usize] == point {
+            return Ok(());
         }
-        // Build the BFS orbit of `m` and coset representatives `u[k]` (with inverses `ui[k]`).
-        let mut orbit = vec![m];
-        let mut idx = vec![usize::MAX; n];
-        idx[m as usize] = 0;
-        let mut i = 0;
-        while i < orbit.len() {
-            let x = orbit[i] as usize;
-            i += 1;
-            for (gi, g) in self.gens.iter().enumerate() {
-                let y = g[x] as usize;
-                if idx[y] == usize::MAX {
-                    idx[y] = orbit.len();
-                    orbit.push(y as u32);
-                    debug_assert_eq!(self.par[y], x as u32);
-                    debug_assert_eq!(self.via[y], gi as u32);
-                }
-            }
+        if !self.transports.borrow().contains_key(&point) {
+            let (_, witness) = self.group.canonical_tuple(&[point])?;
+            self.transports.borrow_mut().insert(point, witness);
         }
-        let mut u: Vec<Perm> = Vec::with_capacity(orbit.len());
-        let mut ui: Vec<Perm> = Vec::with_capacity(orbit.len());
-        u.push((0..n as u32).collect());
-        ui.push((0..n as u32).collect());
-        for k in 1..orbit.len() {
-            let p = orbit[k] as usize;
-            let parent_idx = idx[self.par[p] as usize];
-            let g = &self.gens[self.via[p] as usize];
-            let rep: Perm = u[parent_idx].iter().map(|&x| g[x as usize]).collect();
-            ui.push(inverse(&rep));
-            u.push(rep);
+        let transports = self.transports.borrow();
+        let witness = &transports[&point];
+        for v in &mut tuple[i..] {
+            *v = witness.images()[*v as usize];
         }
-
-        let mut filter = SimsFilter::new(n);
-        // Generators that already fix `m` belong directly to the stabilizer.
-        for g in &self.gens {
-            if g[m as usize] == m {
-                filter.insert(g.clone());
-            }
-        }
-        // Non-tree Schreier generators `u[k] * g * u[t]^{-1}`.
-        for (k, &p) in orbit.iter().enumerate() {
-            let uk = &u[k];
-            for (gi, g) in self.gens.iter().enumerate() {
-                let q = g[p as usize] as usize;
-                if self.par[q] == p && self.via[q] == gi as u32 {
-                    continue;
-                }
-                if k == 0 && q == m as usize {
-                    continue;
-                }
-                let uit = &ui[idx[q]];
-                let mut h = Vec::with_capacity(n);
-                let mut moved = false;
-                for x in 0..n {
-                    let img = uit[g[uk[x] as usize] as usize];
-                    if img as usize != x {
-                        moved = true;
-                    }
-                    h.push(img);
-                }
-                if moved {
-                    filter.insert(h);
-                }
-            }
-        }
-        filter.gens
-    }
-
-    /// Apply the element sending `t[i]` to its orbit minimum to `t[i..]`.
-    fn move_to_min(&self, t: &mut [u32], i: usize) {
-        let mut x = t[i];
-        while self.via[x as usize] != NONE {
-            let h = &self.inv[self.via[x as usize] as usize];
-            for v in t[i..].iter_mut() {
-                *v = h[*v as usize];
-            }
-            x = t[i];
-        }
+        Ok(())
     }
 }
 
@@ -212,16 +76,20 @@ pub struct TupleOrbits {
 
 impl TupleOrbits {
     /// `gens` generate `G <= Sym(n)`.
-    pub fn new(n: usize, gens: Vec<Perm>) -> TupleOrbits {
-        let gens: Vec<Perm> = gens
+    pub fn try_new(n: usize, gens: Vec<Perm>) -> caylex_core::Result<Self> {
+        let generators = gens
             .into_iter()
-            .filter(|g| g.iter().enumerate().any(|(i, &x)| x as usize != i))
-            .collect();
-        TupleOrbits {
+            .map(Permutation::new)
+            .collect::<caylex_core::Result<Vec<_>>>()?;
+        let group = PermutationGroup::new(n, generators)?;
+        Ok(Self {
             n,
-            nodes: RefCell::new(vec![Node::new(n, gens)]),
+            nodes: RefCell::new(vec![Node::new(group)]),
             children: RefCell::new(HashMap::new()),
-        }
+        })
+    }
+    pub fn new(n: usize, gens: Vec<Perm>) -> Self {
+        Self::try_new(n, gens).expect("invalid tuple action or failed BSGS construction")
     }
 
     /// Compatibility constructor when `|G|` is already known.
@@ -246,19 +114,20 @@ impl TupleOrbits {
 
     /// The node of the stabilizer of `m` (an orbit minimum) inside node `id`.
     pub(crate) fn child(&self, id: usize, m: u32) -> usize {
+        self.try_child(id, m)
+            .expect("tuple stabilizer construction failed")
+    }
+    fn try_child(&self, id: usize, m: u32) -> caylex_core::Result<usize> {
         if let Some(&c) = self.children.borrow().get(&(id, m)) {
-            return c;
+            return Ok(c);
         }
-        let sgens = {
-            let nodes = self.nodes.borrow();
-            nodes[id].stabilizer_gens(self.n, m)
-        };
-        let node = Node::new(self.n, sgens);
+        let group = self.nodes.borrow()[id].group.point_stabilizer(m)?;
+        let node = Node::new(group);
         let mut nodes = self.nodes.borrow_mut();
         nodes.push(node);
         let c = nodes.len() - 1;
         self.children.borrow_mut().insert((id, m), c);
-        c
+        Ok(c)
     }
 
     /// The lexicographically smallest element of the orbit of `t`.
@@ -270,16 +139,27 @@ impl TupleOrbits {
 
     /// Replace `t` in place with the lexicographically smallest element of its orbit.
     pub fn canonical_in_place(&self, t: &mut [u32]) {
-        let mut id = 0;
-        for i in 0..t.len() {
-            {
-                let nodes = self.nodes.borrow();
-                nodes[id].move_to_min(t, i);
-            }
-            if i + 1 < t.len() {
-                id = self.child(id, t[i]);
+        self.try_canonical_in_place(t)
+            .expect("invalid tuple or failed Caylex tuple action")
+    }
+    pub fn try_canonical_in_place(&self, t: &mut [u32]) -> caylex_core::Result<()> {
+        for &point in t.iter() {
+            if point as usize >= self.n {
+                return Err(caylex_core::Error::PointOutOfRange {
+                    point,
+                    degree: self.n,
+                });
             }
         }
+        let mut id = 0;
+        for i in 0..t.len() {
+            caylex_core::resources::checkpoint()?;
+            self.nodes.borrow()[id].move_to_min(t, i)?;
+            if i + 1 < t.len() {
+                id = self.try_child(id, t[i])?;
+            }
+        }
+        Ok(())
     }
 
     /// One canonical embedding per `G`-orbit of induced embeddings `a -> b`
@@ -290,10 +170,25 @@ impl TupleOrbits {
         b: &Graph,
         limit: usize,
     ) -> Option<Vec<Vec<u32>>> {
-        assert_eq!(b.n(), self.n, "host order differs from the group degree");
+        self.try_canonical_embeddings(a, b, limit)
+            .expect("invalid embedding action or failed Caylex tuple search")
+    }
+    pub fn try_canonical_embeddings(
+        &self,
+        a: &Graph,
+        b: &Graph,
+        limit: usize,
+    ) -> caylex_core::Result<Option<Vec<Vec<u32>>>> {
+        caylex_core::resources::checkpoint()?;
+        if b.n() != self.n {
+            return Err(caylex_core::Error::DegreeMismatch {
+                expected: self.n,
+                actual: b.n(),
+            });
+        }
         let m = a.n();
         if m == 0 {
-            return Some(vec![vec![]]);
+            return Ok((limit > 0).then(|| vec![vec![]]));
         }
         let w = b.words();
         let mut valid = vec![0u64; w];
@@ -303,8 +198,9 @@ impl TupleOrbits {
         let mut out = Vec::new();
         let mut img = vec![0u32; m];
         let mut cand = vec![vec![0u64; w]; m];
-        self.rec(a, b, &valid, 0, 0, &mut img, &mut cand, &mut out, limit)
-            .then_some(out)
+        Ok(self
+            .rec(a, b, &valid, 0, 0, &mut img, &mut cand, &mut out, limit)?
+            .then_some(out))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -319,7 +215,8 @@ impl TupleOrbits {
         cand: &mut [Vec<u64>],
         out: &mut Vec<Vec<u32>>,
         limit: usize,
-    ) -> bool {
+    ) -> caylex_core::Result<bool> {
+        caylex_core::resources::checkpoint()?;
         let m = a.n();
         let mut c = std::mem::take(&mut cand[i]);
         c.copy_from_slice(valid);
@@ -346,15 +243,15 @@ impl TupleOrbits {
                 }
                 out.push(img.to_vec());
             } else {
-                let cid = self.child(id, v as u32);
-                if !self.rec(a, b, valid, i + 1, cid, img, cand, out, limit) {
+                let cid = self.try_child(id, v as u32)?;
+                if !self.rec(a, b, valid, i + 1, cid, img, cand, out, limit)? {
                     ok = false;
                     break;
                 }
             }
         }
         cand[i] = c;
-        ok
+        Ok(ok)
     }
 }
 

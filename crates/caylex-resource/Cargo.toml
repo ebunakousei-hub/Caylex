@@ -1,0 +1,18 @@
+[package]
+readme = "../../README.md"
+categories.workspace = true
+keywords.workspace = true
+authors.workspace = true
+license.workspace = true
+name = "caylex-resource"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Process memory measurements and isolated-worker OS limits"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Threading", "Win32_System_ProcessStatus", "Win32_System_JobObjects"] }
+
+[lints.rust]
+unsafe_code = "deny"

@@ -1,6 +1,8 @@
 //! Shared errors and an exact, unbounded group order.
+pub mod resources;
+pub use resources::{ResourceLimits, ResourceScope};
 use std::fmt;
-pub const ENGINE_VERSION: u32 = 5;
+pub const ENGINE_VERSION: u32 = 6;
 
 pub type Result<T> = std::result::Result<T, Error>;
 
@@ -41,6 +43,7 @@ pub enum Error {
         limit_bytes: usize,
     },
     Verification(String),
+    ResourceControl(String),
 }
 
 impl fmt::Display for Error {
@@ -84,6 +87,7 @@ impl fmt::Display for Error {
                 f,
                 "search memory limit {limit_bytes} bytes exceeded at {used_bytes} bytes; no complete result"
             ),
+            Self::ResourceControl(s) => write!(f, "resource control failed: {s}"),
             Self::Verification(s) => write!(f, "chain verification failed: {s}"),
         }
     }

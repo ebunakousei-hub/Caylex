@@ -81,7 +81,7 @@ impl PermGroup {
         group.order_hint = Some(order);
         group
     }
-    fn engine(&self) -> &CaylexGroup {
+    pub(crate) fn engine(&self) -> &CaylexGroup {
         self.engine.get_or_init(|| {
             let generators = self
                 .gens
@@ -91,7 +91,7 @@ impl PermGroup {
             CaylexGroup::new(self.n, generators).expect("validated group")
         })
     }
-    fn from_engine(group: CaylexGroup) -> Self {
+    pub(crate) fn from_engine(group: CaylexGroup) -> Self {
         let n = group.degree();
         let gens = group.generators().map(|p| p.images().to_vec()).collect();
         let order_hint = Some(group.order().to_u128().unwrap_or(u128::MAX));

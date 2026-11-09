@@ -1,4 +1,9 @@
 [package]
+readme = "../../README.md"
+categories.workspace = true
+keywords.workspace = true
+authors.workspace = true
+license.workspace = true
 name = "caylex-realization"
 version.workspace = true
 edition.workspace = true

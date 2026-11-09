@@ -68,6 +68,7 @@ pub struct Analysis {
 /// Exact analysis of one finite host. Absence in this host is not a
 /// non-realizability theorem. This adapter bounds probes to 1..=7 and hosts to 64.
 pub fn analyze(probe: &Graph, host: &Graph, config: SearchConfig) -> Result<Analysis> {
+    let _scope = caylex_core::ResourceScope::enter(config.resource_limits())?;
     ensure!(
         (1..=7).contains(&probe.degree()),
         "probe order must be in 1..=7"
@@ -87,6 +88,7 @@ pub fn analyze_native(
     host: &native::graph::Graph,
     config: SearchConfig,
 ) -> Result<Analysis> {
+    let _scope = caylex_core::ResourceScope::enter(config.resource_limits())?;
     ensure!((1..=7).contains(&probe.k), "probe order must be in 1..=7");
     let automorphisms = from_native_graph(host)?.analyze(config)?.automorphisms;
     analyze_with_automorphisms(probe, host, &automorphisms, config)
@@ -161,6 +163,7 @@ fn analyze_with_automorphisms(
         None
     };
     for o in &orbs {
+        caylex_core::resources::checkpoint()?;
         let rep = o[0] as usize;
         let c = uniform.unwrap_or_else(|| native::copies::copies_through(probe, &bw, rep));
         if c == 0 {
@@ -177,6 +180,7 @@ fn analyze_with_automorphisms(
             f0 = native::copies::one_copy_through(probe, &bw, rep);
         }
     }
+    caylex_core::resources::checkpoint()?;
     debug_assert_eq!(total % k as u128, 0);
     let ncopies = total / k as u128;
     result.ncopies = ncopies;
@@ -234,6 +238,7 @@ fn analyze_with_automorphisms(
 /// Decide membership in R(Y,H), R1(Y,H), R+(Y,H,pi), or R1+(Y,H,pi)
 /// for this host, using one simultaneous conjugacy of H and pi.
 pub fn check(request: &RealizationRequest, host: &Graph, config: SearchConfig) -> Result<bool> {
+    let _scope = caylex_core::ResourceScope::enter(config.resource_limits())?;
     let probe_graph = from_graph6(&request.probe().graph6()?)?;
     let analysis = analyze(&probe_graph, host, config)?;
     let mode = match request.class() {
@@ -303,6 +308,7 @@ pub fn analyze_family(
     host: &native::graph::Graph,
     config: SearchConfig,
 ) -> Result<(native::joint::JointAnalysis, PermutationGroup)> {
+    let _scope = caylex_core::ResourceScope::enter(config.resource_limits())?;
     ensure!(
         family.probes.iter().all(|p| (1..=7).contains(&p.k)),
         "probe order must be in 1..=7"
@@ -352,8 +358,9 @@ fn native_graph_argument(text: &str) -> Result<native::graph::Graph> {
 /// Integrated native CLI routes. Other legacy search/configuration commands
 /// remain available through their original implementation.
 pub fn run_dr(command: native::cli::DrCommand, config: SearchConfig) -> Result<()> {
+    let _scope = caylex_core::ResourceScope::enter(config.resource_limits())?;
     use serde_json::json;
-    let output = match command {
+    let mut output = match command {
         native::cli::DrCommand::Analyse(args) => {
             let mode = Mode::parse(&args.mode)?;
             let probe = Probe::new(&native_graph_argument(&args.probe)?)?;
@@ -408,6 +415,9 @@ pub fn run_dr(command: native::cli::DrCommand, config: SearchConfig) -> Result<(
         }
         other => return native::cli::run(other),
     };
-    println!("{}", serde_json::to_string(&output)?);
+    output["native_canonical_backend_version"] = json!(native::aut::CANONICAL_BACKEND_VERSION);
+    let encoded = serde_json::to_string(&output)?;
+    caylex_core::resources::checkpoint()?;
+    println!("{encoded}");
     Ok(())
 }

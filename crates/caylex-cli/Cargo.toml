@@ -1,4 +1,10 @@
 [package]
+description = "JSON and graph realization command-line interface"
+readme = "../../README.md"
+categories.workspace = true
+keywords.workspace = true
+authors.workspace = true
+license.workspace = true
 name = "caylex-cli"
 version.workspace = true
 edition.workspace = true
@@ -10,6 +16,7 @@ name = "caylex"
 path = "src/main.rs"
 
 [dependencies]
+caylex-resource.workspace = true
 caylex-core.workspace = true
 caylex-permutation.workspace = true
 caylex-bsgs.workspace = true

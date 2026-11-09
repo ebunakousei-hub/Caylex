@@ -1,4 +1,10 @@
 [package]
+description = "Incremental exact stabilizer chains and constructive permutation groups"
+readme = "../../README.md"
+categories.workspace = true
+keywords.workspace = true
+authors.workspace = true
+license.workspace = true
 name = "caylex-bsgs"
 version.workspace = true
 edition.workspace = true

@@ -106,17 +106,47 @@ impl InputGeneratorSlp {
                 });
             }
         }
-        let mut values: Vec<Permutation> = Vec::with_capacity(self.instructions.len());
+        let mut uses = vec![0usize; self.instructions.len()];
+        uses[self.output] = 1;
         for node in &self.instructions {
+            match *node {
+                SlpInstruction::Compose(a, b) => {
+                    uses[a] += 1;
+                    uses[b] += 1;
+                }
+                SlpInstruction::Inverse(a) => uses[a] += 1,
+                _ => {}
+            }
+        }
+        let mut values: Vec<Option<Permutation>> = Vec::with_capacity(self.instructions.len());
+        for node in &self.instructions {
+            caylex_core::resources::checkpoint()?;
             let value = match *node {
                 SlpInstruction::Identity => Permutation::identity(self.degree)?,
                 SlpInstruction::Input(i) => inputs[i].clone(),
-                SlpInstruction::Compose(a, b) => values[a].compose(&values[b])?,
-                SlpInstruction::Inverse(a) => values[a].inverse(),
+                SlpInstruction::Compose(a, b) => values[a]
+                    .as_ref()
+                    .unwrap()
+                    .compose(values[b].as_ref().unwrap())?,
+                SlpInstruction::Inverse(a) => values[a].as_ref().unwrap().inverse(),
             };
-            values.push(value);
+            let mut release = |i: usize| {
+                uses[i] -= 1;
+                if uses[i] == 0 {
+                    values[i] = None;
+                }
+            };
+            match *node {
+                SlpInstruction::Compose(a, b) => {
+                    release(a);
+                    release(b);
+                }
+                SlpInstruction::Inverse(a) => release(a),
+                _ => {}
+            }
+            values.push(Some(value));
         }
-        Ok(values.swap_remove(self.output))
+        Ok(values[self.output].take().unwrap())
     }
 }
 

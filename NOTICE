@@ -1,0 +1,11 @@
+Caylex is distributed under the MIT license; see LICENSE.
+
+The imported rust_drlib and condense implementations contain work by
+ebunakousei-hub (Copyright (c) 2026), used under the MIT license.
+Their original notices are retained in crates/drlib/LICENSE and
+crates/condense/LICENSE. Provenance is recorded in
+licenses/realization-origin.json.
+
+Caylex uses independently implemented algorithms. Vole and GAP are external
+references; their source code and executables are not bundled or linked.
+Dependency license metadata is listed in licenses/dependencies.json.

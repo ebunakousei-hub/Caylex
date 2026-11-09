@@ -7,7 +7,7 @@ use caylex_core::{Result, validate_degree};
 pub use search::{BranchContext, CanonicalAction, ColoredCsrView, RefinerSession};
 pub use search::{
     RawSearchResult, RefinementContext, Refiner, SearchConfig, SearchStats, Side, canonical_search,
-    subgroup_search, transporter_search,
+    canonical_search_with_generators, subgroup_search, transporter_search,
 };
 pub use trace::{RBase, TraceEvent};
 

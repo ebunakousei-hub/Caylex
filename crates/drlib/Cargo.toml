@@ -1,12 +1,18 @@
 [package]
+readme = "../../README.md"
+categories.workspace = true
+keywords.workspace = true
+authors.workspace = true
 name = "rust_drlib"
 version = "0.1.0"
 edition = "2024"
 publish = false
 description = "Native Rust port of drlib (defect realization library) with the orbit-presheaf extension"
-license = "MIT"
+license.workspace = true
 
 [dependencies]
+caylex-core.workspace = true
+caylex-graph.workspace = true
 caylex-bsgs.workspace = true
 caylex-permutation.workspace = true
 anyhow = "1"

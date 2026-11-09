@@ -101,10 +101,12 @@ impl Refiner for GroupRefiner<'_> {
             prefix: Vec::new(),
             labels: self.colors.clone(),
             aligned: None,
+            sifter: None,
         }))
     }
 }
 struct GroupCanonicalAction<'a> {
+    sifter: Option<PrefixSifter>,
     group: &'a PermutationGroup,
     prefix: Vec<u32>,
     labels: Vec<u32>,
@@ -124,13 +126,30 @@ impl CanonicalAction for GroupCanonicalAction<'_> {
             // A witness maps the ordered prefix into its canonical G-image.
             // Different witnesses differ by the canonical prefix stabilizer,
             // so pulling its orbit colors back gives G-equivariant colors.
-            let (canonical_prefix, witness) = self.group.canonical_tuple(prefix)?;
+            let (canonical_prefix, _) = self.group.canonical_tuple(prefix)?;
             let source = self.aligned.as_ref().unwrap_or(self.group);
             let aligned = source.rebased(&canonical_prefix)?;
             let colors = aligned.stabilizer_orbit_labels(prefix.len())?;
+            if self
+                .sifter
+                .as_ref()
+                .is_none_or(|s| !s.group().base().starts_with(&canonical_prefix))
+            {
+                self.sifter = Some(PrefixSifter::new(aligned.clone()));
+            }
+            let sifter = self.sifter.as_mut().unwrap();
+            if !sifter.set_images(prefix)? {
+                return Err(Error::Verification(
+                    "canonical prefix has no group extension".into(),
+                ));
+            }
             self.labels.clear();
-            self.labels
-                .extend(witness.images().iter().map(|&v| colors[v as usize]));
+            self.labels.extend(
+                sifter
+                    .inverse_representative()
+                    .iter()
+                    .map(|&v| colors[v as usize]),
+            );
             self.aligned = Some(aligned);
             self.prefix.clear();
             self.prefix.extend_from_slice(prefix);
@@ -502,14 +521,45 @@ pub struct NormalizerRefiner<'a> {
 impl<'a> NormalizerRefiner<'a> {
     pub fn new(group: &'a PermutationGroup) -> Self {
         let regular_normalizer = group.regular_cyclic_normalizer().ok().flatten();
+        let orbitals = if regular_normalizer.is_none() {
+            OrbitalRelation::new(group)
+        } else {
+            None
+        };
+        let sizes = orbit_labels(group, true);
+        let colors = if let Some(relation) = &orbitals {
+            // Orbital names can be permuted by a normalizer. Sort the exact
+            // class-size/row-count multiset instead of treating names as colors.
+            let signatures: Vec<_> = (0..group.degree())
+                .map(|v| {
+                    let mut out = vec![0u32; relation.classes];
+                    let mut incoming = vec![0u32; relation.classes];
+                    for u in 0..group.degree() {
+                        out[relation.at(v as u32, u as u32)] += 1;
+                        incoming[relation.at(u as u32, v as u32)] += 1;
+                    }
+                    let mut profile: Vec<_> = (0..relation.classes)
+                        .filter(|&c| out[c] != 0 || incoming[c] != 0)
+                        .map(|c| (relation.class_sizes[c], out[c], incoming[c]))
+                        .collect();
+                    profile.sort_unstable();
+                    (sizes[v], profile)
+                })
+                .collect();
+            let mut keys = signatures.clone();
+            keys.sort();
+            keys.dedup();
+            signatures
+                .iter()
+                .map(|s| keys.binary_search(s).unwrap() as u32)
+                .collect()
+        } else {
+            sizes
+        };
         Self {
             group,
-            colors: orbit_labels(group, true),
-            orbitals: if regular_normalizer.is_none() {
-                OrbitalRelation::new(group)
-            } else {
-                None
-            },
+            colors,
+            orbitals,
             regular_normalizer,
         }
     }
@@ -1028,10 +1078,13 @@ impl<'a> SearchProblem<'a> {
     }
     /// For subgroup search each refiner must have identical Left/Right objects.
     pub fn subgroup(&self, config: SearchConfig) -> Result<SubgroupResult> {
+        let scope = caylex_core::ResourceScope::enter(config.resource_limits())?;
         let raw = subgroup_search(self.degree, &self.refiners, config)?;
         let group = PermutationGroup::with_base(self.degree, raw.generators, &raw.rbase.points)?;
         let mut stats = raw.stats;
         stats.group_rebuilds = 1;
+        caylex_core::resources::checkpoint()?;
+        stats.elapsed_ns = scope.elapsed_ns();
         Ok(SubgroupResult {
             group,
             stats,
@@ -1052,6 +1105,7 @@ pub fn intersection(
     h: &PermutationGroup,
     config: SearchConfig,
 ) -> Result<SubgroupResult> {
+    let _scope = caylex_core::ResourceScope::enter(config.resource_limits())?;
     let a = GroupRefiner::new(g);
     let b = GroupRefiner::new(h);
     SearchProblem::new(g.degree())
@@ -1064,6 +1118,7 @@ pub fn centralizer(
     h: &PermutationGroup,
     config: SearchConfig,
 ) -> Result<SubgroupResult> {
+    let _scope = caylex_core::ResourceScope::enter(config.resource_limits())?;
     let a = GroupRefiner::new(g);
     let b = CentralizerRefiner::new(h)?;
     SearchProblem::new(g.degree())
@@ -1079,6 +1134,7 @@ pub fn normalizer(
     h: &PermutationGroup,
     config: SearchConfig,
 ) -> Result<SubgroupResult> {
+    let _scope = caylex_core::ResourceScope::enter(config.resource_limits())?;
     let a = GroupRefiner::new(g);
     let b = NormalizerRefiner::new(h);
     SearchProblem::new(g.degree())
@@ -1091,6 +1147,7 @@ pub fn set_stabilizer(
     set: &[u32],
     config: SearchConfig,
 ) -> Result<SubgroupResult> {
+    let _scope = caylex_core::ResourceScope::enter(config.resource_limits())?;
     let a = GroupRefiner::new(g);
     let b = SetRefiner::stabilizer(g.degree(), set)?;
     SearchProblem::new(g.degree())
@@ -1103,6 +1160,7 @@ pub fn tuple_stabilizer(
     tuple: &[u32],
     config: SearchConfig,
 ) -> Result<SubgroupResult> {
+    let _scope = caylex_core::ResourceScope::enter(config.resource_limits())?;
     let a = GroupRefiner::new(g);
     let b = TupleRefiner::stabilizer(g.degree(), tuple)?;
     SearchProblem::new(g.degree())
@@ -1116,6 +1174,7 @@ pub fn set_transporter(
     right: &[u32],
     config: SearchConfig,
 ) -> Result<TransporterResult> {
+    let _scope = caylex_core::ResourceScope::enter(config.resource_limits())?;
     let a = GroupRefiner::new(g);
     let b = SetRefiner::new(g.degree(), left, right)?;
     SearchProblem::new(g.degree())
@@ -1129,6 +1188,7 @@ pub fn tuple_transporter(
     right: &[u32],
     config: SearchConfig,
 ) -> Result<TransporterResult> {
+    let _scope = caylex_core::ResourceScope::enter(config.resource_limits())?;
     let a = GroupRefiner::new(g);
     let b = TupleRefiner::new(g.degree(), left, right)?;
     SearchProblem::new(g.degree())
@@ -1165,6 +1225,7 @@ pub fn canonical_in_group(
     refiner: &dyn Refiner,
     config: SearchConfig,
 ) -> Result<CanonicalInGroupResult> {
+    let scope = caylex_core::ResourceScope::enter(config.resource_limits())?;
     let n = g.degree();
     if refiner.degree() != n {
         return Err(Error::DegreeMismatch {
@@ -1193,6 +1254,8 @@ pub fn canonical_in_group(
             raw.canonical_code,
         )
     };
+    caylex_core::resources::checkpoint()?;
+    stats.elapsed_ns = scope.elapsed_ns();
     Ok(CanonicalInGroupResult {
         stabilizer,
         canonical_label,

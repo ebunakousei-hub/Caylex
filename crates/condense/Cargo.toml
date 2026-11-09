@@ -1,10 +1,14 @@
 [package]
+readme = "../../README.md"
+categories.workspace = true
+keywords.workspace = true
+authors.workspace = true
 name = "condense"
 version = "0.1.0"
 edition = "2024"
 publish = false
 description = "Rust command-line tools for graph realization theory"
-license = "MIT"
+license.workspace = true
 
 [dependencies]
 anyhow = "1"

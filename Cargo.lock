@@ -60,7 +60,7 @@ checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 
 [[package]]
 name = "caylex"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "caylex-bsgs",
  "caylex-core",
@@ -73,7 +73,7 @@ dependencies = [
 
 [[package]]
 name = "caylex-backtrack"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "caylex-core",
  "caylex-permutation",
@@ -81,7 +81,7 @@ dependencies = [
 
 [[package]]
 name = "caylex-bsgs"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "caylex-core",
  "caylex-permutation",
@@ -89,13 +89,14 @@ dependencies = [
 
 [[package]]
 name = "caylex-cli"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "caylex-bsgs",
  "caylex-core",
  "caylex-graph",
  "caylex-permutation",
  "caylex-realization",
+ "caylex-resource",
  "caylex-search",
  "clap",
  "serde_json",
@@ -103,11 +104,14 @@ dependencies = [
 
 [[package]]
 name = "caylex-core"
-version = "0.5.0"
+version = "0.6.0"
+dependencies = [
+ "caylex-resource",
+]
 
 [[package]]
 name = "caylex-graph"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "caylex-backtrack",
  "caylex-bsgs",
@@ -117,14 +121,14 @@ dependencies = [
 
 [[package]]
 name = "caylex-permutation"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "caylex-core",
 ]
 
 [[package]]
 name = "caylex-realization"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "caylex-bsgs",
@@ -138,8 +142,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "caylex-resource"
+version = "0.6.0"
+dependencies = [
+ "windows-sys",
+]
+
+[[package]]
 name = "caylex-search"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "caylex-backtrack",
  "caylex-bsgs",
@@ -259,6 +270,8 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "caylex-bsgs",
+ "caylex-core",
+ "caylex-graph",
  "caylex-permutation",
  "clap",
  "serde",

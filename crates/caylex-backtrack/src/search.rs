@@ -128,6 +128,14 @@ pub struct SearchConfig {
     pub coset_pruning: bool,
     pub dynamic_constraints: bool,
 }
+impl SearchConfig {
+    pub fn resource_limits(self) -> caylex_core::ResourceLimits {
+        caylex_core::ResourceLimits {
+            time_limit_ms: self.time_limit_ms,
+            memory_limit_bytes: self.memory_limit_bytes,
+        }
+    }
+}
 impl Default for SearchConfig {
     fn default() -> Self {
         Self {
@@ -152,6 +160,7 @@ pub struct SearchStats {
     pub group_rebuilds: u64,
     pub trace_pruned: u64,
     pub orbit_updates: u64,
+    pub prefix_closure_products: u64,
     pub rejected_leaves: u64,
     pub refinement_calls: u64,
     pub touched_cells: u64,
@@ -506,6 +515,49 @@ fn sift_prefix(
     }
     (!cur.is_identity()).then_some(cur)
 }
+// Close products at every partial-base level, without constructing a BSGS.
+// Only proven prefix stabilizers contribute orbits; a bounded work budget
+// weakens pruning if exhausted, never the exact leaf condition.
+fn close_prefix(
+    prefix: &[u32],
+    sifter: &mut Vec<(usize, u32, Permutation, Permutation)>,
+    first: usize,
+    orbits: &mut OrbitPartition,
+) -> Result<(u64, u64)> {
+    let mut row = first;
+    let mut products = 0;
+    let mut residues = 0;
+    while row < sifter.len() && products < 512 {
+        for other in 0..=row {
+            for variant in 0..4 {
+                if products == 512 {
+                    return Ok((products, residues));
+                }
+                let a = if variant & 1 == 0 {
+                    &sifter[row].2
+                } else {
+                    &sifter[row].3
+                };
+                let b = if variant & 2 == 0 {
+                    &sifter[other].2
+                } else {
+                    &sifter[other].3
+                };
+                caylex_core::resources::checkpoint()?;
+                let product = a.compose(b)?;
+                products += 1;
+                if let Some(stabilizer) = sift_prefix(product, prefix, sifter) {
+                    debug_assert!(prefix.iter().all(|&v| stabilizer.images()[v as usize] == v));
+                    orbits.union_permutation(&stabilizer);
+                    residues += 1;
+                }
+            }
+        }
+        row += 1;
+    }
+    Ok((products, residues))
+}
+
 struct Search<'a> {
     degree: usize,
     refiners: &'a [&'a dyn Refiner],
@@ -648,6 +700,7 @@ impl<'a> Search<'a> {
             + best_bytes
     }
     fn check_resource_limits(&mut self) -> Result<()> {
+        caylex_core::resources::checkpoint()?;
         if let Some(limit_ms) = self.config.time_limit_ms {
             let elapsed = self.started_at.elapsed();
             self.stats.elapsed_ns = elapsed.as_nanos().min(u128::from(u64::MAX)) as u64;
@@ -659,15 +712,11 @@ impl<'a> Search<'a> {
                 });
             }
         }
-        if let Some(limit_bytes) = self.config.memory_limit_bytes {
-            let used_bytes = self.current_memory_bytes();
-            self.stats.peak_memory_bytes = self.stats.peak_memory_bytes.max(used_bytes);
-            if used_bytes > limit_bytes {
-                return Err(Error::MemoryLimit {
-                    used_bytes,
-                    limit_bytes,
-                });
-            }
+        if self.config.memory_limit_bytes.is_some() {
+            self.stats.peak_memory_bytes = self
+                .stats
+                .peak_memory_bytes
+                .max(self.current_memory_bytes());
         }
         Ok(())
     }
@@ -869,13 +918,11 @@ impl<'a> Search<'a> {
                         orbits.union_permutation(g);
                         self.stats.orbit_updates += 1;
                     } else {
-                        for &(lvl, _, ref a, ref a_inv) in &frame.sifter {
-                            if lvl == 0
-                                && self.prefix.iter().all(|&pt| {
-                                    let t = a.images()[pt as usize];
-                                    g.images()[t as usize] == t
-                                })
-                            {
+                        for (_, _, a, a_inv) in &frame.sifter {
+                            if self.prefix.iter().all(|&pt| {
+                                let t = a.images()[pt as usize];
+                                g.images()[t as usize] == t
+                            }) {
                                 orbits.union_conjugated(a, g, a_inv);
                                 self.stats.orbit_updates += 1;
                             }
@@ -886,8 +933,8 @@ impl<'a> Search<'a> {
                                 orbits.union_permutation(&stab);
                                 self.stats.orbit_updates += 1;
                             } else if frame.sifter.len() > old_len {
-                                let &(lvl, _, ref a, ref a_inv) = frame.sifter.last().unwrap();
-                                if lvl == 0 {
+                                let (_, _, a, a_inv) = frame.sifter.last().unwrap();
+                                {
                                     for b in &self.generators[..g_idx] {
                                         if self.prefix.iter().all(|&pt| {
                                             let t = a.images()[pt as usize];
@@ -898,6 +945,10 @@ impl<'a> Search<'a> {
                                         }
                                     }
                                 }
+                                let (products, residues) =
+                                    close_prefix(&self.prefix, &mut frame.sifter, old_len, orbits)?;
+                                self.stats.prefix_closure_products += products;
+                                self.stats.orbit_updates += residues;
                             }
                         }
                     }
@@ -1091,6 +1142,15 @@ pub fn canonical_search(
     refiners: &[&dyn Refiner],
     config: SearchConfig,
 ) -> Result<RawSearchResult> {
+    canonical_search_with_generators(degree, refiners, config, &[])
+}
+pub fn canonical_search_with_generators(
+    degree: usize,
+    refiners: &[&dyn Refiner],
+    config: SearchConfig,
+    generators: &[Permutation],
+) -> Result<RawSearchResult> {
+    let _scope = caylex_core::ResourceScope::enter(config.resource_limits())?;
     let actions = refiners
         .iter()
         .filter(|r| r.canonical_action().is_some())
@@ -1105,6 +1165,16 @@ pub fn canonical_search(
         ));
     }
     let mut s = Search::new(degree, refiners, config, true, false)?;
+    for generator in generators {
+        if generator.degree() != degree || refiners.iter().any(|r| !r.is_satisfied(generator)) {
+            return Err(Error::InvalidConstraint(
+                "invalid known automorphism generator".into(),
+            ));
+        }
+        if !generator.is_identity() && !s.generators.contains(generator) {
+            s.generators.push(generator.clone());
+        }
+    }
     s.visit(0)?;
     s.check_resource_limits()?;
     Ok(s.finish())
@@ -1114,6 +1184,7 @@ pub fn subgroup_search(
     refiners: &[&dyn Refiner],
     config: SearchConfig,
 ) -> Result<RawSearchResult> {
+    let _scope = caylex_core::ResourceScope::enter(config.resource_limits())?;
     if refiners.iter().any(|r| !r.is_stabilizer()) {
         return Err(Error::InvalidConstraint(
             "subgroup search requires identical left/right objects".into(),
@@ -1122,6 +1193,7 @@ pub fn subgroup_search(
     let mut s = Search::new(degree, refiners, config, false, false)?;
     s.build_rbase()?;
     s.visit(0)?;
+    s.check_resource_limits()?;
     Ok(s.finish())
 }
 pub fn transporter_search(
@@ -1129,9 +1201,11 @@ pub fn transporter_search(
     refiners: &[&dyn Refiner],
     config: SearchConfig,
 ) -> Result<RawSearchResult> {
+    let _scope = caylex_core::ResourceScope::enter(config.resource_limits())?;
     let mut s = Search::new(degree, refiners, config, false, true)?;
     s.build_rbase()?;
     s.visit(0)?;
+    s.check_resource_limits()?;
     Ok(s.finish())
 }
 

@@ -1,4 +1,10 @@
 [package]
+description = "Graph automorphisms and canonicalization with exact refinement traces"
+readme = "../../README.md"
+categories.workspace = true
+keywords.workspace = true
+authors.workspace = true
+license.workspace = true
 name = "caylex-graph"
 version.workspace = true
 edition.workspace = true

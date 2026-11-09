@@ -1,4 +1,10 @@
 [package]
+description = "Composable group constraints and relative canonicalization"
+readme = "../../README.md"
+categories.workspace = true
+keywords.workspace = true
+authors.workspace = true
+license.workspace = true
 name = "caylex-search"
 version.workspace = true
 edition.workspace = true

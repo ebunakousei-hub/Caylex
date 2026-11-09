@@ -1,3 +1,4 @@
+mod limits;
 use caylex_bsgs::{BuildOptions, PermutationGroup, SlpInstruction};
 use caylex_graph::{CANONICAL_CODE_VERSION, ColoredDigraph, Graph, GraphResult, SearchConfig};
 use caylex_permutation::Permutation;
@@ -87,6 +88,7 @@ fn group(request: &Value) -> Result<Value> {
         "build_stats": { "schreier_candidates": g.stats().schreier_candidates,
             "tree_edges_skipped": g.stats().tree_edges_skipped,
             "commuting_relations_skipped": g.stats().commuting_relations_skipped,
+            "jerrum_filters":g.stats().jerrum_filters,"generators_removed":g.stats().generators_removed,
             "inserted_residues": g.stats().inserted_residues,
             "chain_rebuilds": g.stats().chain_rebuilds,
             "level_allocations": g.stats().level_allocations,
@@ -284,7 +286,7 @@ fn canonical(request: &Value) -> Result<Value> {
         "canonical_code":result.canonical_code,"canonical_label":result.canonical_label.images(),
         "stabilizer_order":result.stabilizer.order().to_string(),"stabilizer_generators":result.stabilizer.generators().map(|p|p.images()).collect::<Vec<_>>(),
         "stats":{"nodes":result.stats.nodes,"leaves":result.stats.leaves,"refinement_calls":result.stats.refinement_calls,
-            "trace_pruned":result.stats.trace_pruned,"group_rebuilds":result.stats.group_rebuilds}}),
+            "trace_pruned":result.stats.trace_pruned,"group_rebuilds":result.stats.group_rebuilds,"prefix_closure_products":result.stats.prefix_closure_products}}),
     )
 }
 fn factorize(request: &Value) -> Result<Value> {
@@ -447,7 +449,7 @@ fn realize(request: &Value) -> Result<Value> {
         .map(|ty| realization::native::types::type_key(&native_probe, ty))
         .transpose()?;
     Ok(
-        json!({"operation":operation, "backend":"caylex+rust_drlib", "complete":true, "scope":"this_host",
+        json!({"operation":operation, "backend":"caylex+rust_drlib", "native_canonical_backend_version":realization::native::aut::CANONICAL_BACKEND_VERSION, "complete":true, "scope":"this_host",
         "copies": result.ncopies.to_string(), "covers_host":result.c1, "copy_transitive":result.t,
         "automorphism_order":analysis.automorphisms.order().to_string(),
         "subgroup_generators":result.ty.as_ref().map(|ty|ty.h.generators()),
@@ -467,7 +469,15 @@ struct NativeDrCli {
 }
 
 fn run() -> Result<()> {
-    let args: Vec<_> = std::env::args().skip(1).collect();
+    let mut args: Vec<_> = std::env::args().skip(1).collect();
+    let global_limits = limits::flags(&mut args)?;
+    if limits::enabled(global_limits) {
+        let output = limits::supervise(&args, global_limits, None, false)?;
+        use std::io::Write;
+        io::stdout().write_all(&output)?;
+        return Ok(());
+    }
+    let _worker_scope = limits::worker_scope()?;
     if args == ["--version"] || args == ["-V"] {
         println!(
             "caylex {} (engine {}; canonical code {})",
@@ -486,7 +496,7 @@ fn run() -> Result<()> {
     }
     if args.is_empty() || args == ["--help"] || args == ["-h"] {
         println!(
-            "Caylex — exact finite permutation groups\n\n  caylex demo\n  caylex group <input.json|->\n  caylex graph <input.json|->\n  caylex graph6 <input.json|->\n  caylex canonical <input.json|->\n  caylex factorize <input.json|->\n  caylex digraph <input.json|->\n  caylex search <input.json|->\n  caylex perm <input.json|->\n  caylex realize <input.json|->\n  caylex dr <analyse|profile|joint|scan|target|...> [options]\n\nInput may be one object or an array of requests. Points are ZERO BASED.\nProducts use GAP's right action. Orders are exact decimal strings.\nDiagnostics go to stderr; failures exit nonzero without a partial JSON result."
+            "Caylex — exact finite permutation groups\n\n  caylex demo\n  caylex group <input.json|->\n  caylex graph <input.json|->\n  caylex graph6 <input.json|->\n  caylex canonical <input.json|->\n  caylex factorize <input.json|->\n  caylex digraph <input.json|->\n  caylex search <input.json|->\n  caylex perm <input.json|->\n  caylex realize <input.json|->\n  caylex dr <analyse|profile|joint|scan|target|...> [options]\n\nGlobal flags: --time-limit-ms N --memory-limit-bytes N (whole command).\nInput may be one object or an array of requests. Points are ZERO BASED.\nProducts use GAP's right action. Orders are exact decimal strings.\nDiagnostics go to stderr; failures exit nonzero without a partial JSON result."
         );
         return Ok(());
     }
@@ -520,11 +530,18 @@ fn run() -> Result<()> {
     };
     let request: Value = serde_json::from_str(&input)?;
     let output = if let Some(requests) = request.as_array() {
-        Value::Array(requests.iter().map(handler).collect::<Result<_>>()?)
+        Value::Array(
+            requests
+                .iter()
+                .map(|request| limits::request(&args[0], handler, request))
+                .collect::<Result<_>>()?,
+        )
     } else {
-        handler(&request)?
+        limits::request(&args[0], handler, &request)?
     };
-    println!("{}", serde_json::to_string_pretty(&output)?);
+    let encoded = serde_json::to_string_pretty(&output)?;
+    caylex_core::resources::checkpoint()?;
+    println!("{encoded}");
     Ok(())
 }
 

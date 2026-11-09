@@ -1,0 +1,92 @@
+//! Cooperative, nested deadlines across all algorithm phases on this thread.
+use crate::{Error, Result};
+pub use caylex_resource::{ProcessMemory, process_memory};
+use std::{cell::RefCell, time::Instant};
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ResourceLimits {
+    pub time_limit_ms: Option<u64>,
+    /// Absolute process memory, including the runtime and caller's allocations.
+    pub memory_limit_bytes: Option<usize>,
+}
+struct State {
+    start: Instant,
+    limits: ResourceLimits,
+}
+thread_local! { static SCOPES: RefCell<Vec<Option<State>>> = const { RefCell::new(Vec::new()) }; }
+
+/// Must remain on the thread which created it. Nested calls inherit every
+/// active outer deadline, so rebasing and output BSGS construction cannot reset it.
+pub struct ResourceScope {
+    start: Instant,
+    depth: usize,
+    _local: std::marker::PhantomData<std::rc::Rc<()>>,
+}
+impl ResourceScope {
+    pub fn enter(limits: ResourceLimits) -> Result<Self> {
+        let start = Instant::now();
+        let depth = SCOPES.with(|scopes| {
+            let mut scopes = scopes.borrow_mut();
+            let depth = scopes.len();
+            scopes.push(Some(State { start, limits }));
+            depth
+        });
+        let scope = Self {
+            start,
+            depth,
+            _local: std::marker::PhantomData,
+        };
+        checkpoint()?;
+        Ok(scope)
+    }
+    pub fn elapsed_ns(&self) -> u64 {
+        self.start.elapsed().as_nanos().min(u64::MAX as u128) as u64
+    }
+}
+impl Drop for ResourceScope {
+    fn drop(&mut self) {
+        SCOPES.with(|scopes| {
+            let mut scopes = scopes.borrow_mut();
+            scopes[self.depth] = None;
+            while scopes.last().is_some_and(Option::is_none) {
+                scopes.pop();
+            }
+        });
+    }
+}
+pub fn checkpoint() -> Result<()> {
+    SCOPES.with(|scopes| {
+        let scopes = scopes.borrow();
+        let mut memory = None;
+        for state in scopes.iter().flatten() {
+            if let Some(limit_ms) = state.limits.time_limit_ms {
+                let elapsed_ms = state.start.elapsed().as_millis().min(u64::MAX as u128) as u64;
+                if elapsed_ms >= limit_ms {
+                    return Err(Error::TimeLimit {
+                        elapsed_ms,
+                        limit_ms,
+                    });
+                }
+            }
+            if let Some(limit_bytes) = state.limits.memory_limit_bytes {
+                let used_bytes = match memory {
+                    Some(bytes) => bytes,
+                    None => {
+                        let bytes = process_memory()
+                            .map_err(|e| Error::ResourceControl(e.to_string()))?
+                            .current_bytes;
+                        memory = Some(bytes);
+                        bytes
+                    }
+                };
+                if used_bytes > limit_bytes {
+                    return Err(Error::MemoryLimit {
+                        used_bytes,
+                        limit_bytes,
+                    });
+                }
+            }
+        }
+        Ok(())
+    })
+}
