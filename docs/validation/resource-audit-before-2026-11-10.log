@@ -1,0 +1,64 @@
+
+running 1 test
+test word_tuple_and_partial_map_operations_honor_outer_resource_limits ... FAILED
+
+failures:
+
+---- word_tuple_and_partial_map_operations_honor_outer_resource_limits stdout ----
+
+thread 'word_tuple_and_partial_map_operations_honor_outer_resource_limits' (12456) panicked at tests\api_audit.rs:98:9:
+assertion failed: matches!(group.evaluate_word(&word), Err(Error::TimeLimit { .. }))
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    word_tuple_and_partial_map_operations_honor_outer_resource_limits
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 7 filtered out; finished in 0.01s
+
+   Compiling caylex-core v0.6.3 (C:\Users\feruy\Desktop\Caylex\crates\caylex-core)
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\C:\Users\feruy\Desktop\Caylex\target\debug\incremental\caylex_core-126lbdm4mswf3\s-ho0i9vzhbo-0utlifu-working`
+
+   Compiling caylex-permutation v0.6.3 (C:\Users\feruy\Desktop\Caylex\crates\caylex-permutation)
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\C:\Users\feruy\Desktop\Caylex\target\debug\incremental\caylex_permutation-0lylgeatlw2y8\s-ho0i9wcj7z-1szc7te-working`
+
+   Compiling caylex-backtrack v0.6.3 (C:\Users\feruy\Desktop\Caylex\crates\caylex-backtrack)
+   Compiling caylex-bsgs v0.6.3 (C:\Users\feruy\Desktop\Caylex\crates\caylex-bsgs)
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\C:\Users\feruy\Desktop\Caylex\target\debug\incremental\caylex_backtrack-1ak1msh56n772\s-ho0i9wkfj2-0nt5ei0-working`
+
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\C:\Users\feruy\Desktop\Caylex\target\debug\incremental\caylex_bsgs-2dy7xrqydg9i8\s-ho0i9wkh3o-1yhvk64-working`
+
+warning: `caylex-core` (lib) generated 1 warning
+   Compiling caylex-graph v0.6.3 (C:\Users\feruy\Desktop\Caylex\crates\caylex-graph)
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\C:\Users\feruy\Desktop\Caylex\target\debug\incremental\caylex_graph-3rlq280wqd0fk\s-ho0i9wv7ks-0fg79zt-working`
+
+warning: `caylex-permutation` (lib) generated 1 warning
+   Compiling rust_drlib v0.1.0 (C:\Users\feruy\Desktop\Caylex\crates\drlib)
+   Compiling caylex-search v0.6.3 (C:\Users\feruy\Desktop\Caylex\crates\caylex-search)
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\C:\Users\feruy\Desktop\Caylex\target\debug\incremental\caylex_search-3ljnr1lfxda15\s-ho0i9x4ssp-0slj78t-working`
+
+warning: `caylex-backtrack` (lib) generated 1 warning
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\C:\Users\feruy\Desktop\Caylex\target\debug\incremental\rust_drlib-3fvg60rdadh7e\s-ho0i9x4uqi-01r2223-working`
+
+warning: `caylex-bsgs` (lib) generated 1 warning
+warning: `caylex-graph` (lib) generated 1 warning
+warning: `caylex-search` (lib) generated 1 warning
+   Compiling condense v0.1.0 (C:\Users\feruy\Desktop\Caylex\crates\condense)
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\C:\Users\feruy\Desktop\Caylex\target\debug\incremental\condense-0qu9935qkclp2\s-ho0i9ycnx2-1u5tzcd-working`
+
+   Compiling caylex-realization v0.6.3 (C:\Users\feruy\Desktop\Caylex\crates\caylex-realization)
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\C:\Users\feruy\Desktop\Caylex\target\debug\incremental\caylex_realization-384ekeoozaf8z\s-ho0i9ystqe-0kdh260-working`
+
+   Compiling caylex v0.6.3 (C:\Users\feruy\Desktop\Caylex)
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\C:\Users\feruy\Desktop\Caylex\target\debug\incremental\caylex-2ml2exk2kpuoz\s-ho0i9yzvlv-0cfmmmr-working`
+
+warning: `caylex` (lib) generated 1 warning
+warning: `caylex-realization` (lib) generated 1 warning
+warning: `condense` (lib) generated 1 warning
+warning: `rust_drlib` (lib) generated 1 warning
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\C:\Users\feruy\Desktop\Caylex\target\debug\incremental\api_audit-3lhrforse5a0f\s-ho0ia04bdd-1dilkyx-working`
+
+warning: `caylex` (test "api_audit") generated 1 warning
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 12.72s
+     Running tests\api_audit.rs (target\debug\deps\api_audit-e627e66bfaf74303.exe)
+error: test failed, to rerun pass `--test api_audit`

@@ -1,0 +1,3 @@
+   Compiling caylex v0.6.1 (C:\Users\feruy\Desktop\Caylex)
+    Finished `bench` profile [optimized] target(s) in 3.63s
+     Running benches\workloads.rs (target\release\deps\workloads-eaaac11ac9be201b.exe)

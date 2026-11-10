@@ -1,0 +1,77 @@
+{
+  "passed": true,
+  "version": "caylex 0.6.2 (engine 6; canonical code 5)",
+  "source_and_binary_verified": true,
+  "artifacts_sha256": {
+    "docs/validation/checks-optimization-2026-11-09.json": "47370b597879bb1ee75c80145a596a7ffbba1b62f41c18522db82b691c891bc0",
+    "docs/validation/optimization-final-2026-11-09.json": "68ae568a0528f8930903383d72b4cdec1749727371b9757ed3e6294d4ce4e5d9",
+    "docs/validation/optimization-final-2026-11-09.csv": "e5ffd239ad91d400df18495bdd73d78f6b115ed7f53640221e59781af7a3a750",
+    "docs/optimization-2026-11-09.md": "3b652a5919ac276db79cee80ad45388734ed2ec5eb6f6daf5879ff54e169ccdd",
+    "docs/validation/optimization-changes-2026-11-09.patch": "f813ccabc927fd0c2cf76365f16c5fd416e831f5ad2432629be24f6b3744e371",
+    "README.md": "0a9e5ef598410e629f491370be4b6060a1855d1322d24d291f595fe8c7d2e0a5",
+    ".reference/before-optimization-2026-11-09/snapshot.json": "54eebd1c0361679601d5c99278048ef869d6b6304adadea3269e9814fa9d7601"
+  },
+  "changed_files": [
+    "benchmarks/comparison/Cargo.lock",
+    "benchmarks/optimization/allocations.rs",
+    "benchmarks/optimization/Cargo.lock",
+    "benchmarks/optimization/Cargo.toml",
+    "benchmarks/optimization/main.rs",
+    "Cargo.lock",
+    "Cargo.toml",
+    "crates/caylex-backtrack/src/search.rs",
+    "crates/caylex-bsgs/src/lib.rs",
+    "crates/caylex-graph/src/lib.rs",
+    "scripts/benchmark_optimization.py",
+    "scripts/validate_v5.py",
+    "scripts/validate_workspace.py",
+    "tests/audit2.rs",
+    "tests/engine.rs",
+    "tests/optimization.rs",
+    "README.md",
+    "docs/optimization-2026-11-09.md"
+  ],
+  "engine_executable_sha256": "75c049ffc81ba9360dc72fefae277d7cbe019508246bb928a3dfe44a4fc86e64",
+  "benchmark_workloads": 27,
+  "timing_repeats": 15,
+  "debug_tests": 188,
+  "release_tests": 188,
+  "validation_reports": [
+    {
+      "path": "docs/validation/gap-optimization-2026-11-09.json",
+      "sha256": "cb85b7ca8f31db0a3214c6540429c5ea94668230cc8006a7166cfa06862104c9"
+    },
+    {
+      "path": "docs/validation/refiners-gap-optimization-2026-11-09.json",
+      "sha256": "0ab9bc1480b4d567c049b51fac335318f18c3ed610c5191fc20fa43065db2039"
+    },
+    {
+      "path": "docs/validation/transitive-gap-optimization-2026-11-09.json",
+      "sha256": "4241bb9ae198af813456bb700082634ae18d288af3f3b12ba11005e8ceca2059"
+    },
+    {
+      "path": "docs/validation/realization-gap-optimization-2026-11-09.json",
+      "sha256": "b88d3168353dd8b66e40e6bc03414bd7b8d3876e0ce42adb5826c7672de57597"
+    },
+    {
+      "path": "docs/validation/large-order-gap-optimization-2026-11-09.json",
+      "sha256": "6d82fc77be2d0c0b7980b7500837e96d8301e4a4b36f1395f4d1055dec797a9e"
+    },
+    {
+      "path": "docs/validation/continued-gap-optimization-2026-11-09.json",
+      "sha256": "c771d6b4533030bdfe02701545de510a41eeaecd48a5b8e05ca42fe8beaffe4f"
+    },
+    {
+      "path": "docs/validation/filters-gap-optimization-2026-11-09.json",
+      "sha256": "4fb6947fa9933b9743cb8f9019d4c27e984367424efb426fbd3067e0dd7da1f0"
+    },
+    {
+      "path": "docs/validation/operations-gap-optimization-2026-11-09.json",
+      "sha256": "3da45fcbbfc90ecaa54c0979a1fb8e1a28e64b8347aaa893f4cd11500bc0f578"
+    },
+    {
+      "path": "docs/validation/resources-optimization-2026-11-09.json",
+      "sha256": "19ec701ea705a07266bcced33256a77812f9a09544674316b82c0a629b12c20f"
+    }
+  ]
+}

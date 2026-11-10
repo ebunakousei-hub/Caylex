@@ -1787,11 +1787,13 @@ impl PermutationGroup {
         checkpoint()?;
         self.validate_permutation(p)?;
         if p.is_identity() {
+            checkpoint()?;
             return Ok(Some(vec![]));
         }
         let mut images = p.images().to_vec();
         let mut level_words: Vec<Vec<GeneratorId>> = Vec::with_capacity(self.levels.len());
         for level in &self.levels {
+            checkpoint()?;
             let point = images[level.base as usize];
             if !level.contains(point) {
                 return Ok(None);
@@ -1799,6 +1801,7 @@ impl PermutationGroup {
             let mut path = Vec::new();
             let mut cur = point;
             while cur != level.base {
+                checkpoint()?;
                 let id = level.edge[cur as usize];
                 path.push(id);
                 multiply_images(&mut images, self.arena.get(self.arena.inverse(id)));
@@ -1807,11 +1810,13 @@ impl PermutationGroup {
             path.reverse();
             level_words.push(path);
         }
+        checkpoint()?;
         if !is_identity(&images) {
             return Ok(None);
         }
         let mut word: Vec<isize> = Vec::new();
         for path in level_words.into_iter().rev() {
+            checkpoint()?;
             for id in path {
                 let lit = if let Some(idx) = self.strong.iter().position(|&s| s == id) {
                     (idx as isize) + 1
@@ -1833,6 +1838,7 @@ impl PermutationGroup {
                 }
             }
         }
+        checkpoint()?;
         Ok(Some(word))
     }
 
@@ -1856,7 +1862,7 @@ impl PermutationGroup {
             &roots,
             self.degree,
             self.inputs.len(),
-        );
+        )?;
         checkpoint()?;
         Ok(Some(slp))
     }
@@ -1881,8 +1887,12 @@ impl PermutationGroup {
 
     /// Evaluate a 1-based signed word over `strong_generators()`.
     pub fn evaluate_word(&self, word: &[isize]) -> Result<Permutation> {
+        checkpoint()?;
         let mut images: Vec<u32> = (0..self.degree as u32).collect();
-        for &lit in word {
+        for (i, &lit) in word.iter().enumerate() {
+            if i % 256 == 0 {
+                checkpoint()?;
+            }
             let idx = lit
                 .checked_abs()
                 .and_then(|v| usize::try_from(v).ok())
@@ -1898,13 +1908,19 @@ impl PermutationGroup {
             };
             multiply_images(&mut images, self.arena.get(id));
         }
-        Permutation::new(images)
+        let result = Permutation::new(images)?;
+        checkpoint()?;
+        Ok(result)
     }
 
     /// Compute the lexicographically smallest image of `tuple` under this group
     /// and a group element mapping `tuple` to that canonical image.
     pub fn canonical_tuple(&self, tuple: &[u32]) -> Result<(Vec<u32>, Permutation)> {
-        for &point in tuple {
+        checkpoint()?;
+        for (i, &point) in tuple.iter().enumerate() {
+            if i % 256 == 0 {
+                checkpoint()?;
+            }
             if point as usize >= self.degree {
                 return Err(Error::PointOutOfRange {
                     point,
@@ -1919,6 +1935,9 @@ impl PermutationGroup {
         let mut trans = Vec::with_capacity(self.degree);
         let mut path = Vec::new();
         for (idx, &point) in tuple.iter().enumerate() {
+            if idx % 256 == 0 {
+                checkpoint()?;
+            }
             let cur_pt = witness[point as usize];
             if fixed_prefix.contains(&cur_pt) {
                 canonical.push(cur_pt);
@@ -1951,7 +1970,9 @@ impl PermutationGroup {
                 current = current.rebased(&fixed_prefix)?;
             }
         }
-        Ok((canonical, Permutation::new(witness)?))
+        let witness = Permutation::new(witness)?;
+        checkpoint()?;
+        Ok((canonical, witness))
     }
     /// Enumerate the whole group only if its exact order is at most `limit`.
     /// Never return a truncated enumeration as a complete result.
@@ -2346,6 +2367,12 @@ impl PrefixSifter {
         &self.group
     }
     pub fn set_images(&mut self, targets: &[u32]) -> Result<bool> {
+        // This routine does not enter/leave resource scopes or call user
+        // refiners. The thread-local active state is stable until it returns.
+        let guarded = caylex_core::resources::budget_active();
+        if guarded {
+            checkpoint()?;
+        }
         if targets.len() > self.group.base.len() {
             return Err(Error::InvalidConstraint(
                 "partial image list exceeds aligned base".into(),
@@ -2358,7 +2385,10 @@ impl PrefixSifter {
             .take_while(|(a, b)| a == b)
             .count();
         self.path.truncate(common);
-        for &target in &targets[common..] {
+        for (i, &target) in targets[common..].iter().enumerate() {
+            if guarded && i != 0 && i % 256 == 0 {
+                checkpoint()?;
+            }
             if target as usize >= self.group.degree {
                 return Err(Error::PointOutOfRange {
                     point: target,
@@ -2411,6 +2441,9 @@ impl PrefixSifter {
                 }
             }
             self.path.push(target);
+        }
+        if guarded {
+            checkpoint()?;
         }
         Ok(true)
     }

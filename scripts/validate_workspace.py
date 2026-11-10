@@ -15,6 +15,7 @@ def main():
     parser.add_argument('--label',default='steps',help='Report series name; old reports are preserved')
     parser.add_argument('--benchmark-report',type=Path,help='Verify and bind an existing identical-harness benchmark to current source')
     parser.add_argument('--optimization-report',type=Path,help='Verify and bind the isolated before/after optimization benchmark')
+    parser.add_argument('--resource-guard-report',type=Path,help='Bind the inactive resource-check performance guard')
     args=parser.parse_args()
     date=args.date
     label=args.label
@@ -63,6 +64,13 @@ def main():
             assert digest(runner/'Cargo.toml')==build['runner_manifest_sha256']
             assert digest(runner/'Cargo.lock')==build['runner_lock_sha256']
             assert digest(runner/'target/release/caylex-comparison.exe')==build['binary_sha256']
+        benchmarks.append(dict(path=path.relative_to(ROOT).as_posix(),sha256=digest(path)))
+    if args.resource_guard_report:
+        from benchmark_optimization import verify,tree
+        path=args.resource_guard_report.resolve();report=json.loads(path.read_text(encoding='utf-8'))
+        verify(report)
+        assert report['builds']['after']['timing']['source_sha256']==tree(ROOT),'resource guard source mismatch'
+        assert report['measurement_script_sha256']==digest(ROOT/'scripts/benchmark_resource_guard.py')
         benchmarks.append(dict(path=path.relative_to(ROOT).as_posix(),sha256=digest(path)))
     if args.optimization_report:
         from benchmark_optimization import verify,tree

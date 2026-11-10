@@ -79,6 +79,63 @@ fn enumeration_and_block_search_honor_an_expired_outer_deadline() {
     assert_eq!(group.elements(12).unwrap().unwrap().len(), 12);
 }
 
+#[test]
+fn word_tuple_and_partial_map_operations_honor_outer_resource_limits() {
+    let generator = cycle(12);
+    let group = PermutationGroup::with_base(12, vec![generator.clone()], &[7, 0]).unwrap();
+    let word = group.factorize(&generator).unwrap().unwrap();
+    let slp = group
+        .factorize_in_input_generators(&generator)
+        .unwrap()
+        .unwrap();
+    let mut sifter = PrefixSifter::new(group.clone());
+    for limits in [
+        ResourceLimits {
+            time_limit_ms: Some(1),
+            memory_limit_bytes: None,
+        },
+        ResourceLimits {
+            time_limit_ms: None,
+            memory_limit_bytes: Some(1),
+        },
+    ] {
+        if limits.memory_limit_bytes.is_some() {
+            // A too-small memory budget is rejected before any operation.
+            assert!(ResourceScope::enter(limits).is_err());
+            continue;
+        }
+        let scope = ResourceScope::enter(limits).unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+        assert!(matches!(
+            group.evaluate_word(&word),
+            Err(Error::TimeLimit { .. })
+        ));
+        assert!(matches!(
+            group.canonical_tuple(&[11, 11, 2]),
+            Err(Error::TimeLimit { .. })
+        ));
+        assert!(matches!(
+            sifter.set_images(&[8]),
+            Err(Error::TimeLimit { .. })
+        ));
+        assert!(matches!(
+            slp.evaluate(std::slice::from_ref(&generator)),
+            Err(Error::TimeLimit { .. })
+        ));
+        drop(scope);
+    }
+    assert_eq!(group.evaluate_word(&word).unwrap(), generator);
+    assert_eq!(
+        group.canonical_tuple(&[11, 11, 2]).unwrap().0,
+        vec![0, 0, 3]
+    );
+    assert!(sifter.set_images(&[8]).unwrap());
+    assert_eq!(
+        slp.evaluate(std::slice::from_ref(&generator)).unwrap(),
+        generator
+    );
+}
+
 fn brute_minimal_blocks(n: usize, generators: &[Permutation]) -> Vec<Vec<u32>> {
     fn partitions(prefix: &mut Vec<u32>, n: usize, out: &mut Vec<Vec<u32>>) {
         if prefix.len() == n {

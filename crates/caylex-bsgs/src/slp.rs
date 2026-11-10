@@ -28,23 +28,31 @@ impl InputGeneratorSlp {
         roots: &[usize],
         degree: usize,
         input_count: usize,
-    ) -> Self {
+    ) -> Result<Self> {
+        caylex_core::resources::checkpoint()?;
         if roots.is_empty() {
-            return Self {
+            let result = Self {
                 degree,
                 input_count,
                 instructions: vec![SlpInstruction::Identity],
                 output: 0,
             };
+            caylex_core::resources::checkpoint()?;
+            return Ok(result);
         }
         // Sparse, iterative postorder: both time and scratch storage depend on
         // reachable instructions, not on the size of the generator arena.
         let mut map = HashMap::new();
         let mut instructions = Vec::new();
         let mut pending = Vec::new();
+        let mut steps = 0usize;
         for &root in roots {
             pending.push((root, false));
             while let Some((i, expanded)) = pending.pop() {
+                if steps % 256 == 0 {
+                    caylex_core::resources::checkpoint()?;
+                }
+                steps = steps.wrapping_add(1);
                 if map.contains_key(&i) {
                     continue;
                 }
@@ -67,17 +75,21 @@ impl InputGeneratorSlp {
             }
         }
         let mut output = map[&roots[0]];
-        for &root in &roots[1..] {
+        for (i, &root) in roots[1..].iter().enumerate() {
+            if i % 256 == 0 {
+                caylex_core::resources::checkpoint()?;
+            }
             let next = instructions.len();
             instructions.push(SlpInstruction::Compose(output, map[&root]));
             output = next;
         }
-        Self {
+        caylex_core::resources::checkpoint()?;
+        Ok(Self {
             degree,
             input_count,
             instructions,
             output,
-        }
+        })
     }
     pub fn instructions(&self) -> &[SlpInstruction] {
         &self.instructions
@@ -95,10 +107,14 @@ impl InputGeneratorSlp {
     /// Evaluate with the constructor inputs followed by adjoined inputs, in
     /// their original order. Rebased groups and stabilizers keep that lineage.
     pub fn evaluate(&self, inputs: &[Permutation]) -> Result<Permutation> {
+        caylex_core::resources::checkpoint()?;
         if inputs.len() != self.input_count {
             return Err(Error::InvalidConstraint("SLP input count mismatch".into()));
         }
-        for p in inputs {
+        for (i, p) in inputs.iter().enumerate() {
+            if i % 256 == 0 {
+                caylex_core::resources::checkpoint()?;
+            }
             if p.degree() != self.degree {
                 return Err(Error::DegreeMismatch {
                     expected: self.degree,
@@ -108,7 +124,10 @@ impl InputGeneratorSlp {
         }
         let mut uses = vec![0usize; self.instructions.len()];
         uses[self.output] = 1;
-        for node in &self.instructions {
+        for (i, node) in self.instructions.iter().enumerate() {
+            if i % 256 == 0 {
+                caylex_core::resources::checkpoint()?;
+            }
             match *node {
                 SlpInstruction::Compose(a, b) => {
                     uses[a] += 1;
@@ -146,13 +165,33 @@ impl InputGeneratorSlp {
             }
             values.push(Some(value));
         }
-        Ok(values[self.output].take().unwrap())
+        let result = values[self.output].take().unwrap();
+        caylex_core::resources::checkpoint()?;
+        Ok(result)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn dag_extraction_propagates_resource_errors_and_can_be_retried() {
+        let nodes = [SlpInstruction::Identity];
+        let scope = caylex_core::ResourceScope::enter(caylex_core::ResourceLimits {
+            time_limit_ms: Some(1),
+            memory_limit_bytes: None,
+        })
+        .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        assert!(matches!(
+            InputGeneratorSlp::extract_chain(&nodes, &[0], 0, 0),
+            Err(Error::TimeLimit { .. })
+        ));
+        drop(scope);
+        let slp = InputGeneratorSlp::extract_chain(&nodes, &[0], 0, 0).unwrap();
+        assert!(slp.evaluate(&[]).unwrap().is_identity());
+    }
+
     #[test]
     fn extracts_only_reachable_nodes_with_sharing_and_ordered_roots() {
         let mut nodes = vec![SlpInstruction::Identity; 100_000];
@@ -162,7 +201,8 @@ mod tests {
             SlpInstruction::Compose(100_000, 100_001),
             SlpInstruction::Inverse(100_002),
         ]);
-        let slp = InputGeneratorSlp::extract_chain(&nodes, &[100_003, 100_000, 100_002], 3, 2);
+        let slp =
+            InputGeneratorSlp::extract_chain(&nodes, &[100_003, 100_000, 100_002], 3, 2).unwrap();
         assert_eq!(slp.instructions.len(), 6);
         let a = Permutation::from_cycles(3, &[&[0, 1, 2]]).unwrap();
         let b = Permutation::from_cycles(3, &[&[0, 1]]).unwrap();
@@ -181,7 +221,7 @@ mod tests {
         for i in 0..20_000 {
             nodes.push(SlpInstruction::Compose(i, 0));
         }
-        let slp = InputGeneratorSlp::extract_chain(&nodes, &[20_000], 1, 1);
+        let slp = InputGeneratorSlp::extract_chain(&nodes, &[20_000], 1, 1).unwrap();
         assert_eq!(slp.instructions.len(), nodes.len());
         assert!(
             slp.evaluate(&[Permutation::identity(1).unwrap()])

@@ -1,0 +1,2612 @@
+{
+  "passed": true,
+  "timestamp_utc": "2026-11-09T23:13:16.524192+00:00",
+  "platform": "Windows-11-10.0.26300-SP0",
+  "processor": "Intel64 Family 6 Model 197 Stepping 2, GenuineIntel",
+  "logical_cpu": 0,
+  "rustc": "rustc 1.99.1 (58cf8f9c3 2026-10-13)\nbinary: rustc\ncommit-hash: 58cf8f9c35b355199727627d07ae34a4e2846d67\ncommit-date: 2026-10-13\nhost: x86_64-pc-windows-gnu\nrelease: 1.99.1\nLLVM version: 23.1.1\n",
+  "harness_root": "C:\\Users\\feruy\\Desktop\\Caylex\\.reference\\optimization-harnesses\\690598edbc46e710",
+  "harness_sha256": {
+    "allocations.rs": "1773f49fcf3564b4121298e69b643d4fb0616ed992751f608140f1d7e0617ce6",
+    "Cargo.lock": "61747c3052bcad0b614eb780754ebb8e6c1f7f7211ba1d200fd2e11ec1caa4a2",
+    "Cargo.toml": "6342dd492c82bcf6710664a47442e564efba8d17542a6728c35016e410a4bb1b",
+    "main.rs": "83856f97e9a2fe9447cf18f345dc862c9749a7c7b5e62bf14ef8855e4d2abfbb"
+  },
+  "dataset_sha256": "5d132c39d6366800f13ca4fd56623a388d4c703de8b0cde95dabc93d8e2d8361",
+  "measurement_script_sha256": "eee31521e83110b94a332da532ed0840b77c436b6f9ddcbdb4b61fa7a49d6bf0",
+  "repeats": 15,
+  "target_batch_ms": 100,
+  "builds": {
+    "before": {
+      "timing": {
+        "root": "C:\\Users\\feruy\\Desktop\\Caylex\\.reference\\before-resource-audit-2026-11-10",
+        "source_sha256": {
+          "Cargo.lock": "bc572b8e1b269273fe91e77523503cb48efd8ac04473f84e519329e7e1265c49",
+          "Cargo.toml": "66ace51865da59835ecaaeef707cfe26a8addab86b17bc843acbe8dfa6630ade",
+          "crates/caylex-backtrack/Cargo.toml": "a0d1f324775e10c4962707bafbe1eb555d417370784f616868df4a028f7a4b33",
+          "crates/caylex-backtrack/src/lib.rs": "408243a415d789677f699fe5f48976c58d5faa4e4728983ba948557db7743ed7",
+          "crates/caylex-backtrack/src/orbits.rs": "ccb6def207fd53524b9578aa618fda971a739b22b82a1e0103f6bf93ccaab3ed",
+          "crates/caylex-backtrack/src/search.rs": "ece6f5e7a490bbfbdd8ac2e7893d1f7d2a2f1b448934618d5d46c2c359a93f6c",
+          "crates/caylex-backtrack/src/trace.rs": "e1904bb8feda3e5a16cb59081d101be7290fb330ae10957e0804e26bd428862b",
+          "crates/caylex-bsgs/Cargo.toml": "17f8667781cd6f1ec3e3d9015dbb051e0dd982f1bbd4596c7c180c7b4d756fd3",
+          "crates/caylex-bsgs/src/lib.rs": "05d99c0dd766a0fa8ec593cadecacd3e9ec362a309da22533bf837929ca71e63",
+          "crates/caylex-bsgs/src/slp.rs": "452047ca6c88ddc26ddc3d5d378f2b8861a3a654b578eb4bbad2a4a2f922abec",
+          "crates/caylex-cli/Cargo.toml": "e52d5bdf723b83bd150c8cbff7d1228280610a774e6011d72d635dd0b5dc5b2a",
+          "crates/caylex-cli/src/limits.rs": "977493a02b13a9360293b54f6deb16e920c912129a10967f760143f842594461",
+          "crates/caylex-cli/src/main.rs": "4b37f9f0d86f85fdcf0bc6dc04c1ce52a476fcea0464cbd8ef293cf58c547c88",
+          "crates/caylex-cli/tests/cli.rs": "4d171db3f34150273e77f0660e2a054ca161b3a1f4ddf333fc79079d885fed1c",
+          "crates/caylex-cli/tests/continued.rs": "c64fc2d3363903a2f537f138c2fcf7cbb67c0d59ee77df21d3bbe7e871c5b8a1",
+          "crates/caylex-cli/tests/limits.rs": "6e6a7f7e986a7b259055bfb77f4b3b30669906510d9116ab2ecc7f5d76833282",
+          "crates/caylex-core/Cargo.toml": "eff876bdff60fba0ae3ca77124cd10b7ef13fd3daf52accfe73d8373f192a529",
+          "crates/caylex-core/src/lib.rs": "8a9bb56dc209906059f1241be212ed30693f7de3a70df80f16a13bbcb21d572f",
+          "crates/caylex-core/src/resources.rs": "f873241d9f646164a30d3eaae6065c025ac3537f4b6054a13e367b33fcda621c",
+          "crates/caylex-graph/Cargo.toml": "373c52f10c4c4ebeab2c95b4ac416490e797ffaecc5404f7bd145976c35b76b6",
+          "crates/caylex-graph/src/colored.rs": "584ff88ecf7e7d203e3e2236d5d070ff23cec970d282cf955925720cf6ab0d28",
+          "crates/caylex-graph/src/lib.rs": "ee321cd3269ee0fa800a0e4e83a23269e9fcfb076b62a20f7897bd1089c8d765",
+          "crates/caylex-permutation/Cargo.toml": "688a70d1ef2d8cb63f045e5d9262d3c6ce2b2016f4e8828e8cce1a62d4ce9d71",
+          "crates/caylex-permutation/src/lib.rs": "9db5328bdd99ac69419506da9f65b0c4eea7782978787b73dfc03a012182008b",
+          "crates/caylex-realization/Cargo.toml": "ba645267b8383bf52fa8bfcf14169bec34b4bf8be7905d3c022341809c9e43b2",
+          "crates/caylex-realization/src/lib.rs": "92cb39ed24525251fce2e955a446508964c5051e96f70d8611d0b9015b7da6a3",
+          "crates/caylex-resource/Cargo.toml": "cf7779a89cc3722d381ed18ecd4e87fa4b64c4e0da45804f6d844d37eeb584c9",
+          "crates/caylex-resource/src/lib.rs": "072c29fe37c7149f3d1be5356cab142abd58b446eded6f8a5eb9f6e50a7da628",
+          "crates/caylex-search/Cargo.toml": "ffac014ac0745ad2ca6240515a47d84b493c7ac81b76a40af0943588ef87fe1e",
+          "crates/caylex-search/src/lib.rs": "d6343c0c12e57fc27ad00057b6b1adcdf02b9ee5f940a53354256a11f94a08f3",
+          "crates/condense/Cargo.toml": "919962ce90d5437d60e0b8a2706e32a51e8ad4e8ea7382d6377613c30aac0e72",
+          "crates/condense/src/lib.rs": "5d9f0ed3d5bdd7fc64d741fc4d496b49c1144e3da956a09de16ccab39bc727bd",
+          "crates/condense/src/main.rs": "817caabe72ae8c60ab1e0e15e788f5d404f764e76164a1216bac89bb9cef25cd",
+          "crates/condense/src/realize/graph.rs": "059bf0804a023e92b75c008a45db12932fa1a3d61a1d30402dd4fee3c0088433",
+          "crates/condense/src/realize/mod.rs": "671d5c40e552a22873a5747fd409ce18b9dab7d841b22e12ab7822f254b3079d",
+          "crates/condense/src/realize/native_engine.rs": "0d881d52b441d3fa9bb329d98dc0a36a415752ae882365574ca20e877f83bb90",
+          "crates/condense/src/realize/realization.rs": "5dd9d6d31b8aedb4ef76d7031f7629fb5e9d6c9f32802af96efbb44d9411c61c",
+          "crates/condense/src/realize/realization_type.rs": "70a478cd490bea1a812104a3221fb06023f16549d93e3e7a828fecd563f43037",
+          "crates/drlib/benches/category_profile.rs": "f5bb495cbdbb4edfede8e230c2bda478b4afe8648ce9ecd71c1adb66567688d3",
+          "crates/drlib/Cargo.toml": "ca386dddb45721adcee9912bcbe1e2872b66cf7bb690c49db21cab045e64a4f9",
+          "crates/drlib/examples/bench_big.rs": "0ff1177880734f58465ec63cdebdce59ea176a1c256a95a166805ec24c813ecb",
+          "crates/drlib/src/interface/cli.rs": "e06f98e7afbf803cb5e61212fa776822e8c5aa6ef3c92b94f5291d037bff30d5",
+          "crates/drlib/src/interface/io.rs": "8bc3ccd7c1285b5e63a03e6f0307960bf583e31661dd4cc9b0794109ba2ecb84",
+          "crates/drlib/src/kernel/aut.rs": "21da3dead1d27c256fc33edb42a195ef0b0d0a13f588d3cffe6aa2be3d0240b2",
+          "crates/drlib/src/kernel/graph.rs": "7dc6fd223077293db24e5ddc6a5e71d4a007b5e8eea342458879f1b0aba577fa",
+          "crates/drlib/src/kernel/perm.rs": "e5cf55b803a4f3947a0c3c6ec11eef62d980831067235d433f420c3a1726f4a9",
+          "crates/drlib/src/lib.rs": "98ded4d36d8a223760ce48d2417b390bc88af9cc7471a9d7e62ebb0e886c0c8d",
+          "crates/drlib/src/search/config.rs": "6937ab501292f31b35eb3ea32f6ebb36668ae439baf7a66aab2c302afbebc670",
+          "crates/drlib/src/search/coset.rs": "e55ae2506a7081120676428be099fd53d67eae9ebcbdfb224fd1a346e7a3ca13",
+          "crates/drlib/src/search/dpll.rs": "9567d2d61345c1e4da8037f2383d3bdba80c7f45af2bab3979198fc96616010b",
+          "crates/drlib/src/search/gprofile.rs": "63522200fad69daa1638e3bf5d8f28ac86a2acf735b72ce43b24c2f56fd29d70",
+          "crates/drlib/src/search/groups.rs": "e7d93924c500b3b7957fe90ce31e422994d234f8f736eac855584c913d5c8f3b",
+          "crates/drlib/src/search/scan.rs": "f5fb009c3c2e57390897839844b96793f4aa0f502af04d56fd388ff724fb1355",
+          "crates/drlib/src/theory/analyse.rs": "c47c505a0a95617f49767fa3b0577d3bc2dc1fa27d9de1393f6687ed997eded1",
+          "crates/drlib/src/theory/category.rs": "d4268fc9466926b40166ca596c33e75c4e6f1bc16c4730901e8b9804e48d1d2e",
+          "crates/drlib/src/theory/copies.rs": "a07fd690bd7425b6675773ca5c38e77b495fd089817bd5ea6b0f1407bb766272",
+          "crates/drlib/src/theory/joint.rs": "54ce9148a1b12656fdde0431749f886b68b24d2e26e5ccab4af26ac7f1a58961",
+          "crates/drlib/src/theory/tuple_orbits.rs": "d774a5c5dcad36f235cda730a180b353347aae758e6566cb371696889e4ea089",
+          "crates/drlib/src/theory/types.rs": "d6f27456886021b2f4853a4c39aae594a30717323365892acd6465b7511f7ad5",
+          "src/lib.rs": "5d528d314ef7436ac065115e3208572f69af4666a2027affdc78c30c6cbea814"
+        },
+        "command": [
+          "cargo",
+          "+stable-x86_64-pc-windows-gnu",
+          "build",
+          "--release",
+          "--offline",
+          "--manifest-path",
+          "C:\\Users\\feruy\\Desktop\\Caylex\\.reference\\optimization-runners\\690598edbc46e710\\resource-before-2026-11-10\\Cargo.toml",
+          "--target-dir",
+          "C:\\Users\\feruy\\Desktop\\Caylex\\.reference\\optimization-runners\\690598edbc46e710\\resource-before-2026-11-10\\target"
+        ],
+        "manifest": "C:\\Users\\feruy\\Desktop\\Caylex\\.reference\\resource-check-initial-2026-11-10\\runners\\before\\Cargo.toml",
+        "runner_manifest_sha256": "1abab12aa791f7a736ec1c23bd12d3164d9fb1f60ad61901786c58630c6b2541",
+        "runner_lock_sha256": "61747c3052bcad0b614eb780754ebb8e6c1f7f7211ba1d200fd2e11ec1caa4a2",
+        "binary": "C:\\Users\\feruy\\Desktop\\Caylex\\.reference\\resource-check-initial-2026-11-10\\runners\\before\\caylex-optimization.exe",
+        "binary_sha256": "55c95cc43fcf4515eb37c2d404ea553d2b3fb27f5aa1f7b17f409018ac4d9d40",
+        "original_binary": "C:\\Users\\feruy\\Desktop\\Caylex\\.reference\\optimization-runners\\690598edbc46e710\\resource-before-2026-11-10\\target\\release\\caylex-optimization.exe",
+        "original_manifest": "C:\\Users\\feruy\\Desktop\\Caylex\\.reference\\optimization-runners\\690598edbc46e710\\resource-before-2026-11-10\\Cargo.toml"
+      }
+    },
+    "after": {
+      "timing": {
+        "root": "C:\\Users\\feruy\\Desktop\\Caylex\\.reference\\resource-check-initial-2026-11-10",
+        "source_sha256": {
+          "Cargo.lock": "bc572b8e1b269273fe91e77523503cb48efd8ac04473f84e519329e7e1265c49",
+          "Cargo.toml": "66ace51865da59835ecaaeef707cfe26a8addab86b17bc843acbe8dfa6630ade",
+          "crates/caylex-backtrack/Cargo.toml": "a0d1f324775e10c4962707bafbe1eb555d417370784f616868df4a028f7a4b33",
+          "crates/caylex-backtrack/src/lib.rs": "408243a415d789677f699fe5f48976c58d5faa4e4728983ba948557db7743ed7",
+          "crates/caylex-backtrack/src/orbits.rs": "ccb6def207fd53524b9578aa618fda971a739b22b82a1e0103f6bf93ccaab3ed",
+          "crates/caylex-backtrack/src/search.rs": "ece6f5e7a490bbfbdd8ac2e7893d1f7d2a2f1b448934618d5d46c2c359a93f6c",
+          "crates/caylex-backtrack/src/trace.rs": "e1904bb8feda3e5a16cb59081d101be7290fb330ae10957e0804e26bd428862b",
+          "crates/caylex-bsgs/Cargo.toml": "17f8667781cd6f1ec3e3d9015dbb051e0dd982f1bbd4596c7c180c7b4d756fd3",
+          "crates/caylex-bsgs/src/lib.rs": "30dc66f1b1590f4be7f47d014784a63245763e36326e5d700c252fca92bb998d",
+          "crates/caylex-bsgs/src/slp.rs": "8c01c6e377b6c744080d3ea0c4d2d68bc9999b6a19f33045436555fe7ec2bec1",
+          "crates/caylex-cli/Cargo.toml": "e52d5bdf723b83bd150c8cbff7d1228280610a774e6011d72d635dd0b5dc5b2a",
+          "crates/caylex-cli/src/limits.rs": "977493a02b13a9360293b54f6deb16e920c912129a10967f760143f842594461",
+          "crates/caylex-cli/src/main.rs": "4b37f9f0d86f85fdcf0bc6dc04c1ce52a476fcea0464cbd8ef293cf58c547c88",
+          "crates/caylex-cli/tests/cli.rs": "4d171db3f34150273e77f0660e2a054ca161b3a1f4ddf333fc79079d885fed1c",
+          "crates/caylex-cli/tests/continued.rs": "c64fc2d3363903a2f537f138c2fcf7cbb67c0d59ee77df21d3bbe7e871c5b8a1",
+          "crates/caylex-cli/tests/limits.rs": "6e6a7f7e986a7b259055bfb77f4b3b30669906510d9116ab2ecc7f5d76833282",
+          "crates/caylex-core/Cargo.toml": "eff876bdff60fba0ae3ca77124cd10b7ef13fd3daf52accfe73d8373f192a529",
+          "crates/caylex-core/src/lib.rs": "8a9bb56dc209906059f1241be212ed30693f7de3a70df80f16a13bbcb21d572f",
+          "crates/caylex-core/src/resources.rs": "f873241d9f646164a30d3eaae6065c025ac3537f4b6054a13e367b33fcda621c",
+          "crates/caylex-graph/Cargo.toml": "373c52f10c4c4ebeab2c95b4ac416490e797ffaecc5404f7bd145976c35b76b6",
+          "crates/caylex-graph/src/colored.rs": "584ff88ecf7e7d203e3e2236d5d070ff23cec970d282cf955925720cf6ab0d28",
+          "crates/caylex-graph/src/lib.rs": "ee321cd3269ee0fa800a0e4e83a23269e9fcfb076b62a20f7897bd1089c8d765",
+          "crates/caylex-permutation/Cargo.toml": "688a70d1ef2d8cb63f045e5d9262d3c6ce2b2016f4e8828e8cce1a62d4ce9d71",
+          "crates/caylex-permutation/src/lib.rs": "9db5328bdd99ac69419506da9f65b0c4eea7782978787b73dfc03a012182008b",
+          "crates/caylex-realization/Cargo.toml": "ba645267b8383bf52fa8bfcf14169bec34b4bf8be7905d3c022341809c9e43b2",
+          "crates/caylex-realization/src/lib.rs": "92cb39ed24525251fce2e955a446508964c5051e96f70d8611d0b9015b7da6a3",
+          "crates/caylex-resource/Cargo.toml": "cf7779a89cc3722d381ed18ecd4e87fa4b64c4e0da45804f6d844d37eeb584c9",
+          "crates/caylex-resource/src/lib.rs": "072c29fe37c7149f3d1be5356cab142abd58b446eded6f8a5eb9f6e50a7da628",
+          "crates/caylex-search/Cargo.toml": "ffac014ac0745ad2ca6240515a47d84b493c7ac81b76a40af0943588ef87fe1e",
+          "crates/caylex-search/src/lib.rs": "d6343c0c12e57fc27ad00057b6b1adcdf02b9ee5f940a53354256a11f94a08f3",
+          "crates/condense/Cargo.toml": "919962ce90d5437d60e0b8a2706e32a51e8ad4e8ea7382d6377613c30aac0e72",
+          "crates/condense/src/lib.rs": "5d9f0ed3d5bdd7fc64d741fc4d496b49c1144e3da956a09de16ccab39bc727bd",
+          "crates/condense/src/main.rs": "817caabe72ae8c60ab1e0e15e788f5d404f764e76164a1216bac89bb9cef25cd",
+          "crates/condense/src/realize/graph.rs": "059bf0804a023e92b75c008a45db12932fa1a3d61a1d30402dd4fee3c0088433",
+          "crates/condense/src/realize/mod.rs": "671d5c40e552a22873a5747fd409ce18b9dab7d841b22e12ab7822f254b3079d",
+          "crates/condense/src/realize/native_engine.rs": "0d881d52b441d3fa9bb329d98dc0a36a415752ae882365574ca20e877f83bb90",
+          "crates/condense/src/realize/realization.rs": "5dd9d6d31b8aedb4ef76d7031f7629fb5e9d6c9f32802af96efbb44d9411c61c",
+          "crates/condense/src/realize/realization_type.rs": "70a478cd490bea1a812104a3221fb06023f16549d93e3e7a828fecd563f43037",
+          "crates/drlib/benches/category_profile.rs": "f5bb495cbdbb4edfede8e230c2bda478b4afe8648ce9ecd71c1adb66567688d3",
+          "crates/drlib/Cargo.toml": "ca386dddb45721adcee9912bcbe1e2872b66cf7bb690c49db21cab045e64a4f9",
+          "crates/drlib/examples/bench_big.rs": "0ff1177880734f58465ec63cdebdce59ea176a1c256a95a166805ec24c813ecb",
+          "crates/drlib/src/interface/cli.rs": "e06f98e7afbf803cb5e61212fa776822e8c5aa6ef3c92b94f5291d037bff30d5",
+          "crates/drlib/src/interface/io.rs": "8bc3ccd7c1285b5e63a03e6f0307960bf583e31661dd4cc9b0794109ba2ecb84",
+          "crates/drlib/src/kernel/aut.rs": "21da3dead1d27c256fc33edb42a195ef0b0d0a13f588d3cffe6aa2be3d0240b2",
+          "crates/drlib/src/kernel/graph.rs": "7dc6fd223077293db24e5ddc6a5e71d4a007b5e8eea342458879f1b0aba577fa",
+          "crates/drlib/src/kernel/perm.rs": "e5cf55b803a4f3947a0c3c6ec11eef62d980831067235d433f420c3a1726f4a9",
+          "crates/drlib/src/lib.rs": "98ded4d36d8a223760ce48d2417b390bc88af9cc7471a9d7e62ebb0e886c0c8d",
+          "crates/drlib/src/search/config.rs": "6937ab501292f31b35eb3ea32f6ebb36668ae439baf7a66aab2c302afbebc670",
+          "crates/drlib/src/search/coset.rs": "e55ae2506a7081120676428be099fd53d67eae9ebcbdfb224fd1a346e7a3ca13",
+          "crates/drlib/src/search/dpll.rs": "9567d2d61345c1e4da8037f2383d3bdba80c7f45af2bab3979198fc96616010b",
+          "crates/drlib/src/search/gprofile.rs": "63522200fad69daa1638e3bf5d8f28ac86a2acf735b72ce43b24c2f56fd29d70",
+          "crates/drlib/src/search/groups.rs": "e7d93924c500b3b7957fe90ce31e422994d234f8f736eac855584c913d5c8f3b",
+          "crates/drlib/src/search/scan.rs": "f5fb009c3c2e57390897839844b96793f4aa0f502af04d56fd388ff724fb1355",
+          "crates/drlib/src/theory/analyse.rs": "c47c505a0a95617f49767fa3b0577d3bc2dc1fa27d9de1393f6687ed997eded1",
+          "crates/drlib/src/theory/category.rs": "d4268fc9466926b40166ca596c33e75c4e6f1bc16c4730901e8b9804e48d1d2e",
+          "crates/drlib/src/theory/copies.rs": "a07fd690bd7425b6675773ca5c38e77b495fd089817bd5ea6b0f1407bb766272",
+          "crates/drlib/src/theory/joint.rs": "54ce9148a1b12656fdde0431749f886b68b24d2e26e5ccab4af26ac7f1a58961",
+          "crates/drlib/src/theory/tuple_orbits.rs": "d774a5c5dcad36f235cda730a180b353347aae758e6566cb371696889e4ea089",
+          "crates/drlib/src/theory/types.rs": "d6f27456886021b2f4853a4c39aae594a30717323365892acd6465b7511f7ad5",
+          "src/lib.rs": "5d528d314ef7436ac065115e3208572f69af4666a2027affdc78c30c6cbea814"
+        },
+        "command": [
+          "cargo",
+          "+stable-x86_64-pc-windows-gnu",
+          "build",
+          "--release",
+          "--offline",
+          "--manifest-path",
+          "C:\\Users\\feruy\\Desktop\\Caylex\\.reference\\optimization-runners\\690598edbc46e710\\resource-after-2026-11-10\\Cargo.toml",
+          "--target-dir",
+          "C:\\Users\\feruy\\Desktop\\Caylex\\.reference\\optimization-runners\\690598edbc46e710\\resource-after-2026-11-10\\target"
+        ],
+        "manifest": "C:\\Users\\feruy\\Desktop\\Caylex\\.reference\\resource-check-initial-2026-11-10\\runners\\after\\Cargo.toml",
+        "runner_manifest_sha256": "7950bcb84bea2b9ed6cbe2cab114a0d239e5761fb628a63c9a27b2998c0b8f3e",
+        "runner_lock_sha256": "61747c3052bcad0b614eb780754ebb8e6c1f7f7211ba1d200fd2e11ec1caa4a2",
+        "binary": "C:\\Users\\feruy\\Desktop\\Caylex\\.reference\\resource-check-initial-2026-11-10\\runners\\after\\caylex-optimization.exe",
+        "binary_sha256": "f3b593d947bc4e7b80d7e2328f6a5a12e672137ee9cc7d50842266adbd879af5",
+        "original_binary": "C:\\Users\\feruy\\Desktop\\Caylex\\.reference\\optimization-runners\\690598edbc46e710\\resource-after-2026-11-10\\target\\release\\caylex-optimization.exe",
+        "original_manifest": "C:\\Users\\feruy\\Desktop\\Caylex\\.reference\\optimization-runners\\690598edbc46e710\\resource-after-2026-11-10\\Cargo.toml",
+        "original_source_root": "C:\\Users\\feruy\\Desktop\\Caylex"
+      }
+    }
+  },
+  "results": [
+    {
+      "case": "prefix:C257",
+      "samples": {
+        "before": [
+          {
+            "elapsed_ns": 100476100,
+            "engine": 6,
+            "iterations": 454545,
+            "memory": {
+              "peak_private_commit_bytes": 745472,
+              "peak_working_set_bytes": 4456448
+            },
+            "ns_per_op": 221.04764104764104,
+            "order": "257",
+            "trial": 0
+          },
+          {
+            "elapsed_ns": 102136500,
+            "engine": 6,
+            "iterations": 454545,
+            "memory": {
+              "peak_private_commit_bytes": 741376,
+              "peak_working_set_bytes": 4456448
+            },
+            "ns_per_op": 224.7005247005247,
+            "order": "257",
+            "trial": 1
+          },
+          {
+            "elapsed_ns": 98662700,
+            "engine": 6,
+            "iterations": 454545,
+            "memory": {
+              "peak_private_commit_bytes": 733184,
+              "peak_working_set_bytes": 4452352
+            },
+            "ns_per_op": 217.05815705815706,
+            "order": "257",
+            "trial": 2
+          },
+          {
+            "elapsed_ns": 107434500,
+            "engine": 6,
+            "iterations": 454545,
+            "memory": {
+              "peak_private_commit_bytes": 749568,
+              "peak_working_set_bytes": 4460544
+            },
+            "ns_per_op": 236.35613635613635,
+            "order": "257",
+            "trial": 3
+          },
+          {
+            "elapsed_ns": 102216900,
+            "engine": 6,
+            "iterations": 454545,
+            "memory": {
+              "peak_private_commit_bytes": 749568,
+              "peak_working_set_bytes": 4456448
+            },
+            "ns_per_op": 224.87740487740487,
+            "order": "257",
+            "trial": 4
+          },
+          {
+            "elapsed_ns": 100839900,
+            "engine": 6,
+            "iterations": 454545,
+            "memory": {
+              "peak_private_commit_bytes": 737280,
+              "peak_working_set_bytes": 4452352
+            },
+            "ns_per_op": 221.84800184800184,
+            "order": "257",
+            "trial": 5
+          },
+          {
+            "elapsed_ns": 99822500,
+            "engine": 6,
+            "iterations": 454545,
+            "memory": {
+              "peak_private_commit_bytes": 741376,
+              "peak_working_set_bytes": 4452352
+            },
+            "ns_per_op": 219.6097196097196,
+            "order": "257",
+            "trial": 6
+          },
+          {
+            "elapsed_ns": 96239900,
+            "engine": 6,
+            "iterations": 454545,
+            "memory": {
+              "peak_private_commit_bytes": 741376,
+              "peak_working_set_bytes": 4452352
+            },
+            "ns_per_op": 211.72799172799174,
+            "order": "257",
+            "trial": 7
+          },
+          {
+            "elapsed_ns": 101235300,
+            "engine": 6,
+            "iterations": 454545,
+            "memory": {
+              "peak_private_commit_bytes": 753664,
+              "peak_working_set_bytes": 4460544
+            },
+            "ns_per_op": 222.71788271788273,
+            "order": "257",
+            "trial": 8
+          },
+          {
+            "elapsed_ns": 105352100,
+            "engine": 6,
+            "iterations": 454545,
+            "memory": {
+              "peak_private_commit_bytes": 745472,
+              "peak_working_set_bytes": 4456448
+            },
+            "ns_per_op": 231.77485177485178,
+            "order": "257",
+            "trial": 9
+          },
+          {
+            "elapsed_ns": 100974600,
+            "engine": 6,
+            "iterations": 454545,
+            "memory": {
+              "peak_private_commit_bytes": 745472,
+              "peak_working_set_bytes": 4452352
+            },
+            "ns_per_op": 222.14434214434215,
+            "order": "257",
+            "trial": 10
+          },
+          {
+            "elapsed_ns": 96678700,
+            "engine": 6,
+            "iterations": 454545,
+            "memory": {
+              "peak_private_commit_bytes": 737280,
+              "peak_working_set_bytes": 4456448
+            },
+            "ns_per_op": 212.6933526933527,
+            "order": "257",
+            "trial": 11
+          },
+          {
+            "elapsed_ns": 103839400,
+            "engine": 6,
+            "iterations": 454545,
+            "memory": {
+              "peak_private_commit_bytes": 700416,
+              "peak_working_set_bytes": 4415488
+            },
+            "ns_per_op": 228.44690844690845,
+            "order": "257",
+            "trial": 12
+          },
+          {
+            "elapsed_ns": 99129400,
+            "engine": 6,
+            "iterations": 454545,
+            "memory": {
+              "peak_private_commit_bytes": 745472,
+              "peak_working_set_bytes": 4456448
+            },
+            "ns_per_op": 218.08489808489807,
+            "order": "257",
+            "trial": 13
+          },
+          {
+            "elapsed_ns": 99333500,
+            "engine": 6,
+            "iterations": 454545,
+            "memory": {
+              "peak_private_commit_bytes": 704512,
+              "peak_working_set_bytes": 4415488
+            },
+            "ns_per_op": 218.53391853391852,
+            "order": "257",
+            "trial": 14
+          }
+        ],
+        "after": [
+          {
+            "elapsed_ns": 105339500,
+            "engine": 6,
+            "iterations": 400000,
+            "memory": {
+              "peak_private_commit_bytes": 745472,
+              "peak_working_set_bytes": 4460544
+            },
+            "ns_per_op": 263.34875,
+            "order": "257",
+            "trial": 0
+          },
+          {
+            "elapsed_ns": 95164300,
+            "engine": 6,
+            "iterations": 400000,
+            "memory": {
+              "peak_private_commit_bytes": 741376,
+              "peak_working_set_bytes": 4460544
+            },
+            "ns_per_op": 237.91075,
+            "order": "257",
+            "trial": 1
+          },
+          {
+            "elapsed_ns": 98649500,
+            "engine": 6,
+            "iterations": 400000,
+            "memory": {
+              "peak_private_commit_bytes": 749568,
+              "peak_working_set_bytes": 4460544
+            },
+            "ns_per_op": 246.62375,
+            "order": "257",
+            "trial": 2
+          },
+          {
+            "elapsed_ns": 99099300,
+            "engine": 6,
+            "iterations": 400000,
+            "memory": {
+              "peak_private_commit_bytes": 749568,
+              "peak_working_set_bytes": 4460544
+            },
+            "ns_per_op": 247.74825,
+            "order": "257",
+            "trial": 3
+          },
+          {
+            "elapsed_ns": 101547600,
+            "engine": 6,
+            "iterations": 400000,
+            "memory": {
+              "peak_private_commit_bytes": 749568,
+              "peak_working_set_bytes": 4460544
+            },
+            "ns_per_op": 253.869,
+            "order": "257",
+            "trial": 4
+          },
+          {
+            "elapsed_ns": 102246600,
+            "engine": 6,
+            "iterations": 400000,
+            "memory": {
+              "peak_private_commit_bytes": 741376,
+              "peak_working_set_bytes": 4460544
+            },
+            "ns_per_op": 255.6165,
+            "order": "257",
+            "trial": 5
+          },
+          {
+            "elapsed_ns": 100166800,
+            "engine": 6,
+            "iterations": 400000,
+            "memory": {
+              "peak_private_commit_bytes": 741376,
+              "peak_working_set_bytes": 4460544
+            },
+            "ns_per_op": 250.417,
+            "order": "257",
+            "trial": 6
+          },
+          {
+            "elapsed_ns": 99971600,
+            "engine": 6,
+            "iterations": 400000,
+            "memory": {
+              "peak_private_commit_bytes": 737280,
+              "peak_working_set_bytes": 4456448
+            },
+            "ns_per_op": 249.929,
+            "order": "257",
+            "trial": 7
+          },
+          {
+            "elapsed_ns": 98652300,
+            "engine": 6,
+            "iterations": 400000,
+            "memory": {
+              "peak_private_commit_bytes": 692224,
+              "peak_working_set_bytes": 4411392
+            },
+            "ns_per_op": 246.63075,
+            "order": "257",
+            "trial": 8
+          },
+          {
+            "elapsed_ns": 99111200,
+            "engine": 6,
+            "iterations": 400000,
+            "memory": {
+              "peak_private_commit_bytes": 757760,
+              "peak_working_set_bytes": 4464640
+            },
+            "ns_per_op": 247.778,
+            "order": "257",
+            "trial": 9
+          },
+          {
+            "elapsed_ns": 105438700,
+            "engine": 6,
+            "iterations": 400000,
+            "memory": {
+              "peak_private_commit_bytes": 741376,
+              "peak_working_set_bytes": 4456448
+            },
+            "ns_per_op": 263.59675,
+            "order": "257",
+            "trial": 10
+          },
+          {
+            "elapsed_ns": 102871700,
+            "engine": 6,
+            "iterations": 400000,
+            "memory": {
+              "peak_private_commit_bytes": 745472,
+              "peak_working_set_bytes": 4460544
+            },
+            "ns_per_op": 257.17925,
+            "order": "257",
+            "trial": 11
+          },
+          {
+            "elapsed_ns": 95530000,
+            "engine": 6,
+            "iterations": 400000,
+            "memory": {
+              "peak_private_commit_bytes": 696320,
+              "peak_working_set_bytes": 4407296
+            },
+            "ns_per_op": 238.825,
+            "order": "257",
+            "trial": 12
+          },
+          {
+            "elapsed_ns": 98838900,
+            "engine": 6,
+            "iterations": 400000,
+            "memory": {
+              "peak_private_commit_bytes": 745472,
+              "peak_working_set_bytes": 4460544
+            },
+            "ns_per_op": 247.09725,
+            "order": "257",
+            "trial": 13
+          },
+          {
+            "elapsed_ns": 101685500,
+            "engine": 6,
+            "iterations": 400000,
+            "memory": {
+              "peak_private_commit_bytes": 741376,
+              "peak_working_set_bytes": 4456448
+            },
+            "ns_per_op": 254.21375,
+            "order": "257",
+            "trial": 14
+          }
+        ]
+      },
+      "summary": {
+        "before": {
+          "median_ns": 221.84800184800184,
+          "min_ns": 211.72799172799174,
+          "max_ns": 236.35613635613635
+        },
+        "after": {
+          "median_ns": 249.929,
+          "min_ns": 237.91075,
+          "max_ns": 263.59675
+        }
+      },
+      "speedup": 0.887644098315929,
+      "paired_ratio_bootstrap_95": [
+        0.8596463351566094,
+        0.9354133610524412
+      ]
+    },
+    {
+      "case": "prefix:C1021",
+      "samples": {
+        "before": [
+          {
+            "elapsed_ns": 108353100,
+            "engine": 6,
+            "iterations": 116279,
+            "memory": {
+              "peak_private_commit_bytes": 729088,
+              "peak_working_set_bytes": 4444160
+            },
+            "ns_per_op": 931.8372191023315,
+            "order": "1021",
+            "trial": 0
+          },
+          {
+            "elapsed_ns": 99975700,
+            "engine": 6,
+            "iterations": 116279,
+            "memory": {
+              "peak_private_commit_bytes": 745472,
+              "peak_working_set_bytes": 4452352
+            },
+            "ns_per_op": 859.7915358749216,
+            "order": "1021",
+            "trial": 1
+          },
+          {
+            "elapsed_ns": 112786300,
+            "engine": 6,
+            "iterations": 116279,
+            "memory": {
+              "peak_private_commit_bytes": 733184,
+              "peak_working_set_bytes": 4444160
+            },
+            "ns_per_op": 969.9627619776572,
+            "order": "1021",
+            "trial": 2
+          },
+          {
+            "elapsed_ns": 108847700,
+            "engine": 6,
+            "iterations": 116279,
+            "memory": {
+              "peak_private_commit_bytes": 729088,
+              "peak_working_set_bytes": 4444160
+            },
+            "ns_per_op": 936.090781654469,
+            "order": "1021",
+            "trial": 3
+          },
+          {
+            "elapsed_ns": 95369800,
+            "engine": 6,
+            "iterations": 116279,
+            "memory": {
+              "peak_private_commit_bytes": 712704,
+              "peak_working_set_bytes": 4440064
+            },
+            "ns_per_op": 820.1807721084633,
+            "order": "1021",
+            "trial": 4
+          },
+          {
+            "elapsed_ns": 98234500,
+            "engine": 6,
+            "iterations": 116279,
+            "memory": {
+              "peak_private_commit_bytes": 737280,
+              "peak_working_set_bytes": 4448256
+            },
+            "ns_per_op": 844.8172068903241,
+            "order": "1021",
+            "trial": 5
+          },
+          {
+            "elapsed_ns": 95244900,
+            "engine": 6,
+            "iterations": 116279,
+            "memory": {
+              "peak_private_commit_bytes": 737280,
+              "peak_working_set_bytes": 4448256
+            },
+            "ns_per_op": 819.1066314639788,
+            "order": "1021",
+            "trial": 6
+          },
+          {
+            "elapsed_ns": 111501700,
+            "engine": 6,
+            "iterations": 116279,
+            "memory": {
+              "peak_private_commit_bytes": 741376,
+              "peak_working_set_bytes": 4456448
+            },
+            "ns_per_op": 958.9151953491172,
+            "order": "1021",
+            "trial": 7
+          },
+          {
+            "elapsed_ns": 111992100,
+            "engine": 6,
+            "iterations": 116279,
+            "memory": {
+              "peak_private_commit_bytes": 729088,
+              "peak_working_set_bytes": 4444160
+            },
+            "ns_per_op": 963.1326378795827,
+            "order": "1021",
+            "trial": 8
+          },
+          {
+            "elapsed_ns": 100561400,
+            "engine": 6,
+            "iterations": 116279,
+            "memory": {
+              "peak_private_commit_bytes": 737280,
+              "peak_working_set_bytes": 4448256
+            },
+            "ns_per_op": 864.8285588971354,
+            "order": "1021",
+            "trial": 9
+          },
+          {
+            "elapsed_ns": 118392200,
+            "engine": 6,
+            "iterations": 116279,
+            "memory": {
+              "peak_private_commit_bytes": 724992,
+              "peak_working_set_bytes": 4444160
+            },
+            "ns_per_op": 1018.1735309041186,
+            "order": "1021",
+            "trial": 10
+          },
+          {
+            "elapsed_ns": 93795000,
+            "engine": 6,
+            "iterations": 116279,
+            "memory": {
+              "peak_private_commit_bytes": 737280,
+              "peak_working_set_bytes": 4448256
+            },
+            "ns_per_op": 806.6374839824904,
+            "order": "1021",
+            "trial": 11
+          },
+          {
+            "elapsed_ns": 112624100,
+            "engine": 6,
+            "iterations": 116279,
+            "memory": {
+              "peak_private_commit_bytes": 729088,
+              "peak_working_set_bytes": 4444160
+            },
+            "ns_per_op": 968.5678411407047,
+            "order": "1021",
+            "trial": 12
+          },
+          {
+            "elapsed_ns": 112810000,
+            "engine": 6,
+            "iterations": 116279,
+            "memory": {
+              "peak_private_commit_bytes": 729088,
+              "peak_working_set_bytes": 4444160
+            },
+            "ns_per_op": 970.1665820999492,
+            "order": "1021",
+            "trial": 13
+          },
+          {
+            "elapsed_ns": 97396400,
+            "engine": 6,
+            "iterations": 116279,
+            "memory": {
+              "peak_private_commit_bytes": 737280,
+              "peak_working_set_bytes": 4448256
+            },
+            "ns_per_op": 837.6095425657255,
+            "order": "1021",
+            "trial": 14
+          }
+        ],
+        "after": [
+          {
+            "elapsed_ns": 96658700,
+            "engine": 6,
+            "iterations": 112359,
+            "memory": {
+              "peak_private_commit_bytes": 712704,
+              "peak_working_set_bytes": 4448256
+            },
+            "ns_per_op": 860.266645306562,
+            "order": "1021",
+            "trial": 0
+          },
+          {
+            "elapsed_ns": 97459300,
+            "engine": 6,
+            "iterations": 112359,
+            "memory": {
+              "peak_private_commit_bytes": 733184,
+              "peak_working_set_bytes": 4452352
+            },
+            "ns_per_op": 867.3920202208991,
+            "order": "1021",
+            "trial": 1
+          },
+          {
+            "elapsed_ns": 97146300,
+            "engine": 6,
+            "iterations": 112359,
+            "memory": {
+              "peak_private_commit_bytes": 724992,
+              "peak_working_set_bytes": 4448256
+            },
+            "ns_per_op": 864.6063065709022,
+            "order": "1021",
+            "trial": 2
+          },
+          {
+            "elapsed_ns": 104248800,
+            "engine": 6,
+            "iterations": 112359,
+            "memory": {
+              "peak_private_commit_bytes": 741376,
+              "peak_working_set_bytes": 4452352
+            },
+            "ns_per_op": 927.8188663124449,
+            "order": "1021",
+            "trial": 3
+          },
+          {
+            "elapsed_ns": 94025300,
+            "engine": 6,
+            "iterations": 112359,
+            "memory": {
+              "peak_private_commit_bytes": 737280,
+              "peak_working_set_bytes": 4452352
+            },
+            "ns_per_op": 836.8292704634252,
+            "order": "1021",
+            "trial": 4
+          },
+          {
+            "elapsed_ns": 121831900,
+            "engine": 6,
+            "iterations": 112359,
+            "memory": {
+              "peak_private_commit_bytes": 733184,
+              "peak_working_set_bytes": 4448256
+            },
+            "ns_per_op": 1084.3092231151932,
+            "order": "1021",
+            "trial": 5
+          },
+          {
+            "elapsed_ns": 98064000,
+            "engine": 6,
+            "iterations": 112359,
+            "memory": {
+              "peak_private_commit_bytes": 749568,
+              "peak_working_set_bytes": 4464640
+            },
+            "ns_per_op": 872.7738765919953,
+            "order": "1021",
+            "trial": 6
+          },
+          {
+            "elapsed_ns": 107415300,
+            "engine": 6,
+            "iterations": 112359,
+            "memory": {
+              "peak_private_commit_bytes": 741376,
+              "peak_working_set_bytes": 4452352
+            },
+            "ns_per_op": 956.0008544041866,
+            "order": "1021",
+            "trial": 7
+          },
+          {
+            "elapsed_ns": 113345100,
+            "engine": 6,
+            "iterations": 112359,
+            "memory": {
+              "peak_private_commit_bytes": 741376,
+              "peak_working_set_bytes": 4456448
+            },
+            "ns_per_op": 1008.7763330040317,
+            "order": "1021",
+            "trial": 8
+          },
+          {
+            "elapsed_ns": 98114100,
+            "engine": 6,
+            "iterations": 112359,
+            "memory": {
+              "peak_private_commit_bytes": 737280,
+              "peak_working_set_bytes": 4452352
+            },
+            "ns_per_op": 873.219768776867,
+            "order": "1021",
+            "trial": 9
+          },
+          {
+            "elapsed_ns": 94412800,
+            "engine": 6,
+            "iterations": 112359,
+            "memory": {
+              "peak_private_commit_bytes": 737280,
+              "peak_working_set_bytes": 4452352
+            },
+            "ns_per_op": 840.2780373623831,
+            "order": "1021",
+            "trial": 10
+          },
+          {
+            "elapsed_ns": 107766900,
+            "engine": 6,
+            "iterations": 112359,
+            "memory": {
+              "peak_private_commit_bytes": 757760,
+              "peak_working_set_bytes": 4468736
+            },
+            "ns_per_op": 959.1301097375377,
+            "order": "1021",
+            "trial": 11
+          },
+          {
+            "elapsed_ns": 102413300,
+            "engine": 6,
+            "iterations": 112359,
+            "memory": {
+              "peak_private_commit_bytes": 737280,
+              "peak_working_set_bytes": 4452352
+            },
+            "ns_per_op": 911.4828362658977,
+            "order": "1021",
+            "trial": 12
+          },
+          {
+            "elapsed_ns": 93119400,
+            "engine": 6,
+            "iterations": 112359,
+            "memory": {
+              "peak_private_commit_bytes": 737280,
+              "peak_working_set_bytes": 4452352
+            },
+            "ns_per_op": 828.7667209569327,
+            "order": "1021",
+            "trial": 13
+          },
+          {
+            "elapsed_ns": 100469300,
+            "engine": 6,
+            "iterations": 112359,
+            "memory": {
+              "peak_private_commit_bytes": 733184,
+              "peak_working_set_bytes": 4452352
+            },
+            "ns_per_op": 894.1811514876423,
+            "order": "1021",
+            "trial": 14
+          }
+        ]
+      },
+      "summary": {
+        "before": {
+          "median_ns": 931.8372191023315,
+          "min_ns": 806.6374839824904,
+          "max_ns": 1018.1735309041186
+        },
+        "after": {
+          "median_ns": 873.219768776867,
+          "min_ns": 828.7667209569327,
+          "max_ns": 1084.3092231151932
+        }
+      },
+      "speedup": 1.067127946962963,
+      "paired_ratio_bootstrap_95": [
+        0.9385095652294542,
+        1.0626287216868164
+      ]
+    },
+    {
+      "case": "transporter:C257",
+      "samples": {
+        "before": [
+          {
+            "elapsed_ns": 154121100,
+            "engine": 6,
+            "iterations": 2920,
+            "memory": {
+              "peak_private_commit_bytes": 1523712,
+              "peak_working_set_bytes": 5087232
+            },
+            "metrics": {
+              "leaves": 1,
+              "nodes": 4,
+              "orbit_pruned": 0,
+              "prefix_closure_products": 0,
+              "refinement_calls": 8,
+              "reported_peak_bytes": 79985
+            },
+            "ns_per_op": 52781.19863013698,
+            "order": "transporter",
+            "trial": 0
+          },
+          {
+            "elapsed_ns": 143828400,
+            "engine": 6,
+            "iterations": 2920,
+            "memory": {
+              "peak_private_commit_bytes": 1519616,
+              "peak_working_set_bytes": 5066752
+            },
+            "metrics": {
+              "leaves": 1,
+              "nodes": 4,
+              "orbit_pruned": 0,
+              "prefix_closure_products": 0,
+              "refinement_calls": 8,
+              "reported_peak_bytes": 79985
+            },
+            "ns_per_op": 49256.30136986302,
+            "order": "transporter",
+            "trial": 1
+          },
+          {
+            "elapsed_ns": 127986000,
+            "engine": 6,
+            "iterations": 2920,
+            "memory": {
+              "peak_private_commit_bytes": 1658880,
+              "peak_working_set_bytes": 5156864
+            },
+            "metrics": {
+              "leaves": 1,
+              "nodes": 4,
+              "orbit_pruned": 0,
+              "prefix_closure_products": 0,
+              "refinement_calls": 8,
+              "reported_peak_bytes": 79985
+            },
+            "ns_per_op": 43830.82191780822,
+            "order": "transporter",
+            "trial": 2
+          },
+          {
+            "elapsed_ns": 156155200,
+            "engine": 6,
+            "iterations": 2920,
+            "memory": {
+              "peak_private_commit_bytes": 1511424,
+              "peak_working_set_bytes": 5087232
+            },
+            "metrics": {
+              "leaves": 1,
+              "nodes": 4,
+              "orbit_pruned": 0,
+              "prefix_closure_products": 0,
+              "refinement_calls": 8,
+              "reported_peak_bytes": 79985
+            },
+            "ns_per_op": 53477.808219178085,
+            "order": "transporter",
+            "trial": 3
+          },
+          {
+            "elapsed_ns": 125235200,
+            "engine": 6,
+            "iterations": 2920,
+            "memory": {
+              "peak_private_commit_bytes": 1646592,
+              "peak_working_set_bytes": 5226496
+            },
+            "metrics": {
+              "leaves": 1,
+              "nodes": 4,
+              "orbit_pruned": 0,
+              "prefix_closure_products": 0,
+              "refinement_calls": 8,
+              "reported_peak_bytes": 79985
+            },
+            "ns_per_op": 42888.767123287675,
+            "order": "transporter",
+            "trial": 4
+          },
+          {
+            "elapsed_ns": 124246300,
+            "engine": 6,
+            "iterations": 2920,
+            "memory": {
+              "peak_private_commit_bytes": 1683456,
+              "peak_working_set_bytes": 5206016
+            },
+            "metrics": {
+              "leaves": 1,
+              "nodes": 4,
+              "orbit_pruned": 0,
+              "prefix_closure_products": 0,
+              "refinement_calls": 8,
+              "reported_peak_bytes": 79985
+            },
+            "ns_per_op": 42550.102739726026,
+            "order": "transporter",
+            "trial": 5
+          },
+          {
+            "elapsed_ns": 132580200,
+            "engine": 6,
+            "iterations": 2920,
+            "memory": {
+              "peak_private_commit_bytes": 1683456,
+              "peak_working_set_bytes": 5206016
+            },
+            "metrics": {
+              "leaves": 1,
+              "nodes": 4,
+              "orbit_pruned": 0,
+              "prefix_closure_products": 0,
+              "refinement_calls": 8,
+              "reported_peak_bytes": 79985
+            },
+            "ns_per_op": 45404.17808219178,
+            "order": "transporter",
+            "trial": 6
+          },
+          {
+            "elapsed_ns": 122254400,
+            "engine": 6,
+            "iterations": 2920,
+            "memory": {
+              "peak_private_commit_bytes": 1654784,
+              "peak_working_set_bytes": 5206016
+            },
+            "metrics": {
+              "leaves": 1,
+              "nodes": 4,
+              "orbit_pruned": 0,
+              "prefix_closure_products": 0,
+              "refinement_calls": 8,
+              "reported_peak_bytes": 79985
+            },
+            "ns_per_op": 41867.94520547945,
+            "order": "transporter",
+            "trial": 7
+          },
+          {
+            "elapsed_ns": 127688300,
+            "engine": 6,
+            "iterations": 2920,
+            "memory": {
+              "peak_private_commit_bytes": 1675264,
+              "peak_working_set_bytes": 5206016
+            },
+            "metrics": {
+              "leaves": 1,
+              "nodes": 4,
+              "orbit_pruned": 0,
+              "prefix_closure_products": 0,
+              "refinement_calls": 8,
+              "reported_peak_bytes": 79985
+            },
+            "ns_per_op": 43728.8698630137,
+            "order": "transporter",
+            "trial": 8
+          },
+          {
+            "elapsed_ns": 154066600,
+            "engine": 6,
+            "iterations": 2920,
+            "memory": {
+              "peak_private_commit_bytes": 1519616,
+              "peak_working_set_bytes": 5066752
+            },
+            "metrics": {
+              "leaves": 1,
+              "nodes": 4,
+              "orbit_pruned": 0,
+              "prefix_closure_products": 0,
+              "refinement_calls": 8,
+              "reported_peak_bytes": 79985
+            },
+            "ns_per_op": 52762.53424657534,
+            "order": "transporter",
+            "trial": 9
+          },
+          {
+            "elapsed_ns": 117370000,
+            "engine": 6,
+            "iterations": 2920,
+            "memory": {
+              "peak_private_commit_bytes": 1634304,
+              "peak_working_set_bytes": 5181440
+            },
+            "metrics": {
+              "leaves": 1,
+              "nodes": 4,
+              "orbit_pruned": 0,
+              "prefix_closure_products": 0,
+              "refinement_calls": 8,
+              "reported_peak_bytes": 79985
+            },
+            "ns_per_op": 40195.20547945205,
+            "order": "transporter",
+            "trial": 10
+          },
+          {
+            "elapsed_ns": 144667900,
+            "engine": 6,
+            "iterations": 2920,
+            "memory": {
+              "peak_private_commit_bytes": 1490944,
+              "peak_working_set_bytes": 5062656
+            },
+            "metrics": {
+              "leaves": 1,
+              "nodes": 4,
+              "orbit_pruned": 0,
+              "prefix_closure_products": 0,
+              "refinement_calls": 8,
+              "reported_peak_bytes": 79985
+            },
+            "ns_per_op": 49543.80136986302,
+            "order": "transporter",
+            "trial": 11
+          },
+          {
+            "elapsed_ns": 124665600,
+            "engine": 6,
+            "iterations": 2920,
+            "memory": {
+              "peak_private_commit_bytes": 1646592,
+              "peak_working_set_bytes": 5206016
+            },
+            "metrics": {
+              "leaves": 1,
+              "nodes": 4,
+              "orbit_pruned": 0,
+              "prefix_closure_products": 0,
+              "refinement_calls": 8,
+              "reported_peak_bytes": 79985
+            },
+            "ns_per_op": 42693.69863013698,
+            "order": "transporter",
+            "trial": 12
+          },
+          {
+            "elapsed_ns": 142503300,
+            "engine": 6,
+            "iterations": 2920,
+            "memory": {
+              "peak_private_commit_bytes": 1507328,
+              "peak_working_set_bytes": 5058560
+            },
+            "metrics": {
+              "leaves": 1,
+              "nodes": 4,
+              "orbit_pruned": 0,
+              "prefix_closure_products": 0,
+              "refinement_calls": 8,
+              "reported_peak_bytes": 79985
+            },
+            "ns_per_op": 48802.5,
+            "order": "transporter",
+            "trial": 13
+          },
+          {
+            "elapsed_ns": 140126500,
+            "engine": 6,
+            "iterations": 2920,
+            "memory": {
+              "peak_private_commit_bytes": 1515520,
+              "peak_working_set_bytes": 5066752
+            },
+            "metrics": {
+              "leaves": 1,
+              "nodes": 4,
+              "orbit_pruned": 0,
+              "prefix_closure_products": 0,
+              "refinement_calls": 8,
+              "reported_peak_bytes": 79985
+            },
+            "ns_per_op": 47988.52739726027,
+            "order": "transporter",
+            "trial": 14
+          }
+        ],
+        "after": [
+          {
+            "elapsed_ns": 126812300,
+            "engine": 6,
+            "iterations": 2675,
+            "memory": {
+              "peak_private_commit_bytes": 1683456,
+              "peak_working_set_bytes": 5173248
+            },
+            "metrics": {
+              "leaves": 1,
+              "nodes": 4,
+              "orbit_pruned": 0,
+              "prefix_closure_products": 0,
+              "refinement_calls": 8,
+              "reported_peak_bytes": 79985
+            },
+            "ns_per_op": 47406.46728971963,
+            "order": "transporter",
+            "trial": 0
+          },
+          {
+            "elapsed_ns": 123070700,
+            "engine": 6,
+            "iterations": 2675,
+            "memory": {
+              "peak_private_commit_bytes": 1744896,
+              "peak_working_set_bytes": 5177344
+            },
+            "metrics": {
+              "leaves": 1,
+              "nodes": 4,
+              "orbit_pruned": 0,
+              "prefix_closure_products": 0,
+              "refinement_calls": 8,
+              "reported_peak_bytes": 79985
+            },
+            "ns_per_op": 46007.73831775701,
+            "order": "transporter",
+            "trial": 1
+          },
+          {
+            "elapsed_ns": 112743400,
+            "engine": 6,
+            "iterations": 2675,
+            "memory": {
+              "peak_private_commit_bytes": 1658880,
+              "peak_working_set_bytes": 5165056
+            },
+            "metrics": {
+              "leaves": 1,
+              "nodes": 4,
+              "orbit_pruned": 0,
+              "prefix_closure_products": 0,
+              "refinement_calls": 8,
+              "reported_peak_bytes": 79985
+            },
+            "ns_per_op": 42147.06542056075,
+            "order": "transporter",
+            "trial": 2
+          },
+          {
+            "elapsed_ns": 115501300,
+            "engine": 6,
+            "iterations": 2675,
+            "memory": {
+              "peak_private_commit_bytes": 1683456,
+              "peak_working_set_bytes": 5173248
+            },
+            "metrics": {
+              "leaves": 1,
+              "nodes": 4,
+              "orbit_pruned": 0,
+              "prefix_closure_products": 0,
+              "refinement_calls": 8,
+              "reported_peak_bytes": 79985
+            },
+            "ns_per_op": 43178.056074766355,
+            "order": "transporter",
+            "trial": 3
+          },
+          {
+            "elapsed_ns": 115884200,
+            "engine": 6,
+            "iterations": 2675,
+            "memory": {
+              "peak_private_commit_bytes": 1658880,
+              "peak_working_set_bytes": 5197824
+            },
+            "metrics": {
+              "leaves": 1,
+              "nodes": 4,
+              "orbit_pruned": 0,
+              "prefix_closure_products": 0,
+              "refinement_calls": 8,
+              "reported_peak_bytes": 79985
+            },
+            "ns_per_op": 43321.19626168224,
+            "order": "transporter",
+            "trial": 4
+          },
+          {
+            "elapsed_ns": 133896900,
+            "engine": 6,
+            "iterations": 2675,
+            "memory": {
+              "peak_private_commit_bytes": 1527808,
+              "peak_working_set_bytes": 5103616
+            },
+            "metrics": {
+              "leaves": 1,
+              "nodes": 4,
+              "orbit_pruned": 0,
+              "prefix_closure_products": 0,
+              "refinement_calls": 8,
+              "reported_peak_bytes": 79985
+            },
+            "ns_per_op": 50054.91588785047,
+            "order": "transporter",
+            "trial": 5
+          },
+          {
+            "elapsed_ns": 114406300,
+            "engine": 6,
+            "iterations": 2675,
+            "memory": {
+              "peak_private_commit_bytes": 1654784,
+              "peak_working_set_bytes": 5210112
+            },
+            "metrics": {
+              "leaves": 1,
+              "nodes": 4,
+              "orbit_pruned": 0,
+              "prefix_closure_products": 0,
+              "refinement_calls": 8,
+              "reported_peak_bytes": 79985
+            },
+            "ns_per_op": 42768.71028037383,
+            "order": "transporter",
+            "trial": 6
+          },
+          {
+            "elapsed_ns": 124140400,
+            "engine": 6,
+            "iterations": 2675,
+            "memory": {
+              "peak_private_commit_bytes": 1511424,
+              "peak_working_set_bytes": 5070848
+            },
+            "metrics": {
+              "leaves": 1,
+              "nodes": 4,
+              "orbit_pruned": 0,
+              "prefix_closure_products": 0,
+              "refinement_calls": 8,
+              "reported_peak_bytes": 79985
+            },
+            "ns_per_op": 46407.6261682243,
+            "order": "transporter",
+            "trial": 7
+          },
+          {
+            "elapsed_ns": 142013000,
+            "engine": 6,
+            "iterations": 2675,
+            "memory": {
+              "peak_private_commit_bytes": 1527808,
+              "peak_working_set_bytes": 5087232
+            },
+            "metrics": {
+              "leaves": 1,
+              "nodes": 4,
+              "orbit_pruned": 0,
+              "prefix_closure_products": 0,
+              "refinement_calls": 8,
+              "reported_peak_bytes": 79985
+            },
+            "ns_per_op": 53088.97196261682,
+            "order": "transporter",
+            "trial": 8
+          },
+          {
+            "elapsed_ns": 164365000,
+            "engine": 6,
+            "iterations": 2675,
+            "memory": {
+              "peak_private_commit_bytes": 1515520,
+              "peak_working_set_bytes": 5054464
+            },
+            "metrics": {
+              "leaves": 1,
+              "nodes": 4,
+              "orbit_pruned": 0,
+              "prefix_closure_products": 0,
+              "refinement_calls": 8,
+              "reported_peak_bytes": 79985
+            },
+            "ns_per_op": 61444.85981308411,
+            "order": "transporter",
+            "trial": 9
+          },
+          {
+            "elapsed_ns": 130118900,
+            "engine": 6,
+            "iterations": 2675,
+            "memory": {
+              "peak_private_commit_bytes": 1839104,
+              "peak_working_set_bytes": 5201920
+            },
+            "metrics": {
+              "leaves": 1,
+              "nodes": 4,
+              "orbit_pruned": 0,
+              "prefix_closure_products": 0,
+              "refinement_calls": 8,
+              "reported_peak_bytes": 79985
+            },
+            "ns_per_op": 48642.57943925234,
+            "order": "transporter",
+            "trial": 10
+          },
+          {
+            "elapsed_ns": 132466300,
+            "engine": 6,
+            "iterations": 2675,
+            "memory": {
+              "peak_private_commit_bytes": 1662976,
+              "peak_working_set_bytes": 5165056
+            },
+            "metrics": {
+              "leaves": 1,
+              "nodes": 4,
+              "orbit_pruned": 0,
+              "prefix_closure_products": 0,
+              "refinement_calls": 8,
+              "reported_peak_bytes": 79985
+            },
+            "ns_per_op": 49520.11214953271,
+            "order": "transporter",
+            "trial": 11
+          },
+          {
+            "elapsed_ns": 133156100,
+            "engine": 6,
+            "iterations": 2675,
+            "memory": {
+              "peak_private_commit_bytes": 1507328,
+              "peak_working_set_bytes": 5054464
+            },
+            "metrics": {
+              "leaves": 1,
+              "nodes": 4,
+              "orbit_pruned": 0,
+              "prefix_closure_products": 0,
+              "refinement_calls": 8,
+              "reported_peak_bytes": 79985
+            },
+            "ns_per_op": 49777.98130841122,
+            "order": "transporter",
+            "trial": 12
+          },
+          {
+            "elapsed_ns": 137871100,
+            "engine": 6,
+            "iterations": 2675,
+            "memory": {
+              "peak_private_commit_bytes": 1515520,
+              "peak_working_set_bytes": 5083136
+            },
+            "metrics": {
+              "leaves": 1,
+              "nodes": 4,
+              "orbit_pruned": 0,
+              "prefix_closure_products": 0,
+              "refinement_calls": 8,
+              "reported_peak_bytes": 79985
+            },
+            "ns_per_op": 51540.59813084112,
+            "order": "transporter",
+            "trial": 13
+          },
+          {
+            "elapsed_ns": 109282900,
+            "engine": 6,
+            "iterations": 2675,
+            "memory": {
+              "peak_private_commit_bytes": 1662976,
+              "peak_working_set_bytes": 5230592
+            },
+            "metrics": {
+              "leaves": 1,
+              "nodes": 4,
+              "orbit_pruned": 0,
+              "prefix_closure_products": 0,
+              "refinement_calls": 8,
+              "reported_peak_bytes": 79985
+            },
+            "ns_per_op": 40853.42056074766,
+            "order": "transporter",
+            "trial": 14
+          }
+        ]
+      },
+      "summary": {
+        "before": {
+          "median_ns": 45404.17808219178,
+          "min_ns": 40195.20547945205,
+          "max_ns": 53477.808219178085
+        },
+        "after": {
+          "median_ns": 47406.46728971963,
+          "min_ns": 40853.42056074766,
+          "max_ns": 61444.85981308411
+        }
+      },
+      "speedup": 0.957763374450767,
+      "paired_ratio_bootstrap_95": [
+        0.8586972841516688,
+        1.0706090577560994
+      ]
+    },
+    {
+      "case": "graph:cycle20",
+      "samples": {
+        "before": [
+          {
+            "elapsed_ns": 105707800,
+            "engine": 6,
+            "iterations": 6807,
+            "memory": {
+              "peak_private_commit_bytes": 966656,
+              "peak_working_set_bytes": 4763648
+            },
+            "metrics": {
+              "leaves": 3,
+              "nodes": 6,
+              "orbit_pruned": 18,
+              "prefix_closure_products": 0,
+              "refinement_calls": 6,
+              "reported_peak_bytes": 12360
+            },
+            "ns_per_op": 15529.278683707947,
+            "order": "40",
+            "trial": 0
+          },
+          {
+            "elapsed_ns": 98265700,
+            "engine": 6,
+            "iterations": 6807,
+            "memory": {
+              "peak_private_commit_bytes": 995328,
+              "peak_working_set_bytes": 4784128
+            },
+            "metrics": {
+              "leaves": 3,
+              "nodes": 6,
+              "orbit_pruned": 18,
+              "prefix_closure_products": 0,
+              "refinement_calls": 6,
+              "reported_peak_bytes": 12360
+            },
+            "ns_per_op": 14435.977670045542,
+            "order": "40",
+            "trial": 1
+          },
+          {
+            "elapsed_ns": 100515600,
+            "engine": 6,
+            "iterations": 6807,
+            "memory": {
+              "peak_private_commit_bytes": 958464,
+              "peak_working_set_bytes": 4759552
+            },
+            "metrics": {
+              "leaves": 3,
+              "nodes": 6,
+              "orbit_pruned": 18,
+              "prefix_closure_products": 0,
+              "refinement_calls": 6,
+              "reported_peak_bytes": 12360
+            },
+            "ns_per_op": 14766.505068312032,
+            "order": "40",
+            "trial": 2
+          },
+          {
+            "elapsed_ns": 95059200,
+            "engine": 6,
+            "iterations": 6807,
+            "memory": {
+              "peak_private_commit_bytes": 950272,
+              "peak_working_set_bytes": 4755456
+            },
+            "metrics": {
+              "leaves": 3,
+              "nodes": 6,
+              "orbit_pruned": 18,
+              "prefix_closure_products": 0,
+              "refinement_calls": 6,
+              "reported_peak_bytes": 12360
+            },
+            "ns_per_op": 13964.918466284707,
+            "order": "40",
+            "trial": 3
+          },
+          {
+            "elapsed_ns": 106169400,
+            "engine": 6,
+            "iterations": 6807,
+            "memory": {
+              "peak_private_commit_bytes": 950272,
+              "peak_working_set_bytes": 4751360
+            },
+            "metrics": {
+              "leaves": 3,
+              "nodes": 6,
+              "orbit_pruned": 18,
+              "prefix_closure_products": 0,
+              "refinement_calls": 6,
+              "reported_peak_bytes": 12360
+            },
+            "ns_per_op": 15597.091229616572,
+            "order": "40",
+            "trial": 4
+          },
+          {
+            "elapsed_ns": 108197800,
+            "engine": 6,
+            "iterations": 6807,
+            "memory": {
+              "peak_private_commit_bytes": 946176,
+              "peak_working_set_bytes": 4751360
+            },
+            "metrics": {
+              "leaves": 3,
+              "nodes": 6,
+              "orbit_pruned": 18,
+              "prefix_closure_products": 0,
+              "refinement_calls": 6,
+              "reported_peak_bytes": 12360
+            },
+            "ns_per_op": 15895.078595563391,
+            "order": "40",
+            "trial": 5
+          },
+          {
+            "elapsed_ns": 124601500,
+            "engine": 6,
+            "iterations": 6807,
+            "memory": {
+              "peak_private_commit_bytes": 946176,
+              "peak_working_set_bytes": 4743168
+            },
+            "metrics": {
+              "leaves": 3,
+              "nodes": 6,
+              "orbit_pruned": 18,
+              "prefix_closure_products": 0,
+              "refinement_calls": 6,
+              "reported_peak_bytes": 12360
+            },
+            "ns_per_op": 18304.906713677097,
+            "order": "40",
+            "trial": 6
+          },
+          {
+            "elapsed_ns": 107100000,
+            "engine": 6,
+            "iterations": 6807,
+            "memory": {
+              "peak_private_commit_bytes": 970752,
+              "peak_working_set_bytes": 4747264
+            },
+            "metrics": {
+              "leaves": 3,
+              "nodes": 6,
+              "orbit_pruned": 18,
+              "prefix_closure_products": 0,
+              "refinement_calls": 6,
+              "reported_peak_bytes": 12360
+            },
+            "ns_per_op": 15733.803437637725,
+            "order": "40",
+            "trial": 7
+          },
+          {
+            "elapsed_ns": 98835600,
+            "engine": 6,
+            "iterations": 6807,
+            "memory": {
+              "peak_private_commit_bytes": 970752,
+              "peak_working_set_bytes": 4763648
+            },
+            "metrics": {
+              "leaves": 3,
+              "nodes": 6,
+              "orbit_pruned": 18,
+              "prefix_closure_products": 0,
+              "refinement_calls": 6,
+              "reported_peak_bytes": 12360
+            },
+            "ns_per_op": 14519.70030850595,
+            "order": "40",
+            "trial": 8
+          },
+          {
+            "elapsed_ns": 97691500,
+            "engine": 6,
+            "iterations": 6807,
+            "memory": {
+              "peak_private_commit_bytes": 937984,
+              "peak_working_set_bytes": 4747264
+            },
+            "metrics": {
+              "leaves": 3,
+              "nodes": 6,
+              "orbit_pruned": 18,
+              "prefix_closure_products": 0,
+              "refinement_calls": 6,
+              "reported_peak_bytes": 12360
+            },
+            "ns_per_op": 14351.623328926105,
+            "order": "40",
+            "trial": 9
+          },
+          {
+            "elapsed_ns": 115605700,
+            "engine": 6,
+            "iterations": 6807,
+            "memory": {
+              "peak_private_commit_bytes": 962560,
+              "peak_working_set_bytes": 4767744
+            },
+            "metrics": {
+              "leaves": 3,
+              "nodes": 6,
+              "orbit_pruned": 18,
+              "prefix_closure_products": 0,
+              "refinement_calls": 6,
+              "reported_peak_bytes": 12360
+            },
+            "ns_per_op": 16983.355369472603,
+            "order": "40",
+            "trial": 10
+          },
+          {
+            "elapsed_ns": 96445500,
+            "engine": 6,
+            "iterations": 6807,
+            "memory": {
+              "peak_private_commit_bytes": 933888,
+              "peak_working_set_bytes": 4743168
+            },
+            "metrics": {
+              "leaves": 3,
+              "nodes": 6,
+              "orbit_pruned": 18,
+              "prefix_closure_products": 0,
+              "refinement_calls": 6,
+              "reported_peak_bytes": 12360
+            },
+            "ns_per_op": 14168.576465403261,
+            "order": "40",
+            "trial": 11
+          },
+          {
+            "elapsed_ns": 108292800,
+            "engine": 6,
+            "iterations": 6807,
+            "memory": {
+              "peak_private_commit_bytes": 954368,
+              "peak_working_set_bytes": 4755456
+            },
+            "metrics": {
+              "leaves": 3,
+              "nodes": 6,
+              "orbit_pruned": 18,
+              "prefix_closure_products": 0,
+              "refinement_calls": 6,
+              "reported_peak_bytes": 12360
+            },
+            "ns_per_op": 15909.034817100044,
+            "order": "40",
+            "trial": 12
+          },
+          {
+            "elapsed_ns": 107298700,
+            "engine": 6,
+            "iterations": 6807,
+            "memory": {
+              "peak_private_commit_bytes": 999424,
+              "peak_working_set_bytes": 4780032
+            },
+            "metrics": {
+              "leaves": 3,
+              "nodes": 6,
+              "orbit_pruned": 18,
+              "prefix_closure_products": 0,
+              "refinement_calls": 6,
+              "reported_peak_bytes": 12360
+            },
+            "ns_per_op": 15762.9939767886,
+            "order": "40",
+            "trial": 13
+          },
+          {
+            "elapsed_ns": 111078300,
+            "engine": 6,
+            "iterations": 6807,
+            "memory": {
+              "peak_private_commit_bytes": 978944,
+              "peak_working_set_bytes": 4775936
+            },
+            "metrics": {
+              "leaves": 3,
+              "nodes": 6,
+              "orbit_pruned": 18,
+              "prefix_closure_products": 0,
+              "refinement_calls": 6,
+              "reported_peak_bytes": 12360
+            },
+            "ns_per_op": 16318.245923314234,
+            "order": "40",
+            "trial": 14
+          }
+        ],
+        "after": [
+          {
+            "elapsed_ns": 98069500,
+            "engine": 6,
+            "iterations": 6896,
+            "memory": {
+              "peak_private_commit_bytes": 937984,
+              "peak_working_set_bytes": 4739072
+            },
+            "metrics": {
+              "leaves": 3,
+              "nodes": 6,
+              "orbit_pruned": 18,
+              "prefix_closure_products": 0,
+              "refinement_calls": 6,
+              "reported_peak_bytes": 12360
+            },
+            "ns_per_op": 14221.215197215777,
+            "order": "40",
+            "trial": 0
+          },
+          {
+            "elapsed_ns": 111246100,
+            "engine": 6,
+            "iterations": 6896,
+            "memory": {
+              "peak_private_commit_bytes": 954368,
+              "peak_working_set_bytes": 4751360
+            },
+            "metrics": {
+              "leaves": 3,
+              "nodes": 6,
+              "orbit_pruned": 18,
+              "prefix_closure_products": 0,
+              "refinement_calls": 6,
+              "reported_peak_bytes": 12360
+            },
+            "ns_per_op": 16131.97505800464,
+            "order": "40",
+            "trial": 1
+          },
+          {
+            "elapsed_ns": 94106200,
+            "engine": 6,
+            "iterations": 6896,
+            "memory": {
+              "peak_private_commit_bytes": 974848,
+              "peak_working_set_bytes": 4759552
+            },
+            "metrics": {
+              "leaves": 3,
+              "nodes": 6,
+              "orbit_pruned": 18,
+              "prefix_closure_products": 0,
+              "refinement_calls": 6,
+              "reported_peak_bytes": 12360
+            },
+            "ns_per_op": 13646.490719257541,
+            "order": "40",
+            "trial": 2
+          },
+          {
+            "elapsed_ns": 92490300,
+            "engine": 6,
+            "iterations": 6896,
+            "memory": {
+              "peak_private_commit_bytes": 966656,
+              "peak_working_set_bytes": 4755456
+            },
+            "metrics": {
+              "leaves": 3,
+              "nodes": 6,
+              "orbit_pruned": 18,
+              "prefix_closure_products": 0,
+              "refinement_calls": 6,
+              "reported_peak_bytes": 12360
+            },
+            "ns_per_op": 13412.166473317866,
+            "order": "40",
+            "trial": 3
+          },
+          {
+            "elapsed_ns": 116999800,
+            "engine": 6,
+            "iterations": 6896,
+            "memory": {
+              "peak_private_commit_bytes": 991232,
+              "peak_working_set_bytes": 4775936
+            },
+            "metrics": {
+              "leaves": 3,
+              "nodes": 6,
+              "orbit_pruned": 18,
+              "prefix_closure_products": 0,
+              "refinement_calls": 6,
+              "reported_peak_bytes": 12360
+            },
+            "ns_per_op": 16966.328306264502,
+            "order": "40",
+            "trial": 4
+          },
+          {
+            "elapsed_ns": 104893100,
+            "engine": 6,
+            "iterations": 6896,
+            "memory": {
+              "peak_private_commit_bytes": 966656,
+              "peak_working_set_bytes": 4759552
+            },
+            "metrics": {
+              "leaves": 3,
+              "nodes": 6,
+              "orbit_pruned": 18,
+              "prefix_closure_products": 0,
+              "refinement_calls": 6,
+              "reported_peak_bytes": 12360
+            },
+            "ns_per_op": 15210.716357308585,
+            "order": "40",
+            "trial": 5
+          },
+          {
+            "elapsed_ns": 114020800,
+            "engine": 6,
+            "iterations": 6896,
+            "memory": {
+              "peak_private_commit_bytes": 970752,
+              "peak_working_set_bytes": 4755456
+            },
+            "metrics": {
+              "leaves": 3,
+              "nodes": 6,
+              "orbit_pruned": 18,
+              "prefix_closure_products": 0,
+              "refinement_calls": 6,
+              "reported_peak_bytes": 12360
+            },
+            "ns_per_op": 16534.33874709977,
+            "order": "40",
+            "trial": 6
+          },
+          {
+            "elapsed_ns": 109592900,
+            "engine": 6,
+            "iterations": 6896,
+            "memory": {
+              "peak_private_commit_bytes": 954368,
+              "peak_working_set_bytes": 4751360
+            },
+            "metrics": {
+              "leaves": 3,
+              "nodes": 6,
+              "orbit_pruned": 18,
+              "prefix_closure_products": 0,
+              "refinement_calls": 6,
+              "reported_peak_bytes": 12360
+            },
+            "ns_per_op": 15892.241879350348,
+            "order": "40",
+            "trial": 7
+          },
+          {
+            "elapsed_ns": 108062800,
+            "engine": 6,
+            "iterations": 6896,
+            "memory": {
+              "peak_private_commit_bytes": 974848,
+              "peak_working_set_bytes": 4751360
+            },
+            "metrics": {
+              "leaves": 3,
+              "nodes": 6,
+              "orbit_pruned": 18,
+              "prefix_closure_products": 0,
+              "refinement_calls": 6,
+              "reported_peak_bytes": 12360
+            },
+            "ns_per_op": 15670.359628770302,
+            "order": "40",
+            "trial": 8
+          },
+          {
+            "elapsed_ns": 100887200,
+            "engine": 6,
+            "iterations": 6896,
+            "memory": {
+              "peak_private_commit_bytes": 983040,
+              "peak_working_set_bytes": 4759552
+            },
+            "metrics": {
+              "leaves": 3,
+              "nodes": 6,
+              "orbit_pruned": 18,
+              "prefix_closure_products": 0,
+              "refinement_calls": 6,
+              "reported_peak_bytes": 12360
+            },
+            "ns_per_op": 14629.814385150812,
+            "order": "40",
+            "trial": 9
+          },
+          {
+            "elapsed_ns": 104182800,
+            "engine": 6,
+            "iterations": 6896,
+            "memory": {
+              "peak_private_commit_bytes": 991232,
+              "peak_working_set_bytes": 4775936
+            },
+            "metrics": {
+              "leaves": 3,
+              "nodes": 6,
+              "orbit_pruned": 18,
+              "prefix_closure_products": 0,
+              "refinement_calls": 6,
+              "reported_peak_bytes": 12360
+            },
+            "ns_per_op": 15107.714617169373,
+            "order": "40",
+            "trial": 10
+          },
+          {
+            "elapsed_ns": 100450800,
+            "engine": 6,
+            "iterations": 6896,
+            "memory": {
+              "peak_private_commit_bytes": 987136,
+              "peak_working_set_bytes": 4780032
+            },
+            "metrics": {
+              "leaves": 3,
+              "nodes": 6,
+              "orbit_pruned": 18,
+              "prefix_closure_products": 0,
+              "refinement_calls": 6,
+              "reported_peak_bytes": 12360
+            },
+            "ns_per_op": 14566.5313225058,
+            "order": "40",
+            "trial": 11
+          },
+          {
+            "elapsed_ns": 104668900,
+            "engine": 6,
+            "iterations": 6896,
+            "memory": {
+              "peak_private_commit_bytes": 937984,
+              "peak_working_set_bytes": 4734976
+            },
+            "metrics": {
+              "leaves": 3,
+              "nodes": 6,
+              "orbit_pruned": 18,
+              "prefix_closure_products": 0,
+              "refinement_calls": 6,
+              "reported_peak_bytes": 12360
+            },
+            "ns_per_op": 15178.20475638051,
+            "order": "40",
+            "trial": 12
+          },
+          {
+            "elapsed_ns": 101158800,
+            "engine": 6,
+            "iterations": 6896,
+            "memory": {
+              "peak_private_commit_bytes": 954368,
+              "peak_working_set_bytes": 4739072
+            },
+            "metrics": {
+              "leaves": 3,
+              "nodes": 6,
+              "orbit_pruned": 18,
+              "prefix_closure_products": 0,
+              "refinement_calls": 6,
+              "reported_peak_bytes": 12360
+            },
+            "ns_per_op": 14669.199535962876,
+            "order": "40",
+            "trial": 13
+          },
+          {
+            "elapsed_ns": 108709600,
+            "engine": 6,
+            "iterations": 6896,
+            "memory": {
+              "peak_private_commit_bytes": 987136,
+              "peak_working_set_bytes": 4775936
+            },
+            "metrics": {
+              "leaves": 3,
+              "nodes": 6,
+              "orbit_pruned": 18,
+              "prefix_closure_products": 0,
+              "refinement_calls": 6,
+              "reported_peak_bytes": 12360
+            },
+            "ns_per_op": 15764.15313225058,
+            "order": "40",
+            "trial": 14
+          }
+        ]
+      },
+      "summary": {
+        "before": {
+          "median_ns": 15597.091229616572,
+          "min_ns": 13964.918466284707,
+          "max_ns": 18304.906713677097
+        },
+        "after": {
+          "median_ns": 15178.20475638051,
+          "min_ns": 13412.166473317866,
+          "max_ns": 16966.328306264502
+        }
+      },
+      "speedup": 1.0275978931605843,
+      "paired_ratio_bootstrap_95": [
+        0.9726801907542886,
+        1.0745640168125186
+      ]
+    },
+    {
+      "case": "relative:regular12",
+      "samples": {
+        "before": [
+          {
+            "elapsed_ns": 86636700,
+            "engine": 6,
+            "iterations": 2587,
+            "memory": {
+              "peak_private_commit_bytes": 954368,
+              "peak_working_set_bytes": 4829184
+            },
+            "ns_per_op": 33489.25396211828,
+            "order": "1",
+            "trial": 0
+          },
+          {
+            "elapsed_ns": 88307100,
+            "engine": 6,
+            "iterations": 2587,
+            "memory": {
+              "peak_private_commit_bytes": 958464,
+              "peak_working_set_bytes": 4833280
+            },
+            "ns_per_op": 34134.94395052184,
+            "order": "1",
+            "trial": 1
+          },
+          {
+            "elapsed_ns": 89158900,
+            "engine": 6,
+            "iterations": 2587,
+            "memory": {
+              "peak_private_commit_bytes": 954368,
+              "peak_working_set_bytes": 4829184
+            },
+            "ns_per_op": 34464.205643602625,
+            "order": "1",
+            "trial": 2
+          },
+          {
+            "elapsed_ns": 96190000,
+            "engine": 6,
+            "iterations": 2587,
+            "memory": {
+              "peak_private_commit_bytes": 958464,
+              "peak_working_set_bytes": 4837376
+            },
+            "ns_per_op": 37182.06416698879,
+            "order": "1",
+            "trial": 3
+          },
+          {
+            "elapsed_ns": 91318500,
+            "engine": 6,
+            "iterations": 2587,
+            "memory": {
+              "peak_private_commit_bytes": 974848,
+              "peak_working_set_bytes": 4845568
+            },
+            "ns_per_op": 35298.994974874375,
+            "order": "1",
+            "trial": 4
+          },
+          {
+            "elapsed_ns": 92966500,
+            "engine": 6,
+            "iterations": 2587,
+            "memory": {
+              "peak_private_commit_bytes": 958464,
+              "peak_working_set_bytes": 4825088
+            },
+            "ns_per_op": 35936.02628527251,
+            "order": "1",
+            "trial": 5
+          },
+          {
+            "elapsed_ns": 91588400,
+            "engine": 6,
+            "iterations": 2587,
+            "memory": {
+              "peak_private_commit_bytes": 966656,
+              "peak_working_set_bytes": 4825088
+            },
+            "ns_per_op": 35403.32431387708,
+            "order": "1",
+            "trial": 6
+          },
+          {
+            "elapsed_ns": 87987900,
+            "engine": 6,
+            "iterations": 2587,
+            "memory": {
+              "peak_private_commit_bytes": 950272,
+              "peak_working_set_bytes": 4825088
+            },
+            "ns_per_op": 34011.55778894472,
+            "order": "1",
+            "trial": 7
+          },
+          {
+            "elapsed_ns": 87876100,
+            "engine": 6,
+            "iterations": 2587,
+            "memory": {
+              "peak_private_commit_bytes": 958464,
+              "peak_working_set_bytes": 4825088
+            },
+            "ns_per_op": 33968.34170854271,
+            "order": "1",
+            "trial": 8
+          },
+          {
+            "elapsed_ns": 87414800,
+            "engine": 6,
+            "iterations": 2587,
+            "memory": {
+              "peak_private_commit_bytes": 921600,
+              "peak_working_set_bytes": 4812800
+            },
+            "ns_per_op": 33790.02705836877,
+            "order": "1",
+            "trial": 9
+          },
+          {
+            "elapsed_ns": 101771200,
+            "engine": 6,
+            "iterations": 2587,
+            "memory": {
+              "peak_private_commit_bytes": 950272,
+              "peak_working_set_bytes": 4825088
+            },
+            "ns_per_op": 39339.466563587164,
+            "order": "1",
+            "trial": 10
+          },
+          {
+            "elapsed_ns": 98998700,
+            "engine": 6,
+            "iterations": 2587,
+            "memory": {
+              "peak_private_commit_bytes": 946176,
+              "peak_working_set_bytes": 4820992
+            },
+            "ns_per_op": 38267.76188635485,
+            "order": "1",
+            "trial": 11
+          },
+          {
+            "elapsed_ns": 85552400,
+            "engine": 6,
+            "iterations": 2587,
+            "memory": {
+              "peak_private_commit_bytes": 950272,
+              "peak_working_set_bytes": 4825088
+            },
+            "ns_per_op": 33070.119829918825,
+            "order": "1",
+            "trial": 12
+          },
+          {
+            "elapsed_ns": 89921900,
+            "engine": 6,
+            "iterations": 2587,
+            "memory": {
+              "peak_private_commit_bytes": 946176,
+              "peak_working_set_bytes": 4825088
+            },
+            "ns_per_op": 34759.14186316197,
+            "order": "1",
+            "trial": 13
+          },
+          {
+            "elapsed_ns": 84428200,
+            "engine": 6,
+            "iterations": 2587,
+            "memory": {
+              "peak_private_commit_bytes": 942080,
+              "peak_working_set_bytes": 4820992
+            },
+            "ns_per_op": 32635.562427522225,
+            "order": "1",
+            "trial": 14
+          }
+        ],
+        "after": [
+          {
+            "elapsed_ns": 82321900,
+            "engine": 6,
+            "iterations": 2442,
+            "memory": {
+              "peak_private_commit_bytes": 962560,
+              "peak_working_set_bytes": 4845568
+            },
+            "ns_per_op": 33710.85176085176,
+            "order": "1",
+            "trial": 0
+          },
+          {
+            "elapsed_ns": 88909600,
+            "engine": 6,
+            "iterations": 2442,
+            "memory": {
+              "peak_private_commit_bytes": 966656,
+              "peak_working_set_bytes": 4837376
+            },
+            "ns_per_op": 36408.517608517606,
+            "order": "1",
+            "trial": 1
+          },
+          {
+            "elapsed_ns": 87197300,
+            "engine": 6,
+            "iterations": 2442,
+            "memory": {
+              "peak_private_commit_bytes": 942080,
+              "peak_working_set_bytes": 4833280
+            },
+            "ns_per_op": 35707.33005733006,
+            "order": "1",
+            "trial": 2
+          },
+          {
+            "elapsed_ns": 86272300,
+            "engine": 6,
+            "iterations": 2442,
+            "memory": {
+              "peak_private_commit_bytes": 950272,
+              "peak_working_set_bytes": 4829184
+            },
+            "ns_per_op": 35328.54217854218,
+            "order": "1",
+            "trial": 3
+          },
+          {
+            "elapsed_ns": 89515600,
+            "engine": 6,
+            "iterations": 2442,
+            "memory": {
+              "peak_private_commit_bytes": 958464,
+              "peak_working_set_bytes": 4833280
+            },
+            "ns_per_op": 36656.67485667486,
+            "order": "1",
+            "trial": 4
+          },
+          {
+            "elapsed_ns": 88369000,
+            "engine": 6,
+            "iterations": 2442,
+            "memory": {
+              "peak_private_commit_bytes": 950272,
+              "peak_working_set_bytes": 4829184
+            },
+            "ns_per_op": 36187.14168714169,
+            "order": "1",
+            "trial": 5
+          },
+          {
+            "elapsed_ns": 88898500,
+            "engine": 6,
+            "iterations": 2442,
+            "memory": {
+              "peak_private_commit_bytes": 962560,
+              "peak_working_set_bytes": 4837376
+            },
+            "ns_per_op": 36403.97215397215,
+            "order": "1",
+            "trial": 6
+          },
+          {
+            "elapsed_ns": 85518100,
+            "engine": 6,
+            "iterations": 2442,
+            "memory": {
+              "peak_private_commit_bytes": 950272,
+              "peak_working_set_bytes": 4837376
+            },
+            "ns_per_op": 35019.69696969697,
+            "order": "1",
+            "trial": 7
+          },
+          {
+            "elapsed_ns": 90613900,
+            "engine": 6,
+            "iterations": 2442,
+            "memory": {
+              "peak_private_commit_bytes": 970752,
+              "peak_working_set_bytes": 4849664
+            },
+            "ns_per_op": 37106.429156429156,
+            "order": "1",
+            "trial": 8
+          },
+          {
+            "elapsed_ns": 79465000,
+            "engine": 6,
+            "iterations": 2442,
+            "memory": {
+              "peak_private_commit_bytes": 942080,
+              "peak_working_set_bytes": 4833280
+            },
+            "ns_per_op": 32540.95004095004,
+            "order": "1",
+            "trial": 9
+          },
+          {
+            "elapsed_ns": 83072700,
+            "engine": 6,
+            "iterations": 2442,
+            "memory": {
+              "peak_private_commit_bytes": 946176,
+              "peak_working_set_bytes": 4833280
+            },
+            "ns_per_op": 34018.30466830467,
+            "order": "1",
+            "trial": 10
+          },
+          {
+            "elapsed_ns": 86963100,
+            "engine": 6,
+            "iterations": 2442,
+            "memory": {
+              "peak_private_commit_bytes": 942080,
+              "peak_working_set_bytes": 4829184
+            },
+            "ns_per_op": 35611.42506142506,
+            "order": "1",
+            "trial": 11
+          },
+          {
+            "elapsed_ns": 83262000,
+            "engine": 6,
+            "iterations": 2442,
+            "memory": {
+              "peak_private_commit_bytes": 962560,
+              "peak_working_set_bytes": 4849664
+            },
+            "ns_per_op": 34095.82309582309,
+            "order": "1",
+            "trial": 12
+          },
+          {
+            "elapsed_ns": 81480000,
+            "engine": 6,
+            "iterations": 2442,
+            "memory": {
+              "peak_private_commit_bytes": 970752,
+              "peak_working_set_bytes": 4825088
+            },
+            "ns_per_op": 33366.093366093366,
+            "order": "1",
+            "trial": 13
+          },
+          {
+            "elapsed_ns": 82484200,
+            "engine": 6,
+            "iterations": 2442,
+            "memory": {
+              "peak_private_commit_bytes": 950272,
+              "peak_working_set_bytes": 4829184
+            },
+            "ns_per_op": 33777.31367731368,
+            "order": "1",
+            "trial": 14
+          }
+        ]
+      },
+      "summary": {
+        "before": {
+          "median_ns": 34464.205643602625,
+          "min_ns": 32635.562427522225,
+          "max_ns": 39339.466563587164
+        },
+        "after": {
+          "median_ns": 35328.54217854218,
+          "min_ns": 32540.95004095004,
+          "max_ns": 37106.429156429156
+        }
+      },
+      "speedup": 0.9755343277237029,
+      "paired_ratio_bootstrap_95": [
+        0.9661976893515276,
+        1.038384774133726
+      ]
+    }
+  ],
+  "caveats": [
+    "No active resource scope; this measures the fast path overhead only.",
+    "Single pinned logical CPU and session; identical Release harness, randomized interleaved batches.",
+    "Startup and fixture setup excluded; allocation and destruction during operations included.",
+    "Raw process-memory peaks are in samples; not operation-only live memory.",
+    "Bootstrap interval describes session variation; no universal performance claim."
+  ],
+  "archive_note": "The initial resource-check implementation was slower. Original source/manifest/binary locations and commands are retained; root and artifact paths now refer to byte-identical archived copies."
+}

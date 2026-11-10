@@ -1,0 +1,337 @@
+{
+  "passed": true,
+  "engine_version": 6,
+  "canonical_code_version": 5,
+  "timestamp_utc": "2026-11-09T13:17:54.073465+00:00",
+  "version": "caylex 0.6.3 (engine 6; canonical code 5)",
+  "checks": [
+    {
+      "command": [
+        "cargo",
+        "+stable-x86_64-pc-windows-gnu",
+        "fmt",
+        "--all",
+        "--",
+        "--check"
+      ],
+      "exit_code": 0,
+      "passed_tests": 0
+    },
+    {
+      "command": [
+        "cargo",
+        "+stable-x86_64-pc-windows-gnu",
+        "clippy",
+        "--workspace",
+        "--all-targets",
+        "--locked",
+        "--offline",
+        "--",
+        "-D",
+        "warnings"
+      ],
+      "exit_code": 0,
+      "passed_tests": 0
+    },
+    {
+      "command": [
+        "cargo",
+        "+stable-x86_64-pc-windows-gnu",
+        "test",
+        "--workspace",
+        "--locked",
+        "--offline"
+      ],
+      "exit_code": 0,
+      "passed_tests": 199
+    },
+    {
+      "command": [
+        "cargo",
+        "+stable-x86_64-pc-windows-gnu",
+        "test",
+        "--release",
+        "--workspace",
+        "--locked",
+        "--offline"
+      ],
+      "exit_code": 0,
+      "passed_tests": 199
+    },
+    {
+      "command": [
+        "cargo",
+        "+stable-x86_64-pc-windows-gnu",
+        "build",
+        "--release",
+        "--workspace",
+        "--locked",
+        "--offline"
+      ],
+      "exit_code": 0,
+      "passed_tests": 0
+    },
+    {
+      "command": [
+        "cargo",
+        "+stable-x86_64-pc-windows-gnu",
+        "build",
+        "--release",
+        "--example",
+        "audit_structural",
+        "--locked",
+        "--offline"
+      ],
+      "exit_code": 0,
+      "passed_tests": 0
+    },
+    {
+      "command": [
+        "cargo",
+        "+stable-x86_64-pc-windows-gnu",
+        "fmt",
+        "--manifest-path",
+        "benchmarks/comparison/Cargo.toml",
+        "--",
+        "--check"
+      ],
+      "exit_code": 0,
+      "passed_tests": 0
+    },
+    {
+      "command": [
+        "cargo",
+        "+stable-x86_64-pc-windows-gnu",
+        "clippy",
+        "--manifest-path",
+        "benchmarks/comparison/Cargo.toml",
+        "--all-targets",
+        "--locked",
+        "--offline",
+        "--",
+        "-D",
+        "warnings"
+      ],
+      "exit_code": 0,
+      "passed_tests": 0
+    },
+    {
+      "command": [
+        "cargo",
+        "+stable-x86_64-pc-windows-gnu",
+        "fmt",
+        "--manifest-path",
+        "benchmarks/optimization/Cargo.toml",
+        "--",
+        "--check"
+      ],
+      "exit_code": 0,
+      "passed_tests": 0
+    },
+    {
+      "command": [
+        "cargo",
+        "+stable-x86_64-pc-windows-gnu",
+        "clippy",
+        "--manifest-path",
+        "benchmarks/optimization/Cargo.toml",
+        "--all-targets",
+        "--locked",
+        "--offline",
+        "--",
+        "-D",
+        "warnings"
+      ],
+      "exit_code": 0,
+      "passed_tests": 0
+    },
+    {
+      "command": [
+        "cargo",
+        "+stable-x86_64-pc-windows-gnu",
+        "clippy",
+        "--manifest-path",
+        "benchmarks/optimization/Cargo.toml",
+        "--all-targets",
+        "--all-features",
+        "--locked",
+        "--offline",
+        "--",
+        "-D",
+        "warnings"
+      ],
+      "exit_code": 0,
+      "passed_tests": 0
+    }
+  ],
+  "engine_executable_sha256": "ec2b50cb3ad3db85a1d56aabf9c6f4ad8c5b92ceadc5ae9b6bbe4938b0d5fa71",
+  "source_sha256": {
+    "benches/audit2.rs": "72e4a755f3cbd701f3d3197d727e661989deb95be11ba3d79c9445b94dfd8572",
+    "benches/engine.rs": "56f76974691721be86c22e22967fddc60f2518899133e172ac43223420d328cd",
+    "benches/workloads.rs": "3973badd271b8a37e641d610c44b59e5b3d436bc96fed3f4f0f17538135a68a8",
+    "benchmarks/comparison/Cargo.lock": "e971f693f1bbc53da73e607aa087171c79272f00c9f296ef388baa21cad64cf5",
+    "benchmarks/comparison/Cargo.toml": "433239b49f329d2b367a55496a8af6b7b4a585d97a427c2340854b55ef7be34d",
+    "benchmarks/comparison/main.rs": "eb50e608284908e932edccae971e7a45b7b1c161e83ebf20143150460bf5ac82",
+    "benchmarks/optimization/allocations.rs": "1773f49fcf3564b4121298e69b643d4fb0616ed992751f608140f1d7e0617ce6",
+    "benchmarks/optimization/Cargo.lock": "61747c3052bcad0b614eb780754ebb8e6c1f7f7211ba1d200fd2e11ec1caa4a2",
+    "benchmarks/optimization/Cargo.toml": "6342dd492c82bcf6710664a47442e564efba8d17542a6728c35016e410a4bb1b",
+    "benchmarks/optimization/main.rs": "83856f97e9a2fe9447cf18f345dc862c9749a7c7b5e62bf14ef8855e4d2abfbb",
+    "Cargo.lock": "bc572b8e1b269273fe91e77523503cb48efd8ac04473f84e519329e7e1265c49",
+    "Cargo.toml": "66ace51865da59835ecaaeef707cfe26a8addab86b17bc843acbe8dfa6630ade",
+    "crates/caylex-backtrack/Cargo.toml": "a0d1f324775e10c4962707bafbe1eb555d417370784f616868df4a028f7a4b33",
+    "crates/caylex-backtrack/src/lib.rs": "408243a415d789677f699fe5f48976c58d5faa4e4728983ba948557db7743ed7",
+    "crates/caylex-backtrack/src/orbits.rs": "ccb6def207fd53524b9578aa618fda971a739b22b82a1e0103f6bf93ccaab3ed",
+    "crates/caylex-backtrack/src/search.rs": "ece6f5e7a490bbfbdd8ac2e7893d1f7d2a2f1b448934618d5d46c2c359a93f6c",
+    "crates/caylex-backtrack/src/trace.rs": "e1904bb8feda3e5a16cb59081d101be7290fb330ae10957e0804e26bd428862b",
+    "crates/caylex-bsgs/Cargo.toml": "17f8667781cd6f1ec3e3d9015dbb051e0dd982f1bbd4596c7c180c7b4d756fd3",
+    "crates/caylex-bsgs/src/lib.rs": "05d99c0dd766a0fa8ec593cadecacd3e9ec362a309da22533bf837929ca71e63",
+    "crates/caylex-bsgs/src/slp.rs": "452047ca6c88ddc26ddc3d5d378f2b8861a3a654b578eb4bbad2a4a2f922abec",
+    "crates/caylex-cli/Cargo.toml": "e52d5bdf723b83bd150c8cbff7d1228280610a774e6011d72d635dd0b5dc5b2a",
+    "crates/caylex-cli/src/limits.rs": "977493a02b13a9360293b54f6deb16e920c912129a10967f760143f842594461",
+    "crates/caylex-cli/src/main.rs": "4b37f9f0d86f85fdcf0bc6dc04c1ce52a476fcea0464cbd8ef293cf58c547c88",
+    "crates/caylex-cli/tests/cli.rs": "4d171db3f34150273e77f0660e2a054ca161b3a1f4ddf333fc79079d885fed1c",
+    "crates/caylex-cli/tests/continued.rs": "c64fc2d3363903a2f537f138c2fcf7cbb67c0d59ee77df21d3bbe7e871c5b8a1",
+    "crates/caylex-cli/tests/limits.rs": "6e6a7f7e986a7b259055bfb77f4b3b30669906510d9116ab2ecc7f5d76833282",
+    "crates/caylex-core/Cargo.toml": "eff876bdff60fba0ae3ca77124cd10b7ef13fd3daf52accfe73d8373f192a529",
+    "crates/caylex-core/src/lib.rs": "8a9bb56dc209906059f1241be212ed30693f7de3a70df80f16a13bbcb21d572f",
+    "crates/caylex-core/src/resources.rs": "f873241d9f646164a30d3eaae6065c025ac3537f4b6054a13e367b33fcda621c",
+    "crates/caylex-graph/Cargo.toml": "373c52f10c4c4ebeab2c95b4ac416490e797ffaecc5404f7bd145976c35b76b6",
+    "crates/caylex-graph/src/colored.rs": "584ff88ecf7e7d203e3e2236d5d070ff23cec970d282cf955925720cf6ab0d28",
+    "crates/caylex-graph/src/lib.rs": "ee321cd3269ee0fa800a0e4e83a23269e9fcfb076b62a20f7897bd1089c8d765",
+    "crates/caylex-permutation/Cargo.toml": "688a70d1ef2d8cb63f045e5d9262d3c6ce2b2016f4e8828e8cce1a62d4ce9d71",
+    "crates/caylex-permutation/src/lib.rs": "9db5328bdd99ac69419506da9f65b0c4eea7782978787b73dfc03a012182008b",
+    "crates/caylex-realization/Cargo.toml": "ba645267b8383bf52fa8bfcf14169bec34b4bf8be7905d3c022341809c9e43b2",
+    "crates/caylex-realization/src/lib.rs": "92cb39ed24525251fce2e955a446508964c5051e96f70d8611d0b9015b7da6a3",
+    "crates/caylex-resource/Cargo.toml": "cf7779a89cc3722d381ed18ecd4e87fa4b64c4e0da45804f6d844d37eeb584c9",
+    "crates/caylex-resource/src/lib.rs": "072c29fe37c7149f3d1be5356cab142abd58b446eded6f8a5eb9f6e50a7da628",
+    "crates/caylex-search/Cargo.toml": "ffac014ac0745ad2ca6240515a47d84b493c7ac81b76a40af0943588ef87fe1e",
+    "crates/caylex-search/src/lib.rs": "d6343c0c12e57fc27ad00057b6b1adcdf02b9ee5f940a53354256a11f94a08f3",
+    "crates/condense/Cargo.toml": "919962ce90d5437d60e0b8a2706e32a51e8ad4e8ea7382d6377613c30aac0e72",
+    "crates/condense/LICENSE": "ed6cc1af89f3344ed35e95962ed2c3a471ad1e801ef6d484ff37b79fa657a3e8",
+    "crates/condense/src/lib.rs": "5d9f0ed3d5bdd7fc64d741fc4d496b49c1144e3da956a09de16ccab39bc727bd",
+    "crates/condense/src/main.rs": "817caabe72ae8c60ab1e0e15e788f5d404f764e76164a1216bac89bb9cef25cd",
+    "crates/condense/src/realize/graph.rs": "059bf0804a023e92b75c008a45db12932fa1a3d61a1d30402dd4fee3c0088433",
+    "crates/condense/src/realize/mod.rs": "671d5c40e552a22873a5747fd409ce18b9dab7d841b22e12ab7822f254b3079d",
+    "crates/condense/src/realize/native_engine.rs": "0d881d52b441d3fa9bb329d98dc0a36a415752ae882365574ca20e877f83bb90",
+    "crates/condense/src/realize/realization.rs": "5dd9d6d31b8aedb4ef76d7031f7629fb5e9d6c9f32802af96efbb44d9411c61c",
+    "crates/condense/src/realize/realization_type.rs": "70a478cd490bea1a812104a3221fb06023f16549d93e3e7a828fecd563f43037",
+    "crates/drlib/benches/category_profile.rs": "f5bb495cbdbb4edfede8e230c2bda478b4afe8648ce9ecd71c1adb66567688d3",
+    "crates/drlib/Cargo.toml": "ca386dddb45721adcee9912bcbe1e2872b66cf7bb690c49db21cab045e64a4f9",
+    "crates/drlib/examples/bench_big.rs": "0ff1177880734f58465ec63cdebdce59ea176a1c256a95a166805ec24c813ecb",
+    "crates/drlib/LICENSE": "ed6cc1af89f3344ed35e95962ed2c3a471ad1e801ef6d484ff37b79fa657a3e8",
+    "crates/drlib/src/interface/cli.rs": "e06f98e7afbf803cb5e61212fa776822e8c5aa6ef3c92b94f5291d037bff30d5",
+    "crates/drlib/src/interface/io.rs": "8bc3ccd7c1285b5e63a03e6f0307960bf583e31661dd4cc9b0794109ba2ecb84",
+    "crates/drlib/src/kernel/aut.rs": "21da3dead1d27c256fc33edb42a195ef0b0d0a13f588d3cffe6aa2be3d0240b2",
+    "crates/drlib/src/kernel/graph.rs": "7dc6fd223077293db24e5ddc6a5e71d4a007b5e8eea342458879f1b0aba577fa",
+    "crates/drlib/src/kernel/perm.rs": "e5cf55b803a4f3947a0c3c6ec11eef62d980831067235d433f420c3a1726f4a9",
+    "crates/drlib/src/lib.rs": "98ded4d36d8a223760ce48d2417b390bc88af9cc7471a9d7e62ebb0e886c0c8d",
+    "crates/drlib/src/search/config.rs": "6937ab501292f31b35eb3ea32f6ebb36668ae439baf7a66aab2c302afbebc670",
+    "crates/drlib/src/search/coset.rs": "e55ae2506a7081120676428be099fd53d67eae9ebcbdfb224fd1a346e7a3ca13",
+    "crates/drlib/src/search/dpll.rs": "9567d2d61345c1e4da8037f2383d3bdba80c7f45af2bab3979198fc96616010b",
+    "crates/drlib/src/search/gprofile.rs": "63522200fad69daa1638e3bf5d8f28ac86a2acf735b72ce43b24c2f56fd29d70",
+    "crates/drlib/src/search/groups.rs": "e7d93924c500b3b7957fe90ce31e422994d234f8f736eac855584c913d5c8f3b",
+    "crates/drlib/src/search/scan.rs": "f5fb009c3c2e57390897839844b96793f4aa0f502af04d56fd388ff724fb1355",
+    "crates/drlib/src/theory/analyse.rs": "c47c505a0a95617f49767fa3b0577d3bc2dc1fa27d9de1393f6687ed997eded1",
+    "crates/drlib/src/theory/category.rs": "d4268fc9466926b40166ca596c33e75c4e6f1bc16c4730901e8b9804e48d1d2e",
+    "crates/drlib/src/theory/copies.rs": "a07fd690bd7425b6675773ca5c38e77b495fd089817bd5ea6b0f1407bb766272",
+    "crates/drlib/src/theory/joint.rs": "54ce9148a1b12656fdde0431749f886b68b24d2e26e5ccab4af26ac7f1a58961",
+    "crates/drlib/src/theory/tuple_orbits.rs": "d774a5c5dcad36f235cda730a180b353347aae758e6566cb371696889e4ea089",
+    "crates/drlib/src/theory/types.rs": "d6f27456886021b2f4853a4c39aae594a30717323365892acd6465b7511f7ad5",
+    "datasets/audit2-transitive-intersection.json": "7640cc01c5041e1a576ac2c0d84b3d452018fae78f8dc5eca1d59c68dd32e1ae",
+    "datasets/benchmark_groups.json": "5d132c39d6366800f13ca4fd56623a388d4c703de8b0cde95dabc93d8e2d8361",
+    "datasets/cycle6.json": "74ccf0a2ff62d6b165f179149e39f88c54f521a9f62a5c6158515e2e9239b214",
+    "datasets/factorization-input-slp.json": "d9a283a332616cc0b389afda9980ac0ac6a3d7b7905a68c7df632b32b341663e",
+    "datasets/intersection.json": "b19307683f0c331803e21f5c09d8292d8c2ff59949cf446a1d8404fa25bc6853",
+    "datasets/operation_sequences.json": "4447ec02e5cf60f320a784d74f57eda9bd10f6d2a0ad7d63543acc8c608659b2",
+    "datasets/realization-check.json": "1c16634fa38d66a409d0fadcaa93f06cf54da3048de5aaabe95cf7eaa122c175",
+    "datasets/realization-edge-cycle4.json": "432fe437369019a416378e13985b93bd2b636f06791507c7ab67be593d6ea345",
+    "datasets/relative-dihedral-path4.json": "a3d7b33a2ec65af533a34bef61dfe3c9abf4e7acb496ff1b1a24e601ebea8978",
+    "datasets/s4.json": "2c336e67ab5fff945b03c1f5f7256240edbf69d957a7c4b67a834affc776dd18",
+    "datasets/structural_audit.json": "70d986bb73b73ef29bfa3717b9dd2f15ee60d96c0f7634fa7bd757acb312a3b1",
+    "examples/audit_structural.rs": "d5af9e157acd1bab2161411143d521e2194eb8dd2485c42d5cb7a2b0dbb3ef95",
+    "LICENSE": "b137a0f5a24d50007f61e16a0b3054f9fc2c8e5d82cf91cf3d0788ab0fafa1a6",
+    "licenses/dependencies.json": "7419768524de58622530a032bfe963fec8787720abfcc8e26b3c072e56c88303",
+    "licenses/realization-origin.json": "5a7dba8624d866c19797acb29bd33d4d537666a507e84f02a9f2cb7fe7709fab",
+    "NOTICE": "b8cde8c15ef4add30628379a5ff435712664b3676e199027e249d69901b52775",
+    "scripts/benchmark_deep_gap.py": "538f94be0f5fde92b2344e1cb889ba5c27298836fb9aeac4e023cea9242132dd",
+    "scripts/benchmark_gap.py": "1b268df964dacdf0b7301378bd4f7bff4f6c9cf25c28546d55ab333c221faebd",
+    "scripts/benchmark_optimization.py": "e7a2d5cea665275a450eb8acaa2cd78a1c68b7db200298cc1f0e30ca98234518",
+    "scripts/benchmark_review.py": "193581ca942cccc0284c5c3037af4171b21c864c466b4742fe4662e76ec81c42",
+    "scripts/cases.py": "b5865ca1c711a06f799ad4a11221985f02b035c644fdbcddad8c1a834060a364",
+    "scripts/compare_audit2.py": "5bac95e45bad289fd398f167e27f742829accaaf593bdf735f799a892a411357",
+    "scripts/compare_audit3.py": "fc216db5166146f7efe4f35dd6cc50b4f31225b43c671e722c8987edf135cfb9",
+    "scripts/compare_relations.py": "5254ed1e81275afc170ad368d57aeef11abde056efa0cedca56a6cd430cb3ab6",
+    "scripts/compare_review.py": "9326cdf8c2ae782dbcee7f8bf7dff0fca1eb489927c6f03cc28dd5d451d36c18",
+    "scripts/gap_common.py": "e53dd6478dc0ade6972f4e533003e4d467e342ea6d605114b1db6adb5d4f72e3",
+    "scripts/validate_v5.py": "d4cf295bc98a4e098e78f8c2fbd4a07eb1d1158d967d548ea61d868b143ff3e9",
+    "scripts/validate_workspace.py": "1586453015f0a1c19d9877b4c3f7c5e3079798326aa649402774c58704a3fd4a",
+    "scripts/verify_audit2_gap.py": "9f24241a079ec4d7be1e0b171833df4545c1ac4c0d39fc002c8f2cd4f68141b7",
+    "scripts/verify_continuation_gap.py": "6537c2807d0d4801d58880d5c35f0b14a7ac154e45b62274c58dc19ae09785fb",
+    "scripts/verify_gap.py": "c7e15e5acf1d6b0557d4af5235290091292426ce3a3dd0d3fdd4323c9cb4fb19",
+    "scripts/verify_limits.py": "49751a044e44141062fc6cf75c8dd3e690a57ed628b0bdbc0ccc41f19270885d",
+    "scripts/verify_realization_gap.py": "98d37bcada12cff49130fda107956bce3e06233e611af375334300d5432fce1b",
+    "scripts/verify_refiners_gap.py": "103da4dd452c616b4bdd6c6622171624257bbfe442f1f2e0d9b1792b0493d116",
+    "scripts/verify_review_gap.py": "af16ee7da2ce7b0a7b2309a9c53ca706bcb45de1f6831a5a75dfcdbdf3a471ad",
+    "scripts/verify_steps_gap.py": "decb7cbef1ea1099b839fe6f4396d25679ab6e7d3f84f028e8d58955f812bb74",
+    "scripts/verify_structural_gap.py": "478906e464694990316e7c0087d1ef732afa94f5f5867a93c673ed75ab7abce6",
+    "scripts/verify_v5_gap.py": "f052c84cfe0a6acbc8d06b713c6de186c3c463a7c1442b1e6ada62744273d955",
+    "src/lib.rs": "5d528d314ef7436ac065115e3208572f69af4666a2027affdc78c30c6cbea814",
+    "tests/api_audit.rs": "571e098325f1b1f8ba76add53439a12158a5f1880f669b943b1fa1cd49301f15",
+    "tests/audit2.rs": "dd3675c6385be2ebd4922d4ab0a4b25a42300a43fc82e3a90e66294b449a8ba8",
+    "tests/audit3.rs": "694543684ea286d1b49f378e4bbdcd7de4240441e3a18502d24e063504c5ed05",
+    "tests/continuation.rs": "128ef8e262fef828cf174597aabacb298aa2fa3144f3819c45d4e416c95829f8",
+    "tests/engine.rs": "5e300e894d64cb3b54967371c61181cb29dec0e246dfc7d2e655781728ed1a91",
+    "tests/optimization.rs": "c63a441c54e21cec94d57ecb88920e488f33e4243767a3cbd643c5a460a67de1",
+    "tests/realization.rs": "6c512e399c28c8ed0342d891c10030414efb18e12eb321adb81fb2cc702cfb75",
+    "tests/refiners.rs": "9ab7a1695eb95311ff503be8f91f352a5d46de318822e56d4616081c4eafb0d8",
+    "tests/review.rs": "5c7464bff80238497a640a9a8b23b8243fd1220404bb413b54a5cfe142d88b63",
+    "tests/steps.rs": "62555f5f63d43a598e97a33625950ed37e37711e11f7be10a03b8529709cb56e",
+    "tests/supplement.rs": "dace017551d643ef5c2ca75935263c46b4fefb772ecd586289f3d5bf572065b3",
+    "tests/v5.rs": "941293ea9294ef294dd6fa29ac1c18cefccbc96e55de03fb928b4f2d999ff2a1"
+  },
+  "reports": [
+    {
+      "path": "docs/validation/gap-api-audit-2026-11-09.json",
+      "sha256": "6d15be88b5181bc86f2a810e93453f83757cc23ae9b9eb88fd55ca73e2bf31bd"
+    },
+    {
+      "path": "docs/validation/refiners-gap-api-audit-2026-11-09.json",
+      "sha256": "58f1c6e998a1e9ffacee89e2e4a5a87dde9c9285d6eba1764a9429162bc7ba54"
+    },
+    {
+      "path": "docs/validation/transitive-gap-api-audit-2026-11-09.json",
+      "sha256": "fc1b191766f51f4abf4c450f1e0e3ac3effa4fa52dae4b56bd44a473a163e339"
+    },
+    {
+      "path": "docs/validation/realization-gap-api-audit-2026-11-09.json",
+      "sha256": "9875b2baa21031e6d74cf822bbcf74f0b7c806a6c94ae3d67317c9e4ab1d87a6"
+    },
+    {
+      "path": "docs/validation/large-order-gap-api-audit-2026-11-09.json",
+      "sha256": "c0bd7b669a91ac7a6ba492eb30ad6c9aa1cddca3f26d4e24f2a978e9fb81d6e5"
+    },
+    {
+      "path": "docs/validation/continued-gap-api-audit-2026-11-09.json",
+      "sha256": "2ffdb0f8ccef1e878999133cf9a7355294c08432432398b91f8aad45d395ce54"
+    },
+    {
+      "path": "docs/validation/filters-gap-api-audit-2026-11-09.json",
+      "sha256": "ec60636dd94a392e2f742da874ed50221ab49f70c637287e6bd41670c36474bd"
+    },
+    {
+      "path": "docs/validation/operations-gap-api-audit-2026-11-09.json",
+      "sha256": "d9802ba2197de384fc9a4274b4b5bad1855f629f958399f105d8a2331e9150cc"
+    },
+    {
+      "path": "docs/validation/structural-gap-api-audit-2026-11-09.json",
+      "sha256": "ea9142596799fecd1c631cddd713a07e2951c3d3c4c329c0b92dee6708738f5d"
+    },
+    {
+      "path": "docs/validation/resources-api-audit-2026-11-09.json",
+      "sha256": "1ad7519a5364e1b86ab26f1ca835cfe1e15f5c06e3edf787462fdbd66f215ca2"
+    }
+  ],
+  "benchmarks": [],
+  "structural_probe_executable_sha256": "04668998d0665f2472aef3d2b0b4cae8aec28230e94a5ec637ae443e58abd932",
+  "condense_executable_sha256": "3e6342d84963911dbb595df891a531eea3115bf7c917b5960a96e6c91f409499"
+}

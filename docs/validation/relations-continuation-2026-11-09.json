@@ -1,0 +1,157 @@
+{
+  "passed": true,
+  "timestamp_utc": "2026-11-08T21:26:28.904714+00:00",
+  "kind": "operation_counters_only",
+  "dataset": "datasets/benchmark_groups.json",
+  "dataset_sha256": "5d132c39d6366800f13ca4fd56623a388d4c703de8b0cde95dabc93d8e2d8361",
+  "binaries": {
+    "before": {
+      "path": "C:\\Users\\feruy\\Desktop\\Caylex\\.reference\\continuation-baseline-target\\release\\caylex.exe",
+      "sha256": "c4ee71392052423a1cef399688436e9041405f49d72e48f5c7668322a61cc5e0"
+    },
+    "after": {
+      "path": "C:\\Users\\feruy\\Desktop\\Caylex\\target\\release\\caylex.exe",
+      "sha256": "7b210a7ec0af8c327b520dc5e04bfd4bdf96964e2c7179bab77213b06cfed093"
+    }
+  },
+  "cases": [
+    {
+      "name": "S12",
+      "order": "479001600",
+      "before": {
+        "chain_rebuilds": 1,
+        "inserted_residues": 11,
+        "level_allocations": 11,
+        "orbit_extensions": 12,
+        "peak_transversal_cache_bytes": 6912,
+        "schreier_candidates": 84,
+        "tree_edges_skipped": 68
+      },
+      "after": {
+        "chain_rebuilds": 1,
+        "commuting_relations_skipped": 0,
+        "inserted_residues": 11,
+        "level_allocations": 11,
+        "orbit_extensions": 12,
+        "peak_transversal_cache_bytes": 6912,
+        "schreier_candidates": 84,
+        "tree_edges_skipped": 68
+      }
+    },
+    {
+      "name": "S24",
+      "order": "620448401733239439360000",
+      "before": {
+        "chain_rebuilds": 1,
+        "inserted_residues": 23,
+        "level_allocations": 23,
+        "orbit_extensions": 24,
+        "peak_transversal_cache_bytes": 56448,
+        "schreier_candidates": 318,
+        "tree_edges_skipped": 278
+      },
+      "after": {
+        "chain_rebuilds": 1,
+        "commuting_relations_skipped": 0,
+        "inserted_residues": 23,
+        "level_allocations": 23,
+        "orbit_extensions": 24,
+        "peak_transversal_cache_bytes": 56448,
+        "schreier_candidates": 318,
+        "tree_edges_skipped": 278
+      }
+    },
+    {
+      "name": "A16",
+      "order": "10461394944000",
+      "before": {
+        "chain_rebuilds": 1,
+        "inserted_residues": 14,
+        "level_allocations": 14,
+        "orbit_extensions": 21,
+        "peak_transversal_cache_bytes": 16640,
+        "schreier_candidates": 143,
+        "tree_edges_skipped": 120
+      },
+      "after": {
+        "chain_rebuilds": 1,
+        "commuting_relations_skipped": 0,
+        "inserted_residues": 14,
+        "level_allocations": 14,
+        "orbit_extensions": 21,
+        "peak_transversal_cache_bytes": 16640,
+        "schreier_candidates": 143,
+        "tree_edges_skipped": 120
+      }
+    },
+    {
+      "name": "C257",
+      "order": "257",
+      "before": {
+        "chain_rebuilds": 1,
+        "inserted_residues": 1,
+        "level_allocations": 1,
+        "orbit_extensions": 1,
+        "peak_transversal_cache_bytes": 0,
+        "schreier_candidates": 1,
+        "tree_edges_skipped": 256
+      },
+      "after": {
+        "chain_rebuilds": 1,
+        "commuting_relations_skipped": 0,
+        "inserted_residues": 1,
+        "level_allocations": 1,
+        "orbit_extensions": 1,
+        "peak_transversal_cache_bytes": 0,
+        "schreier_candidates": 1,
+        "tree_edges_skipped": 256
+      }
+    },
+    {
+      "name": "D128",
+      "order": "256",
+      "before": {
+        "chain_rebuilds": 1,
+        "inserted_residues": 2,
+        "level_allocations": 2,
+        "orbit_extensions": 2,
+        "peak_transversal_cache_bytes": 131072,
+        "schreier_candidates": 129,
+        "tree_edges_skipped": 129
+      },
+      "after": {
+        "chain_rebuilds": 1,
+        "commuting_relations_skipped": 0,
+        "inserted_residues": 2,
+        "level_allocations": 2,
+        "orbit_extensions": 2,
+        "peak_transversal_cache_bytes": 131072,
+        "schreier_candidates": 129,
+        "tree_edges_skipped": 129
+      }
+    },
+    {
+      "name": "S8^3",
+      "order": "65548320768000",
+      "before": {
+        "chain_rebuilds": 1,
+        "inserted_residues": 23,
+        "level_allocations": 21,
+        "orbit_extensions": 30,
+        "peak_transversal_cache_bytes": 17280,
+        "schreier_candidates": 418,
+        "tree_edges_skipped": 96
+      },
+      "after": {
+        "chain_rebuilds": 1,
+        "commuting_relations_skipped": 246,
+        "inserted_residues": 23,
+        "level_allocations": 21,
+        "orbit_extensions": 30,
+        "peak_transversal_cache_bytes": 17280,
+        "schreier_candidates": 172,
+        "tree_edges_skipped": 96
+      }
+    }
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "passed": true,
+  "timestamp_utc": "2026-11-09T04:51:39.399668+00:00",
+  "seed": 20261108,
+  "gap_version": "4.16.1",
+  "cases": 200,
+  "nonempty_types": 145,
+  "checks": [
+    "independent induced subsets",
+    "coverage",
+    "full Aut(host) order",
+    "copy transitivity under full Aut(host)",
+    "restricted stabilizer subgroup equality",
+    "fusion under the same marking"
+  ],
+  "engine_executable_sha256": "75c049ffc81ba9360dc72fefae277d7cbe019508246bb928a3dfe44a4fc86e64"
+}

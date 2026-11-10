@@ -1,0 +1,6 @@
+{
+  "available_tool": "samply",
+  "attempt": "record --save-only --main-thread-only --duration 3 build:C257",
+  "passed": false,
+  "reason": "Windows xperf not installed; no sampling data collected. Internal counters and independent allocation probes used instead."
+}

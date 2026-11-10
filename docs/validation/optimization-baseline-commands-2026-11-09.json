@@ -1,0 +1,42 @@
+{
+  "timestamp_utc": "2026-11-09T04:02:42.310713+00:00",
+  "checks": [
+    {
+      "command": [
+        "cargo",
+        "+stable-x86_64-pc-windows-gnu",
+        "bench",
+        "--bench",
+        "engine",
+        "--locked",
+        "--offline"
+      ],
+      "exit_code": 0
+    },
+    {
+      "command": [
+        "cargo",
+        "+stable-x86_64-pc-windows-gnu",
+        "bench",
+        "--bench",
+        "workloads",
+        "--locked",
+        "--offline"
+      ],
+      "exit_code": 0
+    },
+    {
+      "command": [
+        "cargo",
+        "+stable-x86_64-pc-windows-gnu",
+        "bench",
+        "--bench",
+        "audit2",
+        "--locked",
+        "--offline"
+      ],
+      "exit_code": 0
+    }
+  ],
+  "repeats": 9
+}

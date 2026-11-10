@@ -1,0 +1,7 @@
+{
+  "version": "0.6.2",
+  "expected_failure": true,
+  "passed_tests": 0,
+  "failed_tests": 5,
+  "log": "api-audit-before-2026-11-09.log"
+}

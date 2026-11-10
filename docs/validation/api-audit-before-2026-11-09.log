@@ -1,0 +1,66 @@
+
+running 5 tests
+test triviality_and_series_do_not_depend_on_redundant_base_points ... FAILED
+test cyclic_twelve_has_both_minimal_block_systems ... FAILED
+test undersized_hosts_still_report_the_actual_automorphism_group ... FAILED
+test enumeration_and_block_search_honor_an_expired_outer_deadline ... FAILED
+test arbitrary_precision_factorization_never_labels_a_composite_remainder_prime ... FAILED
+
+failures:
+
+---- triviality_and_series_do_not_depend_on_redundant_base_points stdout ----
+
+thread 'triviality_and_series_do_not_depend_on_redundant_base_points' (27192) panicked at tests\api_audit.rs:13:9:
+assertion failed: g.is_trivial()
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- cyclic_twelve_has_both_minimal_block_systems stdout ----
+
+thread 'cyclic_twelve_has_both_minimal_block_systems' (33304) panicked at tests\api_audit.rs:31:5:
+assertion `left == right` failed
+  left: [[0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1], [0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2]]
+ right: [[0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3], [0, 1, 2, 3, 4, 5, 0, 1, 2, 3, 4, 5]]
+
+---- undersized_hosts_still_report_the_actual_automorphism_group stdout ----
+
+thread 'undersized_hosts_still_report_the_actual_automorphism_group' (50412) panicked at tests\api_audit.rs:62:5:
+assertion `left == right` failed
+  left: 1
+ right: 2
+
+---- enumeration_and_block_search_honor_an_expired_outer_deadline stdout ----
+
+thread 'enumeration_and_block_search_honor_an_expired_outer_deadline' (51756) panicked at tests\api_audit.rs:49:5:
+assertion failed: matches!(group.elements(12), Err(Error::TimeLimit { .. }))
+
+---- arbitrary_precision_factorization_never_labels_a_composite_remainder_prime stdout ----
+
+thread 'arbitrary_precision_factorization_never_labels_a_composite_remainder_prime' (42696) panicked at tests\api_audit.rs:41:5:
+assertion `left == right` failed
+  left: [(GroupOrder([708956001, 581760309, 458483885, 803132576, 10008]), 1)]
+ right: [(GroupOrder([100003]), 4), (GroupOrder([100019]), 4)]
+
+
+failures:
+    arbitrary_precision_factorization_never_labels_a_composite_remainder_prime
+    cyclic_twelve_has_both_minimal_block_systems
+    enumeration_and_block_search_honor_an_expired_outer_deadline
+    triviality_and_series_do_not_depend_on_redundant_base_points
+    undersized_hosts_still_report_the_actual_automorphism_group
+
+test result: FAILED. 0 passed; 5 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+   Compiling caylex-resource v0.6.2 (C:\Users\feruy\Desktop\Caylex\crates\caylex-resource)
+   Compiling caylex-core v0.6.2 (C:\Users\feruy\Desktop\Caylex\crates\caylex-core)
+   Compiling caylex-permutation v0.6.2 (C:\Users\feruy\Desktop\Caylex\crates\caylex-permutation)
+   Compiling caylex-bsgs v0.6.2 (C:\Users\feruy\Desktop\Caylex\crates\caylex-bsgs)
+   Compiling caylex-backtrack v0.6.2 (C:\Users\feruy\Desktop\Caylex\crates\caylex-backtrack)
+   Compiling caylex-graph v0.6.2 (C:\Users\feruy\Desktop\Caylex\crates\caylex-graph)
+   Compiling rust_drlib v0.1.0 (C:\Users\feruy\Desktop\Caylex\crates\drlib)
+   Compiling caylex-search v0.6.2 (C:\Users\feruy\Desktop\Caylex\crates\caylex-search)
+   Compiling condense v0.1.0 (C:\Users\feruy\Desktop\Caylex\crates\condense)
+   Compiling caylex-realization v0.6.2 (C:\Users\feruy\Desktop\Caylex\crates\caylex-realization)
+   Compiling caylex v0.6.2 (C:\Users\feruy\Desktop\Caylex)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 22.14s
+     Running tests\api_audit.rs (target\debug\deps\api_audit-184f2acd1d3f7875.exe)
+error: test failed, to rerun pass `--test api_audit`
