@@ -954,6 +954,46 @@ fn paley_tournament_blowup(p: u32, size: u32) -> Digraph {
     let n = (p * size) as usize;
     (n, arcs, vec![0; n])
 }
+/// Substitute `modules[i]` for vertex `i` of `quotient`: an arc `a -> b`
+/// of the quotient joins every vertex of module `a` to every vertex of `b`.
+fn digraph_substitute(quotient: &Digraph, modules: &[Digraph]) -> Digraph {
+    let mut start = vec![0u32];
+    for (n, _, _) in modules {
+        start.push(start.last().unwrap() + *n as u32);
+    }
+    let mut arcs = vec![];
+    let mut colors = vec![];
+    for (i, (_, inner, c)) in modules.iter().enumerate() {
+        arcs.extend(
+            inner
+                .iter()
+                .map(|&(a, b, col)| (a + start[i], b + start[i], col)),
+        );
+        colors.extend_from_slice(c);
+    }
+    for &(a, b, col) in &quotient.1 {
+        for x in start[a as usize]..start[a as usize + 1] {
+            for y in start[b as usize]..start[b as usize + 1] {
+                arcs.push((x, y, col));
+            }
+        }
+    }
+    (*start.last().unwrap() as usize, arcs, colors)
+}
+/// `k` vertices joined by colour `color`: one way in index order (a
+/// transitive tournament) or both ways (a complete symmetric digraph).
+fn digraph_order(k: u32, color: u32, both: bool) -> Digraph {
+    let mut arcs = vec![];
+    for a in 0..k {
+        for b in a + 1..k {
+            arcs.push((a, b, color));
+            if both {
+                arcs.push((b, a, color));
+            }
+        }
+    }
+    (k as usize, arcs, vec![0; k as usize])
+}
 fn digraph_cases() -> Vec<(&'static str, Digraph)> {
     vec![
         ("d-16xC5", directed_cycles(&[(16, 5, 0)])),
@@ -967,6 +1007,33 @@ fn digraph_cases() -> Vec<(&'static str, Digraph)> {
         ("d-paley7x3", paley_tournament_blowup(7, 3)),
         ("d-random48", random_digraph(48, 10, 53)),
         ("d-random96", random_digraph(96, 5, 54)),
+        // Maximal strong modules (0.6.6): an ordered chain and a complete
+        // join of directed cycles, and prime quotients with modules.
+        ("d-T12[C5]", {
+            let cycle = directed_cycles(&[(1, 5, 0)]);
+            digraph_substitute(&digraph_order(12, 1, false), &vec![cycle; 12])
+        }),
+        ("d-K8[C7]", {
+            let cycle = directed_cycles(&[(1, 7, 0)]);
+            digraph_substitute(&digraph_order(8, 1, true), &vec![cycle; 8])
+        }),
+        ("d-paley7[C5]", {
+            let cycle = directed_cycles(&[(1, 5, 0)]);
+            digraph_substitute(&paley_tournament_blowup(7, 1), &vec![cycle; 7])
+        }),
+        ("d-C9[T3[C5]]", {
+            let cycle = directed_cycles(&[(1, 5, 0)]);
+            let chain = digraph_substitute(&digraph_order(3, 1, false), &vec![cycle; 3]);
+            digraph_substitute(&directed_cycles(&[(1, 9, 2)]), &vec![chain; 9])
+        }),
+        ("d-random24[C6]", {
+            let cycle = directed_cycles(&[(1, 6, 0)]);
+            let (_, mut quotient, _) = random_digraph(24, 15, 55);
+            for arc in &mut quotient {
+                arc.2 += 1;
+            }
+            digraph_substitute(&(24, quotient, vec![0; 24]), &vec![cycle; 24])
+        }),
     ]
 }
 fn digraph_operation(name: &str, mode: &str) -> Option<(usize, usize, Operation)> {

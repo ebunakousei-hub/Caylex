@@ -13,16 +13,27 @@
 //!    and arcs between two classes are uniform. Contracting classes gives a
 //!    quotient coloured by (colour, loops, size, `T`), with
 //!    `1 -> prod Sym(class) -> Aut -> Aut(Q) -> 1` split as before.
-//! 3. Otherwise the generic canonical search runs on the piece.
+//! 3. **Modules** (0.6.6). Otherwise the maximal strong modules of the
+//!    piece, for the labels (colours `u -> v`, colours `v -> u`) of its
+//!    vertex pairs, are found by partition refinement (see
+//!    `digraph_modules`). The root is
+//!    * *complete* with a symmetric label `L`: the children are pairwise
+//!      joined by `L`, and `Aut = prod_j Aut(C_j) wr Sym(m_j)` as for a
+//!      union (this generalises the join of graphs);
+//!    * *linear* with a label `r` unequal to its reverse: the children are
+//!      ordered, every earlier one joined to every later one by `r`, so an
+//!      automorphism fixes each child and `Aut = prod Aut(C_i)`;
+//!    * *prime*: the children are recursed into and the quotient, coloured
+//!      by their codes, is searched, with `Aut = (prod Aut(M_i)) x| Aut(Q)`
+//!      as for undirected graphs.
+//! 4. Otherwise the generic canonical search runs on the piece.
 //!
-//! There is no join rule: the complement of a coloured digraph is not a
-//! single digraph of the same kind, so co-components are not used here.
 //! Codes are built by the shared [`super::assemble`] and
 //! [`super::lift_twins`] and follow `STRUCTURAL_CANONICAL_CODE_VERSION`;
 //! they are comparable only with codes of coloured digraphs.
 use super::{
-    Canon, MAX_DEPTH, StructuralGraphResult, StructureStats, TAG_TWINS, TAG_UNION, TAG_VERTEX,
-    assemble, canon_from_search, lift_twins,
+    Canon, MAX_DEPTH, StructuralGraphResult, StructureStats, TAG_COMPLETE, TAG_LINEAR, TAG_MODULES,
+    TAG_TWINS, TAG_UNION, TAG_VERTEX, assemble, canon_from_search, lift_twins, substitute,
 };
 use crate::{ColoredDigraph, SearchConfig, SearchStats};
 use caylex_backtrack::{Refiner, Side, canonical_search};
@@ -30,6 +41,10 @@ use caylex_bsgs::PermutationGroup;
 use caylex_core::{Error, GroupOrder, Result, resources::checkpoint};
 use caylex_permutation::Permutation;
 use std::time::Instant;
+
+#[path = "digraph_modules.rs"]
+mod modules;
+use modules::Root;
 
 /// Arcs of each vertex without loops, sorted by `(neighbour, colour)`, and
 /// the sorted loop colours.
@@ -284,8 +299,111 @@ impl Engine {
         if let Some(classes) = twin_classes(g, &adj)? {
             return self.twins(g, &adj, ids, classes, depth);
         }
-        drop(adj);
-        self.search(g, ids)
+        match modules::decompose(&adj, g.colors())? {
+            Some((labels, Root::Prime(found))) => {
+                drop(labels);
+                self.prime(g, &adj, ids, found, depth)
+            }
+            Some((labels, Root::Complete { label, parts })) => {
+                let mut prefix = vec![TAG_COMPLETE];
+                push_label(&mut prefix, labels.encoding(label));
+                drop(labels);
+                self.structure.join_nodes += 1;
+                let children = self.children(g, &adj, ids, &parts, depth)?;
+                let mut canon = assemble(&mut self.structure, children, TAG_COMPLETE, n)?;
+                canon.code.splice(..1, prefix);
+                Ok(canon)
+            }
+            Some((labels, Root::Linear { label, parts })) => {
+                let mut code = vec![TAG_LINEAR];
+                push_label(&mut code, labels.encoding(label));
+                drop(labels);
+                self.structure.linear_nodes += 1;
+                let children = self.children(g, &adj, ids, &parts, depth)?;
+                Ok(linear(children, code, n))
+            }
+            None => {
+                drop(adj);
+                self.search(g, ids)
+            }
+        }
+    }
+
+    /// Canonical data of the induced pieces on `parts`, in that order.
+    fn children(
+        &mut self,
+        g: &ColoredDigraph,
+        adj: &Adjacency,
+        ids: &[u32],
+        parts: &[Vec<u32>],
+        depth: usize,
+    ) -> Result<Vec<Canon>> {
+        let mut label = vec![0u32; g.degree()];
+        for (c, list) in parts.iter().enumerate() {
+            for &v in list {
+                label[v as usize] = c as u32;
+            }
+        }
+        let pieces = induced(g, adj, &label, parts.len(), ids)?;
+        let mut children = Vec::with_capacity(parts.len());
+        for (part, part_ids) in &pieces {
+            children.push(self.canon(part, part_ids, depth + 1, false)?);
+        }
+        Ok(children)
+    }
+
+    /// A prime root: recurse into the maximal strong modules and search the
+    /// quotient coloured by their codes (as `Engine::modules` for graphs).
+    fn prime(
+        &mut self,
+        g: &ColoredDigraph,
+        adj: &Adjacency,
+        ids: &[u32],
+        found: Vec<Vec<u32>>,
+        depth: usize,
+    ) -> Result<Canon> {
+        let n = g.degree();
+        let k = found.len();
+        self.structure.module_nodes += 1;
+        self.structure.module_vertices_contracted += (n - k) as u64;
+        let children = self.children(g, adj, ids, &found, depth)?;
+        let mut table: Vec<&[u64]> = children.iter().map(|c| c.code.as_slice()).collect();
+        table.sort_unstable();
+        table.dedup();
+        let colors: Vec<u32> = children
+            .iter()
+            .map(|c| table.binary_search(&c.code.as_slice()).expect("present") as u32)
+            .collect();
+        let mut code = vec![TAG_MODULES, table.len() as u64];
+        for entry in &table {
+            code.push(entry.len() as u64);
+            code.extend_from_slice(entry);
+        }
+        let mut module = vec![0u32; n];
+        for (c, list) in found.iter().enumerate() {
+            for &v in list {
+                module[v as usize] = c as u32;
+            }
+        }
+        // Arcs between modules are uniform: one representative suffices.
+        let mut arcs: Vec<(u32, u32, u32)> = Vec::new();
+        for (c, list) in found.iter().enumerate() {
+            checkpoint()?;
+            for &(w, color) in &adj.out[list[0] as usize] {
+                let d = module[w as usize];
+                if d as usize != c {
+                    arcs.push((c as u32, d, color));
+                }
+            }
+        }
+        arcs.sort_unstable();
+        arcs.dedup();
+        let quotient = ColoredDigraph::new(colors, &arcs)?;
+        drop(arcs);
+        let quotient_ids: Vec<u32> = (0..k as u32).collect();
+        // The quotient of a prime root is prime: no rule applies to it.
+        let inner = self.search(&quotient, &quotient_ids)?;
+        Ok(substitute(inner, children, code))
     }
 
     fn twins(
@@ -378,6 +496,36 @@ impl Engine {
     }
 }
 
+/// Append a label encoding to a code.
+fn push_label(code: &mut Vec<u64>, encoding: &[u32]) {
+    code.extend(encoding.iter().map(|&c| u64::from(c)));
+}
+
+/// A linear root: the children in their forced order, each with its own
+/// group; nothing moves a child.
+fn linear(children: Vec<Canon>, mut code: Vec<u64>, n: usize) -> Canon {
+    code.push(children.len() as u64);
+    let mut order = Vec::with_capacity(n);
+    let mut base = Vec::new();
+    let mut generators = Vec::new();
+    let mut group_order = GroupOrder::one();
+    for mut child in children {
+        code.push(child.code.len() as u64);
+        code.extend_from_slice(&child.code);
+        order.extend_from_slice(&child.order);
+        base.append(&mut child.base);
+        generators.append(&mut child.generators);
+        group_order.multiply_order(&child.group_order);
+    }
+    Canon {
+        order,
+        code,
+        base,
+        generators,
+        group_order,
+    }
+}
+
 /// Weakly connected components.
 fn weak_components(adj: &Adjacency) -> (usize, Vec<u32>) {
     let n = adj.out.len();
@@ -429,9 +577,10 @@ fn induced(
         for &col in &adj.loops[v] {
             arcs[c].push((local[v], local[v], col));
         }
-        // A weak component contains both ends of every arc.
         for &(w, col) in &adj.out[v] {
-            arcs[c].push((local[v], local[w as usize], col));
+            if label[w as usize] as usize == c {
+                arcs[c].push((local[v], local[w as usize], col));
+            }
         }
     }
     colors
@@ -445,9 +594,10 @@ fn induced(
 impl ColoredDigraph {
     /// The full automorphism group and a canonical form, computed from the
     /// structure of the digraph wherever possible: weakly connected
-    /// components and twin classes are split off recursively, and the
-    /// generic search of [`ColoredDigraph::analyze`] runs only on the pieces
-    /// that neither rule decomposes.
+    /// components, twin classes and maximal strong modules are split off
+    /// recursively, and the generic search of [`ColoredDigraph::analyze`]
+    /// runs only on the pieces (and prime quotients) that no rule
+    /// decomposes.
     ///
     /// As for [`crate::Graph::analyze_structural`], every generator is
     /// checked to be an automorphism and the BSGS is certified by the order

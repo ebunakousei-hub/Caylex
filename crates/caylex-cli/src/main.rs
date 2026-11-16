@@ -272,7 +272,7 @@ fn structure(request: &Value) -> Result<Value> {
         "structure":{"decomposed":s.decomposed(),"union_nodes":s.union_nodes,"join_nodes":s.join_nodes,
             "twin_nodes":s.twin_nodes,"twin_vertices_contracted":s.twin_vertices_contracted,
             "isomorphic_copies":s.isomorphic_copies,"peeled_nodes":s.peeled_nodes,
-            "module_nodes":s.module_nodes,"module_vertices_contracted":s.module_vertices_contracted,
+            "module_nodes":s.module_nodes,"module_vertices_contracted":s.module_vertices_contracted,"linear_nodes":s.linear_nodes,
             "generic_searches":s.generic_searches,"generic_vertices":s.generic_vertices,
             "largest_generic_search":s.largest_generic_search,"depth_fallbacks":s.depth_fallbacks,
             "generic_ns":s.generic_ns,"group_ns":s.group_ns,"recognition_ns":s.recognition_ns},

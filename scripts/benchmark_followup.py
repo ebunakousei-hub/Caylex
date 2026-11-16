@@ -38,7 +38,7 @@ REALIZE_CASES = ['gnp32', 'gnp64', 'cubic32', 'Petersen', 'Q5', 'Paley29', 'grid
                  '8xC5', '6xPetersen', 'C4..C11', '4xK33+4xprism3', 'star40', 'K8.8.8', 'C7[4K1]', 'cograph32', 'tree64']
 
 
-def build(label, root, allocation=False, series='', digraph_api=True):
+def build(label, root, allocation=False, series='', digraph_api=True, baseline_digraph=False):
     runner = ROOT/'.reference/followup-runners'/series/label
     runner.mkdir(parents=True, exist_ok=True)
     manifest = (HARNESS/'Cargo.toml').read_text(encoding='utf-8')
@@ -47,7 +47,7 @@ def build(label, root, allocation=False, series='', digraph_api=True):
     (runner/'Cargo.toml').write_text(manifest, encoding='utf-8')
     if not (runner/'Cargo.lock').exists():
         (runner/'Cargo.lock').write_bytes((HARNESS/'Cargo.lock').read_bytes())
-    features = ['new-api']+(['digraph-api'] if digraph_api and label != 'before' else [])+(['allocation-counting'] if allocation else [])
+    features = ['new-api']+(['digraph-api'] if digraph_api and (label != 'before' or baseline_digraph) else [])+(['allocation-counting'] if allocation else [])
     target = runner/('target-alloc' if allocation else 'target')
     command = ['cargo', TOOLCHAIN, 'build', '--release', '--offline', '--manifest-path', str(runner/'Cargo.toml'), '--target-dir', str(target)]
     if features:
@@ -126,12 +126,17 @@ def main():
     parser.add_argument('--compare-module-kernel', action='store_true', help='Also time CSR-only module refinement for structural cases')
     parser.add_argument('--baseline-source', type=Path, help='Frozen source tree to use as the before version')
     parser.add_argument('--check-structural-codes', action='store_true', help='Require identical undirected codes and orders across the before and final versions')
+    parser.add_argument('--baseline-digraph-api', action='store_true', help='The baseline source has ColoredDigraph::analyze_structural: time digraph-structural before and after')
     args = parser.parse_args()
     assert args.repeats >= 5 and args.target_ms > 0
     if args.series and not all(c in 'abcdefghijklmnopqrstuvwxyz0123456789-' for c in args.series):
         parser.error('--series must contain only lowercase ASCII letters, digits and hyphens')
     if (args.compare_module_kernel or args.baseline_source) and not args.series:
         parser.error('a custom source comparison needs a named series')
+    if args.baseline_digraph_api and not args.baseline_source:
+        parser.error('--baseline-digraph-api needs --baseline-source')
+    if args.baseline_digraph_api:
+        VERSIONS['digraph-structural'] = ['before', 'final']
     os.environ['CARGO_INCREMENTAL'] = '0'
     roots = dict(ROOTS)
     if args.baseline_source:
@@ -140,7 +145,8 @@ def main():
         roots['sparse'] = sparse_module_reference(args.series)
     builds = {}
     for label, root in roots.items():
-        builds[label] = {kind: build(label, root, allocation, args.series, 'digraph-structural' in args.modes)
+        builds[label] = {kind: build(label, root, allocation, args.series, 'digraph-structural' in args.modes,
+                                     args.baseline_digraph_api)
                          for kind, allocation in [('timing', False), ('allocation', True)]}
         print('Built', label, flush=True)
     listing = subprocess.check_output([str(builds['final']['timing'][0]), '--list'], encoding='utf-8').split('\n')

@@ -2291,3 +2291,173 @@ fn structural_codes_of_all_six_vertex_graphs_match_the_generic_classes() {
     }
     assert_eq!(by_structure.len(), by_search.len());
 }
+
+/// A random coloured digraph built by nested substitution: leaves are small
+/// random digraphs, and inner nodes join their children completely by a
+/// symmetric label, order them linearly by an asymmetric one, or substitute
+/// them into a directed cycle or the Paley tournament on 7 vertices.
+type Built = (usize, Vec<(u32, u32, u32)>, Vec<u32>);
+fn nested_digraph(rng: &mut Rng, depth: usize, budget: usize) -> Built {
+    let leaf = depth == 0 || budget < 4 || rng.below(4) == 0;
+    if leaf {
+        let n = 1 + rng.below(3);
+        let mut arcs = vec![];
+        for a in 0..n as u32 {
+            for b in 0..n as u32 {
+                if a != b && rng.below(3) == 0 {
+                    arcs.push((a, b, rng.below(2) as u32));
+                }
+            }
+            if rng.below(6) == 0 {
+                arcs.push((a, a, 8));
+            }
+        }
+        let colors = (0..n).map(|_| rng.below(2) as u32).collect();
+        return (n, arcs, colors);
+    }
+    let kind = rng.below(3);
+    let k = match kind {
+        2 => {
+            if rng.below(2) == 0 {
+                7
+            } else {
+                3 + rng.below(3)
+            }
+        }
+        _ => 2 + rng.below(3),
+    };
+    let mut children: Vec<Built> = Vec::with_capacity(k);
+    for i in 0..k {
+        if i > 0 && rng.below(2) == 0 {
+            // Isomorphic copies make wreath products and quotient symmetry.
+            let copy = children[rng.below(i)].clone();
+            children.push(copy);
+        } else {
+            children.push(nested_digraph(rng, depth - 1, budget / k));
+        }
+    }
+    let mut start = vec![0u32; k + 1];
+    for i in 0..k {
+        start[i + 1] = start[i] + children[i].0 as u32;
+    }
+    let mut arcs = vec![];
+    let mut colors = vec![];
+    for (i, (_, inner, c)) in children.iter().enumerate() {
+        arcs.extend(
+            inner
+                .iter()
+                .map(|&(a, b, col)| (a + start[i], b + start[i], col)),
+        );
+        colors.extend_from_slice(c);
+    }
+    // Colours `forward` on arcs i -> j and `backward` on j -> i between
+    // members of children i and j.
+    let mut join = |i: usize, j: usize, forward: &[u32], backward: &[u32]| {
+        for x in start[i]..start[i + 1] {
+            for y in start[j]..start[j + 1] {
+                arcs.extend(forward.iter().map(|&c| (x, y, c)));
+                arcs.extend(backward.iter().map(|&c| (y, x, c)));
+            }
+        }
+    };
+    match kind {
+        0 => {
+            let label: Vec<u32> = if rng.below(2) == 0 {
+                vec![3]
+            } else {
+                vec![3, 4]
+            };
+            for i in 0..k {
+                for j in i + 1..k {
+                    join(i, j, &label, &label);
+                }
+            }
+        }
+        1 => {
+            let (forward, backward): (Vec<u32>, Vec<u32>) = match rng.below(3) {
+                0 => (vec![5], vec![]),
+                1 => (vec![5], vec![6]),
+                _ => (vec![5, 6], vec![6]),
+            };
+            for i in 0..k {
+                for j in i + 1..k {
+                    join(i, j, &forward, &backward);
+                }
+            }
+        }
+        _ => {
+            let paley = k == 7;
+            for i in 0..k {
+                if paley {
+                    for d in [1, 2, 4] {
+                        join(i, (i + d) % 7, &[7], &[]);
+                    }
+                } else {
+                    join(i, (i + 1) % k, &[7], &[]);
+                }
+            }
+        }
+    }
+    (start[k] as usize, arcs, colors)
+}
+
+#[test]
+fn digraph_modules_agree_with_the_generic_search_and_relabelling() {
+    let mut rng = Rng(0xD16D_0D05);
+    let (mut modules, mut linear, mut joins) = (0, 0, 0);
+    for trial in 0..160 {
+        let (n, mut arcs, colors) = nested_digraph(&mut rng, 3, 60);
+        arcs.sort_unstable();
+        arcs.dedup();
+        let result = check_digraph(&arcs, &colors, &mut rng);
+        let s = &result.structure;
+        modules += s.module_nodes;
+        linear += s.linear_nodes;
+        joins += s.join_nodes;
+        assert!(
+            n <= 1 || s.decomposed() || s.generic_searches == 1,
+            "trial {trial}"
+        );
+    }
+    assert!(
+        modules >= 10 && linear >= 10 && joins >= 10,
+        "{modules} {linear} {joins}"
+    );
+}
+
+#[test]
+fn digraph_linear_and_complete_roots_need_no_search() {
+    let mut rng = Rng(0xD16D_0D06);
+    // A transitive tournament is rigid; colour refinement is discrete, so
+    // the module search is skipped and one cheap generic search runs.
+    let tournament: Vec<_> = (0..40u32)
+        .flat_map(|a| (a + 1..40).map(move |b| (a, b, 0)))
+        .collect();
+    let result = check_digraph(&tournament, &[0; 40], &mut rng);
+    assert_eq!(result.structure.generic_searches, 1);
+    assert_eq!(result.automorphisms.order().to_u128(), Some(1));
+    // Three directed 5-cycles, ordered (C5 -> C5 -> C5) or joined both ways.
+    let cycles: Vec<(u32, u32, u32)> = (0..3u32)
+        .flat_map(|c| (0..5u32).map(move |v| (5 * c + v, 5 * c + (v + 1) % 5, 0)))
+        .collect();
+    for (symmetric, order) in [(false, 125u128), (true, 750)] {
+        let mut arcs = cycles.clone();
+        for x in 0..15u32 {
+            for y in 0..15u32 {
+                if x / 5 < y / 5 {
+                    arcs.push((x, y, 1));
+                    if symmetric {
+                        arcs.push((y, x, 1));
+                    }
+                }
+            }
+        }
+        let result = check_digraph(&arcs, &[0; 15], &mut rng);
+        let s = &result.structure;
+        assert_eq!(
+            (s.linear_nodes, s.join_nodes),
+            if symmetric { (0, 1) } else { (1, 0) }
+        );
+        assert_eq!(result.automorphisms.order().to_u128(), Some(order));
+    }
+}

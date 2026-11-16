@@ -1,0 +1,17 @@
+# Build outputs (regenerable)
+/target/
+benchmarks/*/target/
+*.exe
+
+# Local snapshots of earlier versions and benchmark runners; the snapshots
+# are imported into the history as tags snapshot/before-*
+/.reference/
+/results/
+
+# Cloud-sync temporary folders
+/.tmp.driveupload/
+/.tmp.drivedownload/
+
+# Python caches
+__pycache__/
+*.pyc

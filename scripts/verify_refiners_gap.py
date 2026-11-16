@@ -10,6 +10,48 @@ from gap_common import caylex, default_caylex, find_gap, gap_group, gap_permutat
 from verify_gap import require
 
 
+def nested_digraph(rng,depth,budget):
+    """A coloured digraph built by nested substitution (as in tests/structure.rs):
+    small random leaves, joined completely by a symmetric label, ordered
+    linearly by an asymmetric one, or substituted into a directed cycle or
+    the Paley tournament on 7 vertices."""
+    if depth==0 or budget<4 or rng.randrange(4)==0:
+        n=1+rng.randrange(3)
+        edges=[[a,b,rng.randrange(2)] for a in range(n) for b in range(n) if a!=b and rng.randrange(3)==0]
+        edges+=[[a,a,8] for a in range(n) if rng.randrange(6)==0]
+        return n,edges,[rng.randrange(2) for _ in range(n)]
+    kind=rng.randrange(3)
+    k=(7 if rng.randrange(2)==0 else 3+rng.randrange(3)) if kind==2 else 2+rng.randrange(3)
+    children=[]
+    for i in range(k):
+        children.append(children[rng.randrange(i)] if i>0 and rng.randrange(2)==0 else nested_digraph(rng,depth-1,budget//k))
+    start=[0]
+    for n,_,_ in children:
+        start.append(start[-1]+n)
+    edges=[[a+start[i],b+start[i],c] for i,(_,inner,_) in enumerate(children) for a,b,c in inner]
+    colors=[c for _,_,cs in children for c in cs]
+    def join(i,j,forward,backward):
+        for x in range(start[i],start[i+1]):
+            for y in range(start[j],start[j+1]):
+                edges.extend([x,y,c] for c in forward)
+                edges.extend([y,x,c] for c in backward)
+    if kind==0:
+        label=[3] if rng.randrange(2)==0 else [3,4]
+        for i in range(k):
+            for j in range(i+1,k):
+                join(i,j,label,label)
+    elif kind==1:
+        forward,backward=[([5],[]),([5],[6]),([5,6],[6])][rng.randrange(3)]
+        for i in range(k):
+            for j in range(i+1,k):
+                join(i,j,forward,backward)
+    else:
+        for i in range(k):
+            for d in ([1,2,4] if k==7 else [1]):
+                join(i,(i+d)%k,[7],[])
+    return start[-1],edges,colors
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--gap")
@@ -64,7 +106,21 @@ def main():
         copies=1+trial%2
         edges=[[a+copy*n,b+copy*n,c] for copy in range(copies) for a,b,c in edges]
         structured.append(dict(degree=n*copies,colors=[int(trial%4==0 and v%3==0) for v in range(n*copies)],edges=edges))
-    structural_inputs=[dict(case,directed=True) for case in digraphs+structured]
+    # Maximal strong modules of coloured digraphs (complete, linear and
+    # prime roots, nested), each also relabelled at random.
+    nested=[]
+    while len(nested)<40:
+        n,edges,colors=nested_digraph(rng,3,40)
+        if n<4:
+            continue
+        edges=sorted({tuple(e) for e in edges})
+        p=rng.sample(range(n),n)
+        moved_colors=[0]*n
+        for v,c in enumerate(colors):
+            moved_colors[p[v]]=c
+        nested.append(dict(degree=n,colors=colors,edges=[list(e) for e in edges]))
+        nested.append(dict(degree=n,colors=moved_colors,edges=sorted([p[a],p[b],c] for a,b,c in edges)))
+    structural_inputs=[dict(case,directed=True) for case in digraphs+structured+nested]
     actual_structural=caylex(args.caylex,"structure",structural_inputs)
     script += ['OnColoredArcSets:=function(arcs,p) return Set(arcs,e->[e[1]^p,e[2]^p,e[3]]); end;;']
     # Independent of the orbit-based stabilizer below (too slow beyond n ~ 8):
@@ -95,7 +151,7 @@ def main():
     output=run_gap(find_gap(args.gap),"\n".join(script))
     groups=records(output,"@@SEARCH "); transporters=records(output,"@@TRANSPORT "); graphs=records(output,"@@DIGRAPH ")
     structural_graphs=records(output,"@@SDIGRAPH ")
-    require(len(groups)==60 and len(transporters)==24 and len(graphs)==20 and len(structural_graphs)==40,"missing GAP records")
+    require(len(groups)==60 and len(transporters)==24 and len(graphs)==20 and len(structural_graphs)==80,"missing GAP records")
     for i,order,equal in groups:
         require(str(order)==actual[i]["order"] and equal,f'{i}: {cases[i]["operation"]}')
     for i,exists,valid in transporters:
@@ -105,10 +161,16 @@ def main():
     for i,order,equal in structural_graphs:
         result=actual_structural[i]
         require(str(order)==result["automorphism_order"] and equal and result["canonical_code_kind"]=="structural",f'{i}: structural colored digraph')
+    first=len(digraphs)+len(structured)
+    for i in range(first,len(structural_inputs),2):
+        require(actual_structural[i]["canonical_code"]==actual_structural[i+1]["canonical_code"],f'{i}: relabelled structural code')
+    module_totals={key:sum(r["structure"][key] for r in actual_structural[first:]) for key in ("module_nodes","linear_nodes","join_nodes")}
+    require(all(v>0 for v in module_totals.values()),f'module rules not exercised: {module_totals}')
     report=dict(passed=True,timestamp_utc=datetime.now(timezone.utc).isoformat(),seed=args.seed,
                 gap_version=records(output,"@@META ")[0][0],subgroup_equalities=len(groups),transporter_cases=len(transporters),
                 colored_digraph_equalities=len(graphs),structural_colored_digraph_equalities=len(structural_graphs),
-                structural_digraphs_decomposed=sum(r["structure"]["decomposed"] for r in actual_structural),engine_executable_sha256=hashlib.sha256(args.caylex.read_bytes()).hexdigest())
+                structural_digraphs_decomposed=sum(r["structure"]["decomposed"] for r in actual_structural),
+                nested_module_digraphs=len(nested),nested_module_totals=module_totals,engine_executable_sha256=hashlib.sha256(args.caylex.read_bytes()).hexdigest())
     args.output.parent.mkdir(parents=True,exist_ok=True)
     args.output.write_text(json.dumps(report,indent=2)+"\n",encoding="utf-8")
     print(json.dumps(report,indent=2))

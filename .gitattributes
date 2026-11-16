@@ -1,0 +1,3 @@
+# Store every file byte for byte. Line endings are mixed on purpose (see
+# docs), and validation reports bind exact SHA-256 hashes of the sources.
+* -text
