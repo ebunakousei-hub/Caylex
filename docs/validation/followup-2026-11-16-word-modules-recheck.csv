@@ -1,0 +1,3 @@
+family,case,mode,version,vertices,edges,median_ns,min_ns,max_ns,speedup_vs_before,ratio_ci_low,ratio_ci_high,nodes,leaves,generic_searches,largest_generic_search,recognition_ns,generic_ns,group_ns,peak_private_commit_bytes,peak_working_set_bytes,allocation_calls,requested_bytes,answer
+control,4regular48,structural,before,48,96,109603.21167883211,98408.32116788322,113809.34306569344,1.0,,,49,6,1,48,49200,194800,24700,17375232,17502208,243,114317,1
+control,4regular48,structural,final,48,96,114590.15544041451,103074.61139896372,127211.57167530224,0.9564801728175022,0.9387491785902738,0.9708421046988458,49,6,1,48,38200,201400,24200,17387520,17510400,126,107981,1

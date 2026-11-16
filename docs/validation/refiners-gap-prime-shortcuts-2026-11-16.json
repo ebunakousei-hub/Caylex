@@ -1,0 +1,12 @@
+{
+  "passed": true,
+  "timestamp_utc": "2026-11-16T08:36:01.211549+00:00",
+  "seed": 20261108,
+  "gap_version": "4.16.1",
+  "subgroup_equalities": 60,
+  "transporter_cases": 24,
+  "colored_digraph_equalities": 20,
+  "structural_colored_digraph_equalities": 40,
+  "structural_digraphs_decomposed": 30,
+  "engine_executable_sha256": "34f18b13c05dfb3639f2fed86cf87e181d808164721c816befcc78d10296317d"
+}

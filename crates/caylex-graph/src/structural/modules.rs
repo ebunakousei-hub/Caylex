@@ -256,28 +256,43 @@ fn refinement_is_discrete(view: View<'_>) -> Result<bool> {
 }
 
 /// Adjacency rows as bit masks, for views with at most 64 vertices.
-fn masks(view: View<'_>) -> Option<Vec<u64>> {
+fn masks(view: View<'_>) -> Option<[u64; 64]> {
     (view.n() <= 64).then(|| {
-        (0..view.n())
-            .map(|v| view.row(v).iter().fold(0u64, |m, &w| m | 1 << w))
-            .collect()
+        let mut rows = [0; 64];
+        for (v, row) in rows[..view.n()].iter_mut().enumerate() {
+            *row = view.row(v).iter().fold(0, |mask, &w| mask | 1 << w);
+        }
+        rows
     })
 }
 
-/// [`avoiding`] on bit masks: split any class `C` by any `x ∉ C` with
+struct WordPartition {
+    parts: [u64; 64],
+    len: usize,
+}
+
+impl WordPartition {
+    fn classes(&self) -> &[u64] {
+        &self.parts[..self.len]
+    }
+}
+
+/// [`avoiding`] on bit masks. Split any class `C` by any `x ∉ C` with
 /// `0 < |C ∩ N(x)| < |C|` until no split applies. Every split is forced (as
 /// in [`Refinement`]), so the fixed point is the same coarsest partition.
-fn avoiding_small(adj: &[u64], v: u32) -> (Vec<u32>, Vec<Vec<u32>>) {
-    let n = adj.len();
-    let all = if n == 64 { u64::MAX } else { (1u64 << n) - 1 };
-    let mut classes = vec![1u64 << v, all & !(1u64 << v)];
-    classes.retain(|&c| c != 0);
+fn avoiding_small(adj: &[u64], all: u64, pivot: u64) -> WordPartition {
+    let mut partition = WordPartition {
+        parts: [0; 64],
+        len: 2,
+    };
+    partition.parts[0] = pivot;
+    partition.parts[1] = all & !pivot;
     // A class that no outside vertex splits stays final: its outside set
     // never changes. So each class is checked until stable, once, and the
     // parts split off are appended and checked in turn: O(n^2) word steps.
     let mut i = 0;
-    while i < classes.len() {
-        let mut c = classes[i];
+    while i < partition.len {
+        let mut c = partition.parts[i];
         let mut split = true;
         while split && c.count_ones() > 1 {
             split = false;
@@ -287,35 +302,22 @@ fn avoiding_small(adj: &[u64], v: u32) -> (Vec<u32>, Vec<Vec<u32>>) {
                 }
                 let inside = c & row;
                 if inside != 0 && inside != c {
-                    classes.push(c & !inside);
+                    // Splitting nonempty classes keeps their total at most n.
+                    partition.parts[partition.len] = c & !inside;
+                    partition.len += 1;
                     c = inside;
                     split = true;
                 }
             }
         }
-        classes[i] = c;
+        partition.parts[i] = c;
         i += 1;
     }
-    let mut class_of = vec![0u32; n];
-    let mut lists = Vec::with_capacity(classes.len());
-    for (k, &c) in classes.iter().enumerate() {
-        let mut list = Vec::with_capacity(c.count_ones() as usize);
-        let mut rest = c;
-        while rest != 0 {
-            let x = rest.trailing_zeros();
-            rest &= rest - 1;
-            class_of[x as usize] = k as u32;
-            list.push(x);
-        }
-        lists.push(list);
-    }
-    (class_of, lists)
+    partition
 }
 
 /// [`closure`] on bit masks.
-fn closure_small(adj: &[u64], seed: &[u32]) -> Vec<bool> {
-    let n = adj.len();
-    let mut m = seed.iter().fold(0u64, |m, &x| m | 1 << x);
+fn closure_small(adj: &[u64], mut m: u64) -> u64 {
     loop {
         let mut add = 0u64;
         for (x, &row) in adj.iter().enumerate() {
@@ -327,17 +329,84 @@ fn closure_small(adj: &[u64], seed: &[u32]) -> Vec<bool> {
             }
         }
         if add == 0 {
-            return (0..n).map(|x| m >> x & 1 == 1).collect();
+            return m;
         }
         m |= add;
     }
 }
 
+/// Find M_v by the same pivots as the CSR path. Keep adjacency, classes
+/// and closures in words. Only a successful split needs vertex vectors.
+fn maximal_strong_modules_small(adj: &[u64]) -> Result<Option<Vec<Vec<u32>>>> {
+    let n = adj.len();
+    let all = u64::MAX >> (64 - n);
+    let mut v = 1;
+    let mut known = v;
+    let mut partition = avoiding_small(adj, all, v);
+    if partition.len == n {
+        let u = 2;
+        let other = avoiding_small(adj, all, u);
+        if other.len == n {
+            known = closure_small(adj, u | v);
+            if known == all {
+                return Ok(None);
+            }
+        } else {
+            v = u;
+            known = v;
+            partition = other;
+        }
+    }
+    let module = loop {
+        checkpoint()?;
+        let Some(&candidate) = partition
+            .classes()
+            .iter()
+            .find(|&&part| part & v == 0 && known & (1 << part.trailing_zeros()) == 0)
+        else {
+            return Ok(None);
+        };
+        let u = 1 << candidate.trailing_zeros();
+        let other = avoiding_small(adj, all, u);
+        let y = *other
+            .classes()
+            .iter()
+            .find(|&&c| c & v != 0)
+            .expect("pivot has a class");
+        let joint = closure_small(adj, y | u);
+        if joint == all {
+            break y;
+        }
+        known = closure_small(adj, joint | known);
+    };
+    if module.is_power_of_two() && partition.len == n {
+        return Ok(None);
+    }
+    let module_vertices = |mut mask: u64| {
+        let mut vertices = Vec::with_capacity(mask.count_ones() as usize);
+        while mask != 0 {
+            vertices.push(mask.trailing_zeros());
+            mask &= mask - 1;
+        }
+        vertices
+    };
+    let modules: Vec<_> = std::iter::once(module)
+        .chain(
+            partition
+                .classes()
+                .iter()
+                .copied()
+                .filter(|&c| c & module == 0),
+        )
+        .map(module_vertices)
+        .collect();
+    debug_assert!(modules.len() >= 4);
+    debug_assert_eq!(modules.iter().map(Vec::len).sum::<usize>(), n);
+    Ok(Some(modules))
+}
+
 /// The maximal modules not containing `v`, and `{v}`, as a partition.
 fn avoiding(view: View<'_>, v: u32) -> Result<(Vec<u32>, Vec<Vec<u32>>)> {
-    if let Some(adj) = masks(view) {
-        return Ok(avoiding_small(&adj, v));
-    }
     let mut refinement = Refinement::new(view);
     refinement.refine_by(&[v]);
     refinement.run()?;
@@ -346,9 +415,6 @@ fn avoiding(view: View<'_>, v: u32) -> Result<(Vec<u32>, Vec<Vec<u32>>)> {
 
 /// The minimal module containing `seed`.
 fn closure(view: View<'_>, seed: &[u32]) -> Result<Vec<bool>> {
-    if let Some(adj) = masks(view) {
-        return Ok(closure_small(&adj, seed));
-    }
     let n = view.n();
     let mut inside = vec![false; n];
     let mut count = vec![0u32; n];
@@ -416,6 +482,14 @@ pub(super) fn maximal_strong_modules(view: View<'_>) -> Result<Option<Vec<Vec<u3
     if refinement_is_discrete(view)? {
         return Ok(None);
     }
+    if let Some(adj) = masks(view) {
+        return maximal_strong_modules_small(&adj[..n]);
+    }
+    maximal_strong_modules_csr(view)
+}
+
+fn maximal_strong_modules_csr(view: View<'_>) -> Result<Option<Vec<Vec<u32>>>> {
+    let n = view.n();
     let all = |set: &[bool]| set.iter().all(|&b| b);
     let mut v = 0u32;
     let (mut class_of, mut classes) = avoiding(view, v)?;
@@ -490,4 +564,70 @@ pub(super) fn maximal_strong_modules(view: View<'_>) -> Result<Option<Vec<Vec<u3
     debug_assert!(modules.len() >= 4);
     debug_assert_eq!(modules.iter().map(Vec::len).sum::<usize>(), n);
     Ok(Some(modules))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{complement_components, connected_components};
+    use super::*;
+    use crate::Graph;
+
+    #[test]
+    fn word_modules_match_all_proper_modules_through_six_vertices() {
+        for n in 4..=6 {
+            let ids: Vec<_> = (0..n as u32).collect();
+            let pairs: Vec<_> = (0..n as u32)
+                .flat_map(|a| (a + 1..n as u32).map(move |b| (a, b)))
+                .collect();
+            for edges in 0..(1u32 << pairs.len()) {
+                let edges_list: Vec<_> = pairs
+                    .iter()
+                    .copied()
+                    .enumerate()
+                    .filter_map(|(i, e)| (edges & (1 << i) != 0).then_some(e))
+                    .collect();
+                let graph = Graph::new(vec![0; n], &edges_list).unwrap();
+                let view = View {
+                    colors: &graph.colors,
+                    offsets: &graph.adjacency.offsets,
+                    neighbors: &graph.adjacency.neighbors,
+                    ids: &ids,
+                };
+                if connected_components(view).0 != 1 || complement_components(view).0 != 1 {
+                    continue;
+                }
+                let rows = masks(view).unwrap();
+                let all = (1 << n) - 1;
+                let mut proper = Vec::new();
+                for set in 1..all {
+                    if rows[..n]
+                        .iter()
+                        .enumerate()
+                        .all(|(v, &row)| set & (1 << v) != 0 || row & set == 0 || row & set == set)
+                    {
+                        proper.push(set);
+                    }
+                }
+                let expected: Vec<_> = proper
+                    .iter()
+                    .copied()
+                    .filter(|&a| !proper.iter().any(|&b| a != b && a & b == a))
+                    .collect();
+                let found = maximal_strong_modules_small(&rows[..n]).unwrap();
+                let actual = found.map(|modules| {
+                    let mut sets: Vec<_> = modules
+                        .iter()
+                        .map(|vertices| vertices.iter().fold(0, |mask, &v| mask | 1 << v))
+                        .collect();
+                    sets.sort_unstable();
+                    sets
+                });
+                assert_eq!(
+                    actual,
+                    (expected.len() != n).then_some(expected),
+                    "n={n}, edges={edges}"
+                );
+            }
+        }
+    }
 }

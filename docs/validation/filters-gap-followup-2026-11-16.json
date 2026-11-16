@@ -1,0 +1,10 @@
+{
+  "passed": true,
+  "timestamp_utc": "2026-11-16T08:16:24.681559+00:00",
+  "gap_version": "4.16.1",
+  "filtered_group_equalities": 7,
+  "stabilizer_equalities": 21,
+  "input_slp_evaluations": 7,
+  "largest_input_count": 721,
+  "engine_executable_sha256": "2184f22d7144626e52023275918032da2e61cb1f4c4fa6d550f270c7132ff016"
+}

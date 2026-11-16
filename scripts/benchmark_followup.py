@@ -38,7 +38,7 @@ REALIZE_CASES = ['gnp32', 'gnp64', 'cubic32', 'Petersen', 'Q5', 'Paley29', 'grid
                  '8xC5', '6xPetersen', 'C4..C11', '4xK33+4xprism3', 'star40', 'K8.8.8', 'C7[4K1]', 'cograph32', 'tree64']
 
 
-def build(label, root, allocation=False, series=''):
+def build(label, root, allocation=False, series='', digraph_api=True):
     runner = ROOT/'.reference/followup-runners'/series/label
     runner.mkdir(parents=True, exist_ok=True)
     manifest = (HARNESS/'Cargo.toml').read_text(encoding='utf-8')
@@ -47,7 +47,7 @@ def build(label, root, allocation=False, series=''):
     (runner/'Cargo.toml').write_text(manifest, encoding='utf-8')
     if not (runner/'Cargo.lock').exists():
         (runner/'Cargo.lock').write_bytes((HARNESS/'Cargo.lock').read_bytes())
-    features = ['new-api']+(['digraph-api'] if label != 'before' else [])+(['allocation-counting'] if allocation else [])
+    features = ['new-api']+(['digraph-api'] if digraph_api and label != 'before' else [])+(['allocation-counting'] if allocation else [])
     target = runner/('target-alloc' if allocation else 'target')
     command = ['cargo', TOOLCHAIN, 'build', '--release', '--offline', '--manifest-path', str(runner/'Cargo.toml'), '--target-dir', str(target)]
     if features:
@@ -63,6 +63,22 @@ def build(label, root, allocation=False, series=''):
 
 def sample(binary, case, iterations, mode):
     return json.loads(subprocess.check_output([str(binary), case, str(iterations), mode], encoding='utf-8', timeout=180))
+
+
+def ac_line_status():
+    if os.name != 'nt':
+        return None
+    import ctypes as c
+
+    class PowerStatus(c.Structure):
+        _fields_ = [('ac_line', c.c_ubyte), ('battery_flag', c.c_ubyte),
+                    ('battery_percent', c.c_ubyte), ('battery_saver', c.c_ubyte),
+                    ('battery_life', c.c_uint32), ('full_life', c.c_uint32)]
+
+    status = PowerStatus()
+    if not c.WinDLL('kernel32').GetSystemPowerStatus(c.byref(status)):
+        return None
+    return {0: 'battery', 1: 'AC', 255: 'unknown'}.get(status.ac_line)
 
 
 def interval(a, b, rng):
@@ -124,7 +140,7 @@ def main():
         roots['sparse'] = sparse_module_reference(args.series)
     builds = {}
     for label, root in roots.items():
-        builds[label] = {kind: build(label, root, allocation, args.series)
+        builds[label] = {kind: build(label, root, allocation, args.series, 'digraph-structural' in args.modes)
                          for kind, allocation in [('timing', False), ('allocation', True)]}
         print('Built', label, flush=True)
     listing = subprocess.check_output([str(builds['final']['timing'][0]), '--list'], encoding='utf-8').split('\n')
@@ -148,6 +164,7 @@ def main():
                           output_sha256=hashlib.sha256(payloads['final']).hexdigest(), commands=commands)
     rng = random.Random(202611161)
     results = []
+    power_before = ac_line_status()
     for family, case in cases:
         if args.filter and args.filter not in family and args.filter not in case:
             continue
@@ -203,6 +220,7 @@ def main():
                 entry['word_kernel_paired_ratio_bootstrap_95'] = interval(samples['sparse'], samples['final'], rng)
             results.append(entry)
             print(case, mode, {k: round(v['median_ns']) for k, v in summary.items()}, flush=True)
+    power_after = ac_line_status()
     # The structural path is also compared with the generic path of the same tree.
     by_key = {(r['case'], r['mode']): r for r in results}
     for (case, mode), entry in by_key.items():
@@ -212,6 +230,7 @@ def main():
             entry['paired_ratio_vs_final_generic_bootstrap_95'] = interval(generic['samples']['final'], entry['samples']['final'], rng)
     report = dict(passed=True, timestamp_utc=datetime.now(timezone.utc).isoformat(), platform=platform.platform(),
                   processor=platform.processor(), logical_cpu=cpu,
+                  ac_line_status_before=power_before, ac_line_status_after=power_after,
                   rustc=subprocess.check_output(['rustc', TOOLCHAIN, '-Vv'], encoding='utf-8'),
                   harness_sha256={name: digest(HARNESS/name) for name in HARNESS_FILES},
                   repeats=args.repeats, target_batch_ms=args.target_ms,

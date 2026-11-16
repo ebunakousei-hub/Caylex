@@ -1,0 +1,11 @@
+{
+  "passed": true,
+  "timestamp_utc": "2026-11-16T08:51:35.326855+00:00",
+  "gap_version": "4.16.1",
+  "sequence_families": 3,
+  "group_equalities": 24,
+  "stabilizer_equalities": 48,
+  "membership_queries": 192,
+  "dataset_sha256": "4447ec02e5cf60f320a784d74f57eda9bd10f6d2a0ad7d63543acc8c608659b2",
+  "engine_executable_sha256": "2acf4eb0a796d098a33b2a0472f241088408dfc38aaf07a7fc1b1970ce20a4f3"
+}

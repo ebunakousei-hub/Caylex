@@ -1,0 +1,17 @@
+{
+  "passed": true,
+  "timestamp_utc": "2026-11-16T08:37:14.824041+00:00",
+  "wall_limit_ms": 50,
+  "observed_command_wall_ns": 79868600,
+  "memory_limit_bytes": 67108864,
+  "process_counters": {
+    "elapsed_ns": 437300,
+    "memory_metric": "private_commit",
+    "peak_process_memory_bytes": 667648,
+    "process_memory_bytes": 667648,
+    "supervised": true
+  },
+  "allocation_request_bytes": 400000000,
+  "os_memory_test_skipped": false,
+  "engine_executable_sha256": "34f18b13c05dfb3639f2fed86cf87e181d808164721c816befcc78d10296317d"
+}
