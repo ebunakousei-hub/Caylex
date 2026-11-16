@@ -1,0 +1,18 @@
+{
+  "passed": true,
+  "timestamp_utc": "2026-11-16T13:08:37.768142+00:00",
+  "seed": 20261108,
+  "gap_version": "4.16.1",
+  "subgroup_equalities": 60,
+  "transporter_cases": 24,
+  "colored_digraph_equalities": 20,
+  "structural_colored_digraph_equalities": 80,
+  "structural_digraphs_decomposed": 66,
+  "nested_module_digraphs": 40,
+  "nested_module_totals": {
+    "module_nodes": 12,
+    "linear_nodes": 16,
+    "join_nodes": 52
+  },
+  "engine_executable_sha256": "bf007c69325741fa6c8c556107d424400d56381ff248877048f71bbba4e7e11c"
+}

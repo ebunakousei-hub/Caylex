@@ -84,6 +84,47 @@ impl Hasher for Mix {
 }
 type Fast<K> = HashMap<K, u32, BuildHasherDefault<Mix>>;
 
+/// Ids of the labels with at most one colour each way, keyed by
+/// `(forward, backward)` with `0` for no arc and `c + 1` for colour `c`: a
+/// direct table when the colours are small, a hash map otherwise.
+enum PackedIds {
+    Table { side: usize, ids: Vec<u32> },
+    Map(Fast<u64>),
+}
+impl PackedIds {
+    /// Colours below `TABLE_SIDE - 1` use a table of at most
+    /// `TABLE_SIDE^2` entries.
+    const TABLE_SIDE: u32 = 64;
+    fn new(largest_color: u32) -> Self {
+        if largest_color < Self::TABLE_SIDE - 1 {
+            let side = largest_color as usize + 2;
+            Self::Table {
+                side,
+                ids: vec![u32::MAX; side * side],
+            }
+        } else {
+            Self::Map(Fast::default())
+        }
+    }
+    fn get(&self, f: u64, b: u64) -> Option<u32> {
+        match self {
+            Self::Table { side, ids } => {
+                let k = ids[f as usize * side + b as usize];
+                (k != u32::MAX).then_some(k)
+            }
+            Self::Map(map) => map.get(&(f | b << 32)).copied(),
+        }
+    }
+    fn insert(&mut self, f: u64, b: u64, k: u32) {
+        match self {
+            Self::Table { side, ids } => ids[f as usize * *side + b as usize] = k,
+            Self::Map(map) => {
+                map.insert(f | b << 32, k);
+            }
+        }
+    }
+}
+
 /// Labels of the vertex pairs joined by at least one arc, as interned ids
 /// (`0` is the empty label of non-adjacent pairs).
 pub(super) struct Labels {
@@ -101,12 +142,14 @@ impl Labels {
         let n = adj.out.len();
         let mut offsets = Vec::with_capacity(n + 1);
         offsets.push(0);
-        let mut neighbors = Vec::new();
-        let mut keys = Vec::new();
+        let arcs: usize = adj.out.iter().map(Vec::len).sum();
+        let mut neighbors = Vec::with_capacity(2 * arcs);
+        let mut keys = Vec::with_capacity(2 * arcs);
         let mut encodings: Vec<Vec<u32>> = vec![vec![0, 0]];
         // Labels with at most one colour each way (the common case) are
         // interned by a packed key; others by their encoding.
-        let mut packed: Fast<u64> = Fast::default();
+        let largest = adj.out.iter().flatten().map(|&(_, c)| c).max().unwrap_or(0);
+        let mut packed = PackedIds::new(largest);
         let mut general: HashMap<Vec<u32>, u32> = HashMap::new();
         let mut buffer = Vec::new();
         for x in 0..n {
@@ -131,25 +174,33 @@ impl Labels {
                 let simple = forward.len() <= 1
                     && backward.len() <= 1
                     && forward.iter().chain(backward).all(|&(_, c)| c < u32::MAX);
-                buffer.clear();
-                buffer.push(forward.len() as u32);
-                buffer.extend(forward.iter().map(|&(_, c)| c));
-                buffer.push(backward.len() as u32);
-                buffer.extend(backward.iter().map(|&(_, c)| c));
+                let encode = |buffer: &mut Vec<u32>| {
+                    buffer.clear();
+                    buffer.push(forward.len() as u32);
+                    buffer.extend(forward.iter().map(|&(_, c)| c));
+                    buffer.push(backward.len() as u32);
+                    buffer.extend(backward.iter().map(|&(_, c)| c));
+                };
                 let key = if simple {
                     let f = forward.first().map_or(0, |&(_, c)| u64::from(c) + 1);
                     let b = backward.first().map_or(0, |&(_, c)| u64::from(c) + 1);
-                    *packed.entry(f | b << 32).or_insert_with(|| {
+                    packed.get(f, b).unwrap_or_else(|| {
+                        encode(&mut buffer);
                         encodings.push(buffer.clone());
-                        (encodings.len() - 1) as u32
+                        let k = (encodings.len() - 1) as u32;
+                        packed.insert(f, b, k);
+                        k
                     })
-                } else if let Some(&k) = general.get(buffer.as_slice()) {
-                    k
                 } else {
-                    encodings.push(buffer.clone());
-                    let k = (encodings.len() - 1) as u32;
-                    general.insert(buffer.clone(), k);
-                    k
+                    encode(&mut buffer);
+                    if let Some(&k) = general.get(buffer.as_slice()) {
+                        k
+                    } else {
+                        encodings.push(buffer.clone());
+                        let k = (encodings.len() - 1) as u32;
+                        general.insert(buffer.clone(), k);
+                        k
+                    }
                 };
                 neighbors.push(w);
                 keys.push(key);
@@ -173,7 +224,7 @@ impl Labels {
                 {
                     let f = forward.first().map_or(0, |&c| u64::from(c) + 1);
                     let b = backward.first().map_or(0, |&c| u64::from(c) + 1);
-                    packed[&(b | f << 32)]
+                    packed.get(b, f).expect("reverse interned")
                 } else {
                     let mut reversed = e[split..].to_vec();
                     reversed.extend_from_slice(&e[..split]);
@@ -224,7 +275,11 @@ struct Refinement<'a> {
     tasks: Vec<(u32, u32)>,
     stamp: Vec<u32>,
     epoch: u32,
-    pairs: Vec<(u32, u32)>,
+    /// Per label: a count, then a running offset, while a pivot is split
+    /// by (all zero between pivots).
+    count: Vec<u32>,
+    seen: Vec<u32>,
+    bucket: Vec<u32>,
     triples: Vec<(u32, u32, u32)>,
     marked: Vec<u32>,
     part: Vec<u32>,
@@ -244,7 +299,9 @@ impl<'a> Refinement<'a> {
             tasks: vec![],
             stamp: vec![0; n],
             epoch: 0,
-            pairs: vec![],
+            count: vec![0; labels.encodings.len()],
+            seen: vec![],
+            bucket: vec![],
             triples: vec![],
             marked: vec![],
             part: vec![],
@@ -301,29 +358,44 @@ impl<'a> Refinement<'a> {
     /// Refine every class not containing `x` by the labels of `(x, y)`.
     fn split_by(&mut self, x: u32) {
         let own = self.class_of[x as usize];
-        let mut pairs = std::mem::take(&mut self.pairs);
-        pairs.clear();
         let (row, keys) = self.labels.row(x as usize);
-        pairs.extend(
-            keys.iter()
-                .zip(row)
-                .filter(|&(_, &w)| self.class_of[w as usize] != own)
-                .map(|(&k, &w)| (k, w)),
-        );
-        pairs.sort_unstable();
-        let mut marked = std::mem::take(&mut self.marked);
-        let mut i = 0;
-        while i < pairs.len() {
-            let k = pairs[i].0;
-            marked.clear();
-            while i < pairs.len() && pairs[i].0 == k {
-                marked.push(pairs[i].1);
-                i += 1;
+        // Group the neighbours outside the own class by label (a counting
+        // sort; labels in order of first appearance).
+        let mut seen = std::mem::take(&mut self.seen);
+        seen.clear();
+        let mut total = 0u32;
+        for (&w, &k) in row.iter().zip(keys) {
+            if self.class_of[w as usize] != own {
+                if self.count[k as usize] == 0 {
+                    seen.push(k);
+                }
+                self.count[k as usize] += 1;
+                total += 1;
             }
-            self.refine_by(&marked);
         }
-        self.marked = marked;
-        self.pairs = pairs;
+        let mut offset = 0;
+        for &k in &seen {
+            let c = self.count[k as usize];
+            self.count[k as usize] = offset;
+            offset += c;
+        }
+        let mut bucket = std::mem::take(&mut self.bucket);
+        bucket.clear();
+        bucket.resize(total as usize, 0);
+        for (&w, &k) in row.iter().zip(keys) {
+            if self.class_of[w as usize] != own {
+                bucket[self.count[k as usize] as usize] = w;
+                self.count[k as usize] += 1;
+            }
+        }
+        let mut begin = 0;
+        for &k in &seen {
+            let end = std::mem::replace(&mut self.count[k as usize], 0);
+            self.refine_by(&bucket[begin as usize..end as usize]);
+            begin = end;
+        }
+        self.bucket = bucket;
+        self.seen = seen;
     }
     fn run(&mut self) -> Result<()> {
         let n = self.order.len();
@@ -619,8 +691,18 @@ fn underlying_is_prime(adj: &Adjacency) -> bool {
             Some((w, &out[i0..i], &inn[j0..j]))
         })
     };
-    let degree: Vec<u32> = (0..n).map(|v| neighbours(v).count() as u32).collect();
-    let edges = degree.iter().map(|&d| d as usize).sum::<usize>() / 2;
+    // A tree or a cycle has at most `n` edges: stop counting past that.
+    let mut degree: Vec<u32> = Vec::with_capacity(n);
+    let mut total = 0;
+    for v in 0..n {
+        let d = neighbours(v).count();
+        total += d;
+        if total > 2 * n {
+            return false;
+        }
+        degree.push(d as u32);
+    }
+    let edges = total / 2;
     if edges + 1 == n {
         let mut leaves = Vec::new();
         return (0..n).all(|v| {
@@ -891,7 +973,7 @@ mod tests {
             arcs.dedup();
             let colors: Vec<u32> = (0..n).map(|_| (next() % 2) as u32).collect();
             let g = ColoredDigraph::new(colors.clone(), &arcs).unwrap();
-            let adj = Adjacency::new(&g);
+            let adj = Adjacency::of(&g);
             if !weakly_connected(&adj) {
                 continue;
             }
@@ -972,7 +1054,7 @@ mod tests {
             arcs.dedup();
             let colors: Vec<u32> = (0..n).map(|_| (next() % 2) as u32).collect();
             let g = ColoredDigraph::new(colors, &arcs).unwrap();
-            let adj = Adjacency::new(&g);
+            let adj = Adjacency::of(&g);
             if !weakly_connected(&adj) || !underlying_is_prime(&adj) {
                 continue;
             }

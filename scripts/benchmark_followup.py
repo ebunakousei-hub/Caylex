@@ -125,7 +125,7 @@ def main():
     parser.add_argument('--series', default='', help='Artifact suffix and runner directory for this run')
     parser.add_argument('--compare-module-kernel', action='store_true', help='Also time CSR-only module refinement for structural cases')
     parser.add_argument('--baseline-source', type=Path, help='Frozen source tree to use as the before version')
-    parser.add_argument('--check-structural-codes', action='store_true', help='Require identical undirected codes and orders across the before and final versions')
+    parser.add_argument('--check-structural-codes', action='store_true', help='Require identical undirected codes and orders across the before and final versions (and digraph codes with --baseline-digraph-api and the digraph-structural mode)')
     parser.add_argument('--baseline-digraph-api', action='store_true', help='The baseline source has ColoredDigraph::analyze_structural: time digraph-structural before and after')
     args = parser.parse_args()
     assert args.repeats >= 5 and args.target_ms > 0
@@ -168,6 +168,18 @@ def main():
         import hashlib
         code_check = dict(cases=len(payloads['final'].splitlines()), relabelings_per_case=2,
                           output_sha256=hashlib.sha256(payloads['final']).hexdigest(), commands=commands)
+        if args.check_structural_codes and args.baseline_digraph_api and 'digraph-structural' in args.modes:
+            # Coloured digraphs: the benchmark cases and random nested
+            # substitutions must keep their codes and orders byte for byte.
+            digraph_commands = {label: [str(builds[label]['timing'][0]), '--digraph-codes']
+                                for label in ('final', 'before')}
+            digraph_payloads = {label: subprocess.check_output(command)
+                                for label, command in digraph_commands.items()}
+            assert digraph_payloads['final'] == digraph_payloads['before'], 'digraph codes or orders changed'
+            code_check['digraph'] = dict(
+                cases=len(digraph_payloads['final'].splitlines()), relabelings_per_case=2,
+                output_sha256=hashlib.sha256(digraph_payloads['final']).hexdigest(),
+                commands=digraph_commands)
     rng = random.Random(202611161)
     results = []
     power_before = ac_line_status()

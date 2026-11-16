@@ -3,7 +3,10 @@
 //! base) and coloured digraphs: the family `digraph` with the modes
 //! `digraph-generic` (`ColoredDigraph::analyze`, every tree) and
 //! `digraph-structural` (`ColoredDigraph::analyze_structural`, only with the
-//! `digraph-api` feature). The 0.6.5 description follows.
+//! `digraph-api` feature). With that feature, `--digraph-codes` prints the
+//! structural code and group order of every digraph case and of 60 random
+//! nested substitutions, each checked under two relabellings, so two trees
+//! can be compared byte for byte. The 0.6.5 description follows.
 //!
 //! Direct strong-generating-set chains and peeled threshold chains (0.6.5),
 //! measured on workloads identical for every source tree. This is the
@@ -1036,6 +1039,80 @@ fn digraph_cases() -> Vec<(&'static str, Digraph)> {
         }),
     ]
 }
+/// Random nested substitutions (depth up to three) of directed cycles,
+/// transitive tournaments, complete symmetric digraphs, the Paley
+/// tournament on 7 vertices and small random digraphs, with arc colours
+/// varying by level, for comparing structural codes across trees.
+#[cfg(feature = "digraph-api")]
+fn nested_digraphs() -> Vec<(String, Digraph)> {
+    fn quotient(rng: &mut Rng, level: u32) -> Digraph {
+        let color = level + rng.below(2) as u32;
+        match rng.below(5) {
+            0 => directed_cycles(&[(1, 3 + rng.below(4) as u32, color)]),
+            1 => digraph_order(2 + rng.below(3) as u32, color, false),
+            2 => digraph_order(2 + rng.below(3) as u32, color, true),
+            3 => {
+                let mut d = paley_tournament_blowup(7, 1);
+                for arc in &mut d.1 {
+                    arc.2 = color;
+                }
+                d
+            }
+            _ => {
+                let k = 3 + rng.below(4);
+                let mut arcs = vec![];
+                for a in 0..k as u32 {
+                    for b in 0..k as u32 {
+                        if a != b && rng.below(100) < 40 {
+                            arcs.push((a, b, color + rng.below(2) as u32));
+                        }
+                    }
+                }
+                (k, arcs, vec![0; k])
+            }
+        }
+    }
+    fn nested(rng: &mut Rng, depth: u32) -> Digraph {
+        let top = quotient(rng, 3 * depth);
+        if depth == 0 {
+            return top;
+        }
+        // One or two kinds of module, so isomorphic children repeat.
+        let kinds: Vec<Digraph> = (0..1 + rng.below(2))
+            .map(|_| nested(rng, depth - 1))
+            .collect();
+        let modules: Vec<Digraph> = (0..top.0)
+            .map(|_| kinds[rng.below(kinds.len())].clone())
+            .collect();
+        digraph_substitute(&top, &modules)
+    }
+    let mut rng = Rng(0x0D16_C0DE);
+    (0..60)
+        .map(|i| {
+            let depth = 1 + rng.below(3) as u32;
+            (format!("nested{i}"), nested(&mut rng, depth))
+        })
+        .filter(|(_, d)| d.0 <= 400)
+        .collect()
+}
+#[cfg(feature = "digraph-api")]
+/// The digraph of a case with its vertices permuted by a seeded shuffle.
+fn relabelled((n, arcs, colors): &Digraph, seed: u64) -> ColoredDigraph {
+    let mut rng = Rng(seed ^ *n as u64);
+    let mut map: Vec<u32> = (0..*n as u32).collect();
+    for i in (1..*n).rev() {
+        map.swap(i, rng.below(i + 1));
+    }
+    let mut mapped_colors = vec![0; *n];
+    for (v, &c) in colors.iter().enumerate() {
+        mapped_colors[map[v] as usize] = c;
+    }
+    let arcs: Arcs = arcs
+        .iter()
+        .map(|&(a, b, c)| (map[a as usize], map[b as usize], c))
+        .collect();
+    ColoredDigraph::new(mapped_colors, &arcs).unwrap()
+}
 fn digraph_operation(name: &str, mode: &str) -> Option<(usize, usize, Operation)> {
     let (_, (n, arcs, colors)) = digraph_cases()
         .into_iter()
@@ -1113,6 +1190,30 @@ fn main() {
         }
         for (name, (n, arcs, _)) in digraph_cases() {
             println!("digraph,{name},{n},{}", arcs.len());
+        }
+        return;
+    }
+    #[cfg(feature = "digraph-api")]
+    if args.first().is_some_and(|a| a == "--digraph-codes") {
+        let named = digraph_cases()
+            .into_iter()
+            .map(|(name, d)| (name.to_string(), d))
+            .chain(nested_digraphs());
+        for (name, digraph) in named {
+            let mut expected = None;
+            for seed in [0xC0FFEE, 0xA11CE] {
+                let result = relabelled(&digraph, seed)
+                    .analyze_structural(config())
+                    .unwrap();
+                let answer = (result.canonical_code, result.automorphisms.order());
+                if let Some(previous) = &expected {
+                    assert_eq!(previous, &answer, "relabelled {name}");
+                } else {
+                    expected = Some(answer);
+                }
+            }
+            let (code, order) = expected.unwrap();
+            println!("{name},{},{order},{code:?}", digraph.0);
         }
         return;
     }

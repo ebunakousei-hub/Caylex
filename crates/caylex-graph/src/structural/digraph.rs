@@ -54,7 +54,7 @@ struct Adjacency {
     loops: Vec<Vec<u32>>,
 }
 impl Adjacency {
-    fn new(g: &ColoredDigraph) -> Self {
+    fn of(g: &ColoredDigraph) -> Self {
         let n = g.degree();
         let mut out = Vec::with_capacity(n);
         let mut inn = Vec::with_capacity(n);
@@ -86,15 +86,56 @@ impl Adjacency {
         }
         Self { out, inn, loops }
     }
+    /// The adjacency of `n` vertices without loops from arcs sorted by
+    /// `(tail, head, colour)` with `tail != head`.
+    fn from_sorted_arcs(n: usize, arcs: &[(u32, u32, u32)]) -> Self {
+        let mut out = vec![Vec::new(); n];
+        let mut inn = vec![Vec::new(); n];
+        // Tails arrive in increasing order, so every incoming row is sorted.
+        for &(a, b, c) in arcs {
+            out[a as usize].push((b, c));
+            inn[b as usize].push((a, c));
+        }
+        Self {
+            out,
+            inn,
+            loops: vec![Vec::new(); n],
+        }
+    }
+    /// The coloured digraph with these arcs (for the generic search).
+    fn digraph(&self, colors: &[u32]) -> Result<ColoredDigraph> {
+        let mut arcs = Vec::with_capacity(self.out.iter().map(Vec::len).sum());
+        for (v, (row, own)) in self.out.iter().zip(&self.loops).enumerate() {
+            let v = v as u32;
+            arcs.extend(own.iter().map(|&c| (v, v, c)));
+            arcs.extend(row.iter().map(|&(w, c)| (v, w, c)));
+        }
+        ColoredDigraph::new(colors.to_vec(), &arcs)
+    }
     /// Colours of the arcs `u -> v` (sorted).
     fn between(&self, u: usize, v: u32) -> Vec<u32> {
+        self.arcs_to(u, v).iter().map(|&(_, c)| c).collect()
+    }
+    /// The entries `(v, colour)` of the arcs `u -> v` in the row of `u`.
+    fn arcs_to(&self, u: usize, v: u32) -> &[(u32, u32)] {
         let row = &self.out[u];
         let start = row.partition_point(|&(w, _)| w < v);
-        row[start..]
-            .iter()
-            .take_while(|&&(w, _)| w == v)
-            .map(|&(_, c)| c)
-            .collect()
+        let end = start + row[start..].partition_point(|&(w, _)| w == v);
+        &row[start..end]
+    }
+}
+
+/// A piece of the input: vertex colours and arcs, and the input digraph
+/// itself when the piece is the whole of it (the generic search then runs
+/// on that digraph without building a copy).
+struct Piece<'g> {
+    colors: Vec<u32>,
+    adj: Adjacency,
+    whole: Option<&'g ColoredDigraph>,
+}
+impl Piece<'_> {
+    fn n(&self) -> usize {
+        self.colors.len()
     }
 }
 
@@ -125,9 +166,8 @@ fn find(parent: &mut [u32], mut x: u32) -> u32 {
 /// Twin classes as member lists (each sorted, classes ordered by smallest
 /// member), or `None` if every class is a single vertex. Hashes only select
 /// candidates; every merge is decided by comparing the actual arcs.
-fn twin_classes(g: &ColoredDigraph, adj: &Adjacency) -> Result<Option<Vec<Vec<u32>>>> {
-    let n = g.degree();
-    let colors = g.colors();
+fn twin_classes(colors: &[u32], adj: &Adjacency) -> Result<Option<Vec<Vec<u32>>>> {
+    let n = colors.len();
     let open: Vec<u64> = (0..n)
         .map(|v| {
             adj.out[v]
@@ -195,14 +235,17 @@ fn twin_classes(g: &ColoredDigraph, adj: &Adjacency) -> Result<Option<Vec<Vec<u3
             }
             let (vu, uv) = (v as usize, u as u32);
             if (u as u32) < v && same_vertex(u, vu) {
-                let forward: Vec<u32> = row[i..j].iter().map(|&(_, c)| c).collect();
-                if adj.between(vu, uv) == forward {
+                let forward = &row[i..j];
+                let backward = adj.arcs_to(vu, uv);
+                if backward.len() == forward.len()
+                    && backward.iter().zip(forward).all(|(a, b)| a.1 == b.1)
+                {
                     // Removing the arcs between u and v from both sides must
                     // leave equal hashes, then equal lists.
                     let strip = |x: u32| -> u64 {
                         forward
                             .iter()
-                            .map(|&c| arc_hash(x, c, false).wrapping_add(arc_hash(x, c, true)))
+                            .map(|&(_, c)| arc_hash(x, c, false).wrapping_add(arc_hash(x, c, true)))
                             .fold(0u64, u64::wrapping_add)
                     };
                     if open[u].wrapping_sub(strip(v)) == open[vu].wrapping_sub(strip(uv))
@@ -240,13 +283,10 @@ struct Engine {
     structure: StructureStats,
 }
 impl Engine {
-    fn vertex(g: &ColoredDigraph, adj: &Adjacency, v: usize, id: u32) -> Canon {
-        let mut code = vec![
-            TAG_VERTEX,
-            u64::from(g.colors()[v]),
-            adj.loops[v].len() as u64,
-        ];
-        code.extend(adj.loops[v].iter().map(|&c| u64::from(c)));
+    fn vertex(piece: &Piece<'_>, v: usize, id: u32) -> Canon {
+        let loops = &piece.adj.loops[v];
+        let mut code = vec![TAG_VERTEX, u64::from(piece.colors[v]), loops.len() as u64];
+        code.extend(loops.iter().map(|&c| u64::from(c)));
         Canon {
             order: vec![id],
             code,
@@ -258,13 +298,13 @@ impl Engine {
 
     fn canon(
         &mut self,
-        g: &ColoredDigraph,
+        piece: Piece<'_>,
         ids: &[u32],
         depth: usize,
         known_connected: bool,
     ) -> Result<Canon> {
         checkpoint()?;
-        let n = g.degree();
+        let n = piece.n();
         if n == 0 {
             return Ok(Canon {
                 order: vec![],
@@ -274,42 +314,40 @@ impl Engine {
                 group_order: GroupOrder::one(),
             });
         }
-        let adj = Adjacency::new(g);
         if n == 1 {
-            return Ok(Self::vertex(g, &adj, 0, ids[0]));
+            return Ok(Self::vertex(&piece, 0, ids[0]));
         }
         if depth >= MAX_DEPTH {
             self.structure.depth_fallbacks += 1;
-            return self.search(g, ids);
+            return self.search(&piece, ids);
         }
         if !known_connected {
-            let (count, label) = weak_components(&adj);
+            let (count, label) = weak_components(&piece.adj);
             if count > 1 {
                 self.structure.union_nodes += 1;
-                let parts = induced(g, &adj, &label, count, ids)?;
-                drop(adj);
+                let parts = induced(&piece, &label, count, ids);
+                drop(piece);
                 let mut children = Vec::with_capacity(count);
-                for (part, part_ids) in &parts {
-                    children.push(self.canon(part, part_ids, depth + 1, false)?);
+                for (part, part_ids) in parts {
+                    children.push(self.canon(part, &part_ids, depth + 1, false)?);
                 }
-                drop(parts);
                 return assemble(&mut self.structure, children, TAG_UNION, n);
             }
         }
-        if let Some(classes) = twin_classes(g, &adj)? {
-            return self.twins(g, &adj, ids, classes, depth);
+        if let Some(classes) = twin_classes(&piece.colors, &piece.adj)? {
+            return self.twins(&piece, ids, classes, depth);
         }
-        match modules::decompose(&adj, g.colors())? {
+        match modules::decompose(&piece.adj, &piece.colors)? {
             Some((labels, Root::Prime(found))) => {
                 drop(labels);
-                self.prime(g, &adj, ids, found, depth)
+                self.prime(piece, ids, found, depth)
             }
             Some((labels, Root::Complete { label, parts })) => {
                 let mut prefix = vec![TAG_COMPLETE];
                 push_label(&mut prefix, labels.encoding(label));
                 drop(labels);
                 self.structure.join_nodes += 1;
-                let children = self.children(g, &adj, ids, &parts, depth)?;
+                let children = self.children(piece, ids, &parts, depth)?;
                 let mut canon = assemble(&mut self.structure, children, TAG_COMPLETE, n)?;
                 canon.code.splice(..1, prefix);
                 Ok(canon)
@@ -319,35 +357,32 @@ impl Engine {
                 push_label(&mut code, labels.encoding(label));
                 drop(labels);
                 self.structure.linear_nodes += 1;
-                let children = self.children(g, &adj, ids, &parts, depth)?;
+                let children = self.children(piece, ids, &parts, depth)?;
                 Ok(linear(children, code, n))
             }
-            None => {
-                drop(adj);
-                self.search(g, ids)
-            }
+            None => self.search(&piece, ids),
         }
     }
 
     /// Canonical data of the induced pieces on `parts`, in that order.
     fn children(
         &mut self,
-        g: &ColoredDigraph,
-        adj: &Adjacency,
+        piece: Piece<'_>,
         ids: &[u32],
         parts: &[Vec<u32>],
         depth: usize,
     ) -> Result<Vec<Canon>> {
-        let mut label = vec![0u32; g.degree()];
+        let mut label = vec![0u32; piece.n()];
         for (c, list) in parts.iter().enumerate() {
             for &v in list {
                 label[v as usize] = c as u32;
             }
         }
-        let pieces = induced(g, adj, &label, parts.len(), ids)?;
+        let pieces = induced(&piece, &label, parts.len(), ids);
+        drop(piece);
         let mut children = Vec::with_capacity(parts.len());
-        for (part, part_ids) in &pieces {
-            children.push(self.canon(part, part_ids, depth + 1, false)?);
+        for (part, part_ids) in pieces {
+            children.push(self.canon(part, &part_ids, depth + 1, false)?);
         }
         Ok(children)
     }
@@ -356,17 +391,36 @@ impl Engine {
     /// quotient coloured by their codes (as `Engine::modules` for graphs).
     fn prime(
         &mut self,
-        g: &ColoredDigraph,
-        adj: &Adjacency,
+        piece: Piece<'_>,
         ids: &[u32],
         found: Vec<Vec<u32>>,
         depth: usize,
     ) -> Result<Canon> {
-        let n = g.degree();
+        let n = piece.n();
         let k = found.len();
         self.structure.module_nodes += 1;
         self.structure.module_vertices_contracted += (n - k) as u64;
-        let children = self.children(g, adj, ids, &found, depth)?;
+        let mut module = vec![0u32; n];
+        for (c, list) in found.iter().enumerate() {
+            for &v in list {
+                module[v as usize] = c as u32;
+            }
+        }
+        // Arcs between modules are uniform: one representative suffices.
+        let mut arcs: Vec<(u32, u32, u32)> = Vec::new();
+        for (c, list) in found.iter().enumerate() {
+            checkpoint()?;
+            for &(w, color) in &piece.adj.out[list[0] as usize] {
+                let d = module[w as usize];
+                if d as usize != c {
+                    arcs.push((c as u32, d, color));
+                }
+            }
+        }
+        drop(module);
+        arcs.sort_unstable();
+        arcs.dedup();
+        let children = self.children(piece, ids, &found, depth)?;
         let mut table: Vec<&[u64]> = children.iter().map(|c| c.code.as_slice()).collect();
         table.sort_unstable();
         table.dedup();
@@ -379,42 +433,22 @@ impl Engine {
             code.push(entry.len() as u64);
             code.extend_from_slice(entry);
         }
-        let mut module = vec![0u32; n];
-        for (c, list) in found.iter().enumerate() {
-            for &v in list {
-                module[v as usize] = c as u32;
-            }
-        }
-        // Arcs between modules are uniform: one representative suffices.
-        let mut arcs: Vec<(u32, u32, u32)> = Vec::new();
-        for (c, list) in found.iter().enumerate() {
-            checkpoint()?;
-            for &(w, color) in &adj.out[list[0] as usize] {
-                let d = module[w as usize];
-                if d as usize != c {
-                    arcs.push((c as u32, d, color));
-                }
-            }
-        }
-        arcs.sort_unstable();
-        arcs.dedup();
         let quotient = ColoredDigraph::new(colors, &arcs)?;
         drop(arcs);
         let quotient_ids: Vec<u32> = (0..k as u32).collect();
         // The quotient of a prime root is prime: no rule applies to it.
-        let inner = self.search(&quotient, &quotient_ids)?;
+        let inner = self.search_digraph(&quotient, &quotient_ids)?;
         Ok(substitute(inner, children, code))
     }
 
     fn twins(
         &mut self,
-        g: &ColoredDigraph,
-        adj: &Adjacency,
+        piece: &Piece<'_>,
         ids: &[u32],
         members: Vec<Vec<u32>>,
         depth: usize,
     ) -> Result<Canon> {
-        let n = g.degree();
+        let (n, adj) = (piece.n(), &piece.adj);
         let k = members.len();
         self.structure.twin_nodes += 1;
         self.structure.twin_vertices_contracted += (n - k) as u64;
@@ -435,7 +469,7 @@ impl Engine {
                 vec![]
             };
             (
-                g.colors()[leader],
+                piece.colors[leader],
                 adj.loops[leader].clone(),
                 list.len() as u32,
                 inside,
@@ -461,11 +495,15 @@ impl Engine {
         }
         arcs.sort_unstable();
         arcs.dedup();
-        let quotient = ColoredDigraph::new(colors, &arcs)?;
+        let quotient = Piece {
+            colors,
+            adj: Adjacency::from_sorted_arcs(k, &arcs),
+            whole: None,
+        };
         drop(arcs);
         let quotient_ids: Vec<u32> = (0..k as u32).collect();
         // Contracting classes keeps the digraph weakly connected.
-        let inner = self.canon(&quotient, &quotient_ids, depth + 1, true)?;
+        let inner = self.canon(quotient, &quotient_ids, depth + 1, true)?;
         let mut code = vec![TAG_TWINS, table.len() as u64];
         for (color, loops, size, inside) in &table {
             code.push(u64::from(*color));
@@ -478,7 +516,19 @@ impl Engine {
         Ok(lift_twins(inner, &members, ids, code))
     }
 
-    fn search(&mut self, g: &ColoredDigraph, ids: &[u32]) -> Result<Canon> {
+    /// The generic search on a piece, on the input digraph itself when the
+    /// piece is all of it.
+    fn search(&mut self, piece: &Piece<'_>, ids: &[u32]) -> Result<Canon> {
+        match piece.whole {
+            Some(g) => self.search_digraph(g, ids),
+            None => {
+                let g = piece.adj.digraph(&piece.colors)?;
+                self.search_digraph(&g, ids)
+            }
+        }
+    }
+
+    fn search_digraph(&mut self, g: &ColoredDigraph, ids: &[u32]) -> Result<Canon> {
         let started = Instant::now();
         let config = SearchConfig {
             node_limit: self.config.node_limit.saturating_sub(self.stats.nodes),
@@ -551,44 +601,56 @@ fn weak_components(adj: &Adjacency) -> (usize, Vec<u32>) {
     (count as usize, label)
 }
 
-/// Induced sub-digraphs on the classes of `label`, with local names
-/// increasing in the parent's names and the parent's ids carried along.
+/// Induced pieces on the classes of `label`, with local names increasing
+/// in the parent's names (so every row stays sorted) and the parent's ids
+/// carried along.
 fn induced(
-    g: &ColoredDigraph,
-    adj: &Adjacency,
+    piece: &Piece<'_>,
     label: &[u32],
     count: usize,
     ids: &[u32],
-) -> Result<Vec<(ColoredDigraph, Vec<u32>)>> {
-    let n = g.degree();
+) -> Vec<(Piece<'static>, Vec<u32>)> {
+    let n = piece.n();
+    let adj = &piece.adj;
     let mut local = vec![0u32; n];
-    let mut sizes = vec![0u32; count];
+    let mut sizes = vec![0usize; count];
     for v in 0..n {
-        local[v] = sizes[label[v] as usize];
+        local[v] = sizes[label[v] as usize] as u32;
         sizes[label[v] as usize] += 1;
     }
-    let mut colors: Vec<Vec<u32>> = vec![vec![]; count];
-    let mut arcs: Vec<Vec<(u32, u32, u32)>> = vec![vec![]; count];
-    let mut part_ids: Vec<Vec<u32>> = vec![vec![]; count];
+    let mut parts: Vec<(Piece<'static>, Vec<u32>)> = sizes
+        .iter()
+        .map(|&size| {
+            (
+                Piece {
+                    colors: Vec::with_capacity(size),
+                    adj: Adjacency {
+                        out: Vec::with_capacity(size),
+                        inn: Vec::with_capacity(size),
+                        loops: Vec::with_capacity(size),
+                    },
+                    whole: None,
+                },
+                Vec::with_capacity(size),
+            )
+        })
+        .collect();
+    let inside = |row: &[(u32, u32)], c: u32| -> Vec<(u32, u32)> {
+        row.iter()
+            .filter(|&&(w, _)| label[w as usize] == c)
+            .map(|&(w, col)| (local[w as usize], col))
+            .collect()
+    };
     for v in 0..n {
-        let c = label[v] as usize;
-        colors[c].push(g.colors()[v]);
-        part_ids[c].push(ids[v]);
-        for &col in &adj.loops[v] {
-            arcs[c].push((local[v], local[v], col));
-        }
-        for &(w, col) in &adj.out[v] {
-            if label[w as usize] as usize == c {
-                arcs[c].push((local[v], local[w as usize], col));
-            }
-        }
+        let c = label[v];
+        let (part, part_ids) = &mut parts[c as usize];
+        part.colors.push(piece.colors[v]);
+        part.adj.out.push(inside(&adj.out[v], c));
+        part.adj.inn.push(inside(&adj.inn[v], c));
+        part.adj.loops.push(adj.loops[v].clone());
+        part_ids.push(ids[v]);
     }
-    colors
-        .into_iter()
-        .zip(arcs)
-        .zip(part_ids)
-        .map(|((colors, arcs), ids)| Ok((ColoredDigraph::new(colors, &arcs)?, ids)))
-        .collect()
+    parts
 }
 
 impl ColoredDigraph {
@@ -615,21 +677,30 @@ impl ColoredDigraph {
             stats: SearchStats::default(),
             structure: StructureStats::default(),
         };
-        let canon = engine.canon(self, &ids, 0, false)?;
+        let piece = Piece {
+            colors: self.colors().to_vec(),
+            adj: Adjacency::of(self),
+            whole: Some(self),
+        };
+        let canon = engine.canon(piece, &ids, 0, false)?;
         let group_started = Instant::now();
         let mut images = ids;
         let mut generators = Vec::with_capacity(canon.generators.len());
+        let (mut mark, mut stamp) = (Vec::new(), 0u32);
         for moves in &canon.generators {
             checkpoint()?;
             for &(from, to) in moves {
                 images[from as usize] = to;
             }
             let permutation = Permutation::new(images.clone());
+            // Only arcs at moved vertices can change.
+            let preserved = permutation.is_ok()
+                && self.preserves_arcs_at(moves, &images, &mut mark, &mut stamp);
             for &(from, _) in moves {
                 images[from as usize] = from;
             }
             match permutation {
-                Ok(p) if self.is_automorphism(&p)? => generators.push(p),
+                Ok(p) if preserved => generators.push(p),
                 _ => {
                     return Err(Error::Verification(
                         "structural generator is not an automorphism".into(),
