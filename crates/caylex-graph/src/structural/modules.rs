@@ -383,13 +383,34 @@ fn closure(view: View<'_>, seed: &[u32]) -> Result<Vec<bool>> {
 }
 
 /// The maximal strong modules of `view` (local names), assuming the view and
-/// its complement are connected; `None` if every one is a single vertex
-/// (the view is prime).
+/// its complement are connected. `None` selects the generic search when
+/// there is no nontrivial module or colour refinement is already discrete.
 pub(super) fn maximal_strong_modules(view: View<'_>) -> Result<Option<Vec<Vec<u32>>>> {
     let n = view.n();
     if n < 4 {
         // A connected and co-connected graph on two or three vertices does
         // not exist; on fewer it is trivial.
+        return Ok(None);
+    }
+    let edges = view.neighbors.len() / 2;
+    if edges == n - 1 {
+        // In a tree, an outside neighbour of a proper nontrivial module
+        // meets every member. An internal edge would give a triangle, and
+        // two outside neighbours would give a 4-cycle. Thus the module
+        // must consist of leaves with the same parent, regardless of colour.
+        if (0..n).all(|v| {
+            view.row(v)
+                .iter()
+                .filter(|&&w| view.row(w as usize).len() == 1)
+                .nth(1)
+                .is_none()
+        }) {
+            return Ok(None);
+        }
+    } else if n >= 5 && edges == n && view.offsets.windows(2).all(|row| row[1] - row[0] == 2) {
+        // A connected 2-regular graph is a cycle. A nontrivial proper
+        // module could only contain two vertices, since an outside vertex
+        // meets all of it. Such twins would force a triangle or a 4-cycle.
         return Ok(None);
     }
     if refinement_is_discrete(view)? {

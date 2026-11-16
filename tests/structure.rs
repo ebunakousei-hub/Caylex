@@ -2139,6 +2139,28 @@ fn substitute(quotient: &Piece, modules: &[Piece]) -> Piece {
 }
 
 #[test]
+fn sparse_module_shortcuts_keep_coloured_leaf_modules_and_cycle_groups() {
+    let mut rng = Rng(0x5A1E);
+    // Each central vertex has a pair of differently coloured leaves. The
+    // leaf pairs are modules, but the same-colour twin rule cannot merge them.
+    let edges = [(0, 1), (0, 2), (0, 3), (3, 4), (3, 5)];
+    let colored = check_structural(6, &edges, &[0, 1, 2, 0, 1, 2], &mut rng);
+    assert_eq!(colored.automorphisms.order().to_u128(), Some(2));
+    assert_eq!(colored.structure.twin_nodes, 0);
+    assert_eq!(colored.structure.module_nodes, 1);
+
+    for n in [5, 20, 64, 65, 96] {
+        let cycle = check_structural(n, &cycle_edges(n as u32), &vec![0; n], &mut rng);
+        assert_eq!(cycle.structure.module_nodes, 0);
+        assert_eq!(cycle.automorphisms.order().to_u128(), Some(2 * n as u128));
+        let path_edges: Vec<_> = (1..n as u32).map(|v| (v - 1, v)).collect();
+        let path = check_structural(n, &path_edges, &vec![0; n], &mut rng);
+        assert_eq!(path.structure.module_nodes, 0);
+        assert_eq!(path.automorphisms.order().to_u128(), Some(2));
+    }
+}
+
+#[test]
 fn substituted_modules_agree_with_the_generic_search() {
     let mut rng = Rng(0x30D5);
     let petersen = part(

@@ -498,7 +498,8 @@ impl Engine {
         if let Some((representative, kind)) = twin_classes(view) {
             return self.twins(view, &representative, &kind, depth);
         }
-        // Here the piece and its complement are connected and twin-free.
+        // The piece and its complement are connected. No twins of the same
+        // colour remain, but vertices of different colours can share a module.
         if let Some(found) = modules::maximal_strong_modules(view)? {
             return self.modules(view, found, depth);
         }

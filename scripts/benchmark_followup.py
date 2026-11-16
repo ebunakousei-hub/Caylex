@@ -108,14 +108,18 @@ def main():
     parser.add_argument('--filter', help='Only cases whose family or name contains this text')
     parser.add_argument('--series', default='', help='Artifact suffix and runner directory for this run')
     parser.add_argument('--compare-module-kernel', action='store_true', help='Also time CSR-only module refinement for structural cases')
+    parser.add_argument('--baseline-source', type=Path, help='Frozen source tree to use as the before version')
+    parser.add_argument('--check-structural-codes', action='store_true', help='Require identical undirected codes and orders across the before and final versions')
     args = parser.parse_args()
     assert args.repeats >= 5 and args.target_ms > 0
     if args.series and not all(c in 'abcdefghijklmnopqrstuvwxyz0123456789-' for c in args.series):
         parser.error('--series must contain only lowercase ASCII letters, digits and hyphens')
-    if args.compare_module_kernel and not args.series:
-        parser.error('--compare-module-kernel needs a named series')
+    if (args.compare_module_kernel or args.baseline_source) and not args.series:
+        parser.error('a custom source comparison needs a named series')
     os.environ['CARGO_INCREMENTAL'] = '0'
     roots = dict(ROOTS)
+    if args.baseline_source:
+        roots['before'] = args.baseline_source.resolve()
     if args.compare_module_kernel:
         roots['sparse'] = sparse_module_reference(args.series)
     builds = {}
@@ -128,11 +132,17 @@ def main():
     # No compilation or other heavy work after this point.
     cpu = affinity()
     code_check = None
-    if args.compare_module_kernel:
+    if args.compare_module_kernel or args.check_structural_codes:
+        labels = ['final']
+        if args.compare_module_kernel:
+            labels.append('sparse')
+        if args.check_structural_codes:
+            labels.append('before')
         commands = {label: [str(builds[label]['timing'][0]), '--structural-codes']
-                    for label in ['final', 'sparse']}
+                    for label in labels}
         payloads = {label: subprocess.check_output(command) for label, command in commands.items()}
-        assert payloads['final'] == payloads['sparse'], 'word kernel changed the canonical codes or orders'
+        for label in labels[1:]:
+            assert payloads['final'] == payloads[label], (label, 'canonical codes or orders changed')
         import hashlib
         code_check = dict(cases=len(payloads['final'].splitlines()), relabelings_per_case=2,
                           output_sha256=hashlib.sha256(payloads['final']).hexdigest(), commands=commands)

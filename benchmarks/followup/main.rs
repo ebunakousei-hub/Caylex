@@ -413,6 +413,15 @@ fn cases() -> Vec<(&'static str, &'static str, G)> {
         ("tree", "tree64", random_tree(64, 21)),
         ("tree", "tree128", random_tree(128, 22)),
         ("tree", "binary127", binary_tree(6)),
+        (
+            "tree",
+            "coloured-leaf-pairs",
+            G {
+                n: 6,
+                edges: vec![(0, 1), (0, 2), (0, 3), (3, 4), (3, 5)],
+                colors: vec![0, 1, 2, 0, 1, 2],
+            },
+        ),
         ("control", "gnp32", random_gnp(32, 50, 31)),
         ("control", "gnp64", random_gnp(64, 50, 32)),
         ("control", "gnp128-sparse", random_gnp(128, 5, 33)),
@@ -425,6 +434,7 @@ fn cases() -> Vec<(&'static str, &'static str, G)> {
         ("control", "grid6x6", grid(6, 6, false)),
         ("control", "torus5x5", grid(5, 5, true)),
         ("control", "cycle20", cycle(20)),
+        ("control", "cycle96", cycle(96)),
         ("threshold", "thr400", threshold(400, 2)),
         ("threshold", "thr1000", threshold(1000, 2)),
         ("threshold", "thr2000", threshold(2000, 2)),
@@ -1019,7 +1029,7 @@ fn main() {
         }
         return;
     }
-    #[cfg(feature = "digraph-api")]
+    #[cfg(feature = "new-api")]
     if args.first().is_some_and(|a| a == "--structural-codes") {
         for (_, name, graph) in cases() {
             let mut expected = None;
