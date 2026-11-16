@@ -1109,6 +1109,12 @@ impl Graph {
         let group_started = Instant::now();
         let mut images = ids;
         let mut generators = Vec::with_capacity(canon.generators.len());
+        // For a long row, `mark[w] == stamp` iff `w` is a neighbour of the
+        // current target: one pass over each row instead of a binary search
+        // per neighbour. Short rows keep the search (no array to allocate).
+        const MARK_DEGREE: usize = 16;
+        let mut mark: Vec<u32> = Vec::new();
+        let mut stamp = 0u32;
         for moves in &canon.generators {
             checkpoint()?;
             for &(from, to) in moves {
@@ -1117,13 +1123,33 @@ impl Graph {
             // Only edges at moved vertices can change. Equal degrees turn the
             // injective map of each neighbourhood into a bijection.
             let automorphism = moves.iter().all(|&(from, to)| {
-                self.colors[from as usize] == self.colors[to as usize]
-                    && self.adjacency.row(from).len() == self.adjacency.row(to).len()
-                    && self
+                if self.colors[from as usize] != self.colors[to as usize]
+                    || self.adjacency.row(from).len() != self.adjacency.row(to).len()
+                {
+                    return false;
+                }
+                if self.adjacency.row(to).len() < MARK_DEGREE {
+                    return self
                         .adjacency
                         .row(from)
                         .iter()
-                        .all(|&w| self.adjacency.adjacent(to, images[w as usize]))
+                        .all(|&w| self.adjacency.adjacent(to, images[w as usize]));
+                }
+                if mark.is_empty() {
+                    mark = vec![0; n];
+                }
+                stamp = stamp.wrapping_add(1);
+                if stamp == 0 {
+                    mark.fill(0);
+                    stamp = 1;
+                }
+                for &w in self.adjacency.row(to) {
+                    mark[w as usize] = stamp;
+                }
+                self.adjacency
+                    .row(from)
+                    .iter()
+                    .all(|&w| mark[images[w as usize] as usize] == stamp)
             });
             // `Permutation::new` rejects anything that is not a bijection.
             let permutation = Permutation::new(images.clone());

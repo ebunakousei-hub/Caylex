@@ -465,6 +465,26 @@ fn cases() -> Vec<(&'static str, &'static str, G)> {
                 .collect();
             substitute(&random_gnp(12, 50, 63), &modules)
         }),
+        // Larger prime nodes (module search with two and four words, and
+        // above 256 vertices with partition refinement).
+        ("modules", "C7[P4[P4]]", {
+            let inner = substitute(&path(4), &vec![path(4); 4]);
+            substitute(&cycle(7), &vec![inner; 7])
+        }),
+        ("modules", "Petersen[P4[C5]]", {
+            let inner = substitute(&path(4), &vec![cycle(5); 4]);
+            substitute(&petersen(), &vec![inner; 10])
+        }),
+        (
+            "modules",
+            "G24[gnp12]",
+            substitute(&random_gnp(24, 50, 64), &vec![random_gnp(12, 50, 65); 24]),
+        ),
+        ("modules", "C5[C5[C5[C5]]]", {
+            let c25 = substitute(&cycle(5), &vec![cycle(5); 5]);
+            let c125 = substitute(&cycle(5), &vec![c25; 5]);
+            substitute(&cycle(5), &vec![c125; 5])
+        }),
         ("shell", "shell300-8xC5", shell(&copies(&cycle(5), 8), 300)),
         (
             "shell",

@@ -405,6 +405,193 @@ fn maximal_strong_modules_small(adj: &[u64]) -> Result<Option<Vec<Vec<u32>>>> {
     Ok(Some(modules))
 }
 
+/// A vertex set of at most `64 * W` vertices as `W` words, for views with
+/// 65 to 256 vertices (one word is the path above).
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Words<const W: usize>([u64; W]);
+impl<const W: usize> Words<W> {
+    const EMPTY: Self = Self([0; W]);
+    fn single(x: usize) -> Self {
+        let mut set = Self::EMPTY;
+        set.0[x / 64] = 1 << (x % 64);
+        set
+    }
+    fn full(n: usize) -> Self {
+        let mut set = Self::EMPTY;
+        for x in 0..n {
+            set.0[x / 64] |= 1 << (x % 64);
+        }
+        set
+    }
+    fn and(mut self, other: Self) -> Self {
+        for (a, b) in self.0.iter_mut().zip(other.0) {
+            *a &= b;
+        }
+        self
+    }
+    fn and_not(mut self, other: Self) -> Self {
+        for (a, b) in self.0.iter_mut().zip(other.0) {
+            *a &= !b;
+        }
+        self
+    }
+    fn or(mut self, other: Self) -> Self {
+        for (a, b) in self.0.iter_mut().zip(other.0) {
+            *a |= b;
+        }
+        self
+    }
+    fn has(&self, x: usize) -> bool {
+        self.0[x / 64] >> (x % 64) & 1 == 1
+    }
+    fn is_empty(&self) -> bool {
+        self.0.iter().all(|&w| w == 0)
+    }
+    fn len(&self) -> u32 {
+        self.0.iter().map(|w| w.count_ones()).sum()
+    }
+    fn min(&self) -> usize {
+        let i = self.0.iter().position(|&w| w != 0).expect("nonempty set");
+        64 * i + self.0[i].trailing_zeros() as usize
+    }
+    fn vertices(&self) -> Vec<u32> {
+        let mut out = Vec::with_capacity(self.len() as usize);
+        for (i, &word) in self.0.iter().enumerate() {
+            let mut rest = word;
+            while rest != 0 {
+                out.push(64 * i as u32 + rest.trailing_zeros());
+                rest &= rest - 1;
+            }
+        }
+        out
+    }
+}
+
+/// [`avoiding_small`] on multi-word sets.
+fn avoiding_words<const W: usize>(
+    adj: &[Words<W>],
+    all: Words<W>,
+    pivot: Words<W>,
+) -> Vec<Words<W>> {
+    let mut parts = Vec::with_capacity(adj.len());
+    parts.push(pivot);
+    parts.push(all.and_not(pivot));
+    let mut i = 0;
+    while i < parts.len() {
+        let mut c = parts[i];
+        let mut split = true;
+        while split && c.len() > 1 {
+            split = false;
+            for (x, row) in adj.iter().enumerate() {
+                if c.has(x) {
+                    continue;
+                }
+                let inside = c.and(*row);
+                if !inside.is_empty() && inside != c {
+                    parts.push(c.and_not(inside));
+                    c = inside;
+                    split = true;
+                }
+            }
+        }
+        parts[i] = c;
+        i += 1;
+    }
+    parts
+}
+
+/// [`closure_small`] on multi-word sets.
+fn closure_words<const W: usize>(adj: &[Words<W>], mut m: Words<W>) -> Words<W> {
+    loop {
+        let mut add = Words::EMPTY;
+        for (x, row) in adj.iter().enumerate() {
+            if !m.has(x) {
+                let inside = row.and(m);
+                if !inside.is_empty() && inside != m {
+                    add = add.or(Words::single(x));
+                }
+            }
+        }
+        if add.is_empty() {
+            return m;
+        }
+        m = m.or(add);
+    }
+}
+
+/// The word path for 65 to 256 vertices. `M_v` is found as in
+/// [`maximal_strong_modules_csr`]: classes of `P(v)` are tested largest
+/// first by one closure each, and one more `P(u)` gives `M_v`.
+fn maximal_strong_modules_words<const W: usize>(view: View<'_>) -> Result<Option<Vec<Vec<u32>>>> {
+    let n = view.n();
+    let adj: Vec<Words<W>> = (0..n)
+        .map(|v| {
+            let mut row = Words::EMPTY;
+            for &w in view.row(v) {
+                row.0[w as usize / 64] |= 1 << (w % 64);
+            }
+            row
+        })
+        .collect();
+    let all = Words::<W>::full(n);
+    let mut v = Words::single(0);
+    let mut known = v;
+    let mut partition = avoiding_words(&adj, all, v);
+    if partition.len() == n {
+        let u = Words::single(1);
+        let other = avoiding_words(&adj, all, u);
+        if other.len() == n {
+            known = closure_words(&adj, u.or(v));
+            if known == all {
+                return Ok(None);
+            }
+        } else {
+            v = u;
+            known = v;
+            partition = other;
+        }
+    }
+    let mut order: Vec<usize> = (0..partition.len()).collect();
+    order.sort_by_key(|&i| std::cmp::Reverse(partition[i].len()));
+    let mut outer = None;
+    for &i in &order {
+        let class = partition[i];
+        if !class.and(v).is_empty() || class.and_not(known).is_empty() {
+            continue;
+        }
+        checkpoint()?;
+        let joint = closure_words(&adj, class.or(known));
+        if joint == all {
+            outer = Some(class.min());
+            break;
+        }
+        known = joint;
+    }
+    let Some(u) = outer else {
+        // Unreachable for a connected, co-connected view.
+        return Ok(None);
+    };
+    let module = *avoiding_words(&adj, all, Words::single(u))
+        .iter()
+        .find(|c| !c.and(v).is_empty())
+        .expect("pivot has a class");
+    if module.len() == 1 && partition.len() == n {
+        return Ok(None);
+    }
+    let modules: Vec<_> = std::iter::once(module)
+        .chain(
+            partition
+                .iter()
+                .copied()
+                .filter(|c| c.and(module).is_empty()),
+        )
+        .map(|c| c.vertices())
+        .collect();
+    debug_assert!(modules.len() >= 4);
+    debug_assert_eq!(modules.iter().map(Vec::len).sum::<usize>(), n);
+    Ok(Some(modules))
+}
+
 /// The maximal modules not containing `v`, and `{v}`, as a partition.
 fn avoiding(view: View<'_>, v: u32) -> Result<(Vec<u32>, Vec<Vec<u32>>)> {
     let mut refinement = Refinement::new(view);
@@ -485,7 +672,18 @@ pub(super) fn maximal_strong_modules(view: View<'_>) -> Result<Option<Vec<Vec<u3
     if let Some(adj) = masks(view) {
         return maximal_strong_modules_small(&adj[..n]);
     }
-    maximal_strong_modules_csr(view)
+    // Word sets cost about n^2 * W word operations per refinement and the
+    // CSR refinement about m log^2 n. Up to 128 vertices words are always
+    // cheap; up to 1024 they are used when the piece is dense (average
+    // degree at least n / 32). Every path returns the same modules.
+    let dense = 64 * view.neighbors.len() / 2 >= n * n;
+    match n {
+        ..=128 => maximal_strong_modules_words::<2>(view),
+        ..=256 if dense => maximal_strong_modules_words::<4>(view),
+        ..=512 if dense => maximal_strong_modules_words::<8>(view),
+        ..=1024 if dense => maximal_strong_modules_words::<16>(view),
+        _ => maximal_strong_modules_csr(view),
+    }
 }
 
 fn maximal_strong_modules_csr(view: View<'_>) -> Result<Option<Vec<Vec<u32>>>> {
@@ -516,36 +714,43 @@ fn maximal_strong_modules_csr(view: View<'_>) -> Result<Option<Vec<Vec<u32>>>> {
             known[v as usize] = true;
         }
     }
-    // Find M_v: try vertices of classes not yet known to lie inside it.
-    let module_v: Vec<u32> = loop {
+    // Find a class outside M_v. A class of P(v) lies inside M_v or is
+    // another maximal strong module. With `known` a module inside M_v
+    // containing v, the minimal module containing a class and `known` is
+    // the whole vertex set exactly for an outside class (it meets two
+    // maximal strong modules of a prime node); for an inside class it is a
+    // larger module inside M_v. So one closure decides each class, a failed
+    // test grows `known`, and classes are tried largest first, since inside
+    // classes only partition M_v minus v.
+    let mut order: Vec<usize> = (0..classes.len()).collect();
+    order.sort_by_key(|&i| std::cmp::Reverse(classes[i].len()));
+    let mut outer = None;
+    for &i in &order {
+        let class = &classes[i];
+        if class.contains(&v) || class.iter().all(|&x| known[x as usize]) {
+            continue;
+        }
         checkpoint()?;
-        let candidate = classes
-            .iter()
-            .find(|class| !class.contains(&v) && !known[class[0] as usize])
-            .map(|class| class[0]);
-        let Some(u) = candidate else {
-            // Unreachable for a connected, co-connected view: at least three
-            // maximal strong modules lie outside M_v.
-            return Ok(None);
-        };
-        let (u_class_of, _) = avoiding(view, u)?;
-        let target = u_class_of[v as usize];
-        let y: Vec<u32> = (0..n as u32)
-            .filter(|&x| u_class_of[x as usize] == target)
-            .collect();
-        let mut seed = y.clone();
-        seed.push(u);
+        let mut seed = class.clone();
+        seed.extend((0..n as u32).filter(|&x| known[x as usize]));
         let joint = closure(view, &seed)?;
         if all(&joint) {
-            break y;
+            outer = Some(class[0]);
+            break;
         }
-        // u lies in M_v, and so does the whole closure.
-        let mut grown: Vec<u32> = (0..n as u32)
-            .filter(|&x| joint[x as usize] || known[x as usize])
-            .collect();
-        grown.push(v);
-        known = closure(view, &grown)?;
+        known = joint;
+    }
+    let Some(u) = outer else {
+        // Unreachable for a connected, co-connected view: at least three
+        // maximal strong modules lie outside M_v.
+        return Ok(None);
     };
+    // For u outside M_v, M_v is the class of P(u) containing v.
+    let (u_class_of, _) = avoiding(view, u)?;
+    let target = u_class_of[v as usize];
+    let module_v: Vec<u32> = (0..n as u32)
+        .filter(|&x| u_class_of[x as usize] == target)
+        .collect();
     let mut in_v = vec![false; n];
     for &x in &module_v {
         in_v[x as usize] = true;
@@ -613,21 +818,145 @@ mod tests {
                     .copied()
                     .filter(|&a| !proper.iter().any(|&b| a != b && a & b == a))
                     .collect();
-                let found = maximal_strong_modules_small(&rows[..n]).unwrap();
-                let actual = found.map(|modules| {
-                    let mut sets: Vec<_> = modules
-                        .iter()
-                        .map(|vertices| vertices.iter().fold(0, |mask, &v| mask | 1 << v))
-                        .collect();
-                    sets.sort_unstable();
-                    sets
-                });
-                assert_eq!(
-                    actual,
-                    (expected.len() != n).then_some(expected),
-                    "n={n}, edges={edges}"
-                );
+                let masks_of = |found: Option<Vec<Vec<u32>>>| {
+                    found.map(|modules| {
+                        let mut sets: Vec<u64> = modules
+                            .iter()
+                            .map(|vertices| vertices.iter().fold(0, |mask, &v| mask | 1 << v))
+                            .collect();
+                        sets.sort_unstable();
+                        sets
+                    })
+                };
+                let wanted = (expected.len() != n).then_some(expected);
+                let small = masks_of(maximal_strong_modules_small(&rows[..n]).unwrap());
+                assert_eq!(small, wanted, "n={n}, edges={edges}");
+                // The multi-word and CSR paths return the same modules.
+                let words = masks_of(maximal_strong_modules_words::<2>(view).unwrap());
+                assert_eq!(words, wanted, "words n={n}, edges={edges}");
+                let csr = masks_of(maximal_strong_modules_csr(view).unwrap());
+                assert_eq!(csr, wanted, "csr n={n}, edges={edges}");
             }
         }
+    }
+
+    #[test]
+    fn all_module_paths_agree_on_substitutions_and_random_graphs() {
+        let mut state = 0x5EED_u64;
+        let mut below = |k: u64| {
+            state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = state;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            (z ^ (z >> 31)) % k
+        };
+        let (mut large, mut decomposed) = (0, 0);
+        for trial in 0..300 {
+            // A random prime-ish quotient on k vertices with random modules
+            // substituted (sometimes single vertices), relabelled at random.
+            let k = 4 + below(5) as usize;
+            let quotient: Vec<(u32, u32)> = (0..k as u32)
+                .flat_map(|a| (a + 1..k as u32).map(move |b| (a, b)))
+                .filter(|_| below(2) == 0)
+                .collect();
+            // Single vertices, small modules (one-word path), or modules
+            // up to 24 vertices so that graphs reach the multi-word sizes.
+            let sizes: Vec<usize> = (0..k)
+                .map(|_| match trial % 3 {
+                    0 => 1,
+                    1 => 1 + below(6) as usize,
+                    _ => 1 + below(24) as usize,
+                })
+                .collect();
+            let mut start = vec![0usize];
+            for &s in &sizes {
+                start.push(start.last().unwrap() + s);
+            }
+            let n = start[k];
+            if n > 128 {
+                continue;
+            }
+            let mut edges = vec![];
+            for (i, &s) in sizes.iter().enumerate() {
+                for a in 0..s {
+                    for b in a + 1..s {
+                        if below(2) == 0 {
+                            edges.push(((start[i] + a) as u32, (start[i] + b) as u32));
+                        }
+                    }
+                }
+            }
+            for &(a, b) in &quotient {
+                for x in start[a as usize]..start[a as usize + 1] {
+                    for y in start[b as usize]..start[b as usize + 1] {
+                        edges.push((x as u32, y as u32));
+                    }
+                }
+            }
+            let mut label: Vec<u32> = (0..n as u32).collect();
+            for i in (1..n).rev() {
+                label.swap(i, below(i as u64 + 1) as usize);
+            }
+            let edges: Vec<_> = edges
+                .iter()
+                .map(|&(a, b)| (label[a as usize], label[b as usize]))
+                .collect();
+            let graph = Graph::new(vec![0; n], &edges).unwrap();
+            let ids: Vec<_> = (0..n as u32).collect();
+            let view = View {
+                colors: &graph.colors,
+                offsets: &graph.adjacency.offsets,
+                neighbors: &graph.adjacency.neighbors,
+                ids: &ids,
+            };
+            if n < 4 || connected_components(view).0 != 1 || complement_components(view).0 != 1 {
+                continue;
+            }
+            let sorted = |found: Option<Vec<Vec<u32>>>| {
+                found.map(|mut modules| {
+                    for m in &mut modules {
+                        m.sort_unstable();
+                    }
+                    modules.sort_unstable();
+                    modules
+                })
+            };
+            let reference = sorted(maximal_strong_modules_csr(view).unwrap());
+            if let Some(rows) = masks(view) {
+                let small = sorted(maximal_strong_modules_small(&rows[..n]).unwrap());
+                assert_eq!(small, reference, "small, trial {trial}");
+            }
+            assert_eq!(
+                sorted(maximal_strong_modules_words::<2>(view).unwrap()),
+                reference,
+                "two words, trial {trial}"
+            );
+            assert_eq!(
+                sorted(maximal_strong_modules_words::<4>(view).unwrap()),
+                reference,
+                "four words, trial {trial}"
+            );
+            if trial % 4 == 0 {
+                assert_eq!(
+                    sorted(maximal_strong_modules_words::<8>(view).unwrap()),
+                    reference,
+                    "eight words, trial {trial}"
+                );
+                assert_eq!(
+                    sorted(maximal_strong_modules_words::<16>(view).unwrap()),
+                    reference,
+                    "sixteen words, trial {trial}"
+                );
+            }
+            if n > 64 {
+                large += 1;
+                decomposed += usize::from(reference.is_some());
+            }
+        }
+        // The large trials really exercise the multi-word sizes.
+        assert!(
+            large >= 20 && decomposed >= 10,
+            "{large} large, {decomposed} decomposed"
+        );
     }
 }

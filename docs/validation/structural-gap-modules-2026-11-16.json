@@ -1,0 +1,20 @@
+{
+  "passed": true,
+  "timestamp_utc": "2026-11-16T09:38:52.669074+00:00",
+  "gap_version": "4.16.1",
+  "group_cases": 71,
+  "property_and_group_equalities": 1278,
+  "exact_factorization": [
+    [
+      "100003",
+      4
+    ],
+    [
+      "100019",
+      4
+    ]
+  ],
+  "dataset_sha256": "70d986bb73b73ef29bfa3717b9dd2f15ee60d96c0f7634fa7bd757acb312a3b1",
+  "example_executable_sha256": "131f90dee11437a8ccabbb08083fea6bc3876308172ae9a7414ed0416238d4a6",
+  "engine_executable_sha256": "6b2e68991fbd19f1188b5f8b38c4c482365e1ff52e31bf88e86ffaac6f870315"
+}

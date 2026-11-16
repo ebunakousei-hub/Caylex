@@ -1,0 +1,23 @@
+{
+  "passed": true,
+  "timestamp_utc": "2026-11-16T09:51:34.487239+00:00",
+  "gap_version": "4.16.1",
+  "normalizer_cases": 28,
+  "normalizers_without_search": 23,
+  "structural_canonical_code_version": 3,
+  "graph_cases": 280,
+  "group_equalities": 280,
+  "decomposed_graphs": 243,
+  "graphs_without_generic_search": 84,
+  "union_nodes": 392,
+  "join_nodes": 384,
+  "twin_nodes": 112,
+  "module_nodes": 41,
+  "graphs_with_modules": 29,
+  "isomorphism_pairs": 185,
+  "isomorphic_pairs": 96,
+  "largest_order": "121645100408832000",
+  "dataset_sha256": "3bcfbf627f47bafa95b8d9f1b258b36d0eb2fc5351df50895e0f827e5710be74",
+  "example_executable_sha256": "5dab51b55ce8f1d80e278e44d25f9ddab016567aca2cd3ed51bdffd4dee99545",
+  "engine_executable_sha256": "407c8fb2505a48c625a00afeb80131885735d7cf016aa0c699c35945b8f34304"
+}
