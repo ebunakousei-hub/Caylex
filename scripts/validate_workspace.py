@@ -17,6 +17,7 @@ def main():
     parser.add_argument('--optimization-report',type=Path,help='Verify and bind the isolated before/after optimization benchmark')
     parser.add_argument('--resource-guard-report',type=Path,help='Bind the inactive resource-check performance guard')
     parser.add_argument('--structure-report',type=Path,help='Bind the before/after structure and order-certificate benchmark')
+    parser.add_argument('--sgs-report',type=Path,help='Bind the before/after direct-chain and peeling benchmark')
     args=parser.parse_args()
     date=args.date
     label=args.label
@@ -37,7 +38,10 @@ def main():
                  ['clippy','--manifest-path','benchmarks/optimization/Cargo.toml','--all-targets','--all-features','--locked','--offline','--','-D','warnings'],
                  ['fmt','--manifest-path','benchmarks/structure/Cargo.toml','--','--check'],
                  ['clippy','--manifest-path','benchmarks/structure/Cargo.toml','--all-targets','--locked','--offline','--','-D','warnings'],
-                 ['clippy','--manifest-path','benchmarks/structure/Cargo.toml','--all-targets','--all-features','--locked','--offline','--','-D','warnings']]:
+                 ['clippy','--manifest-path','benchmarks/structure/Cargo.toml','--all-targets','--all-features','--locked','--offline','--','-D','warnings'],
+                 ['fmt','--manifest-path','benchmarks/sgs/Cargo.toml','--','--check'],
+                 ['clippy','--manifest-path','benchmarks/sgs/Cargo.toml','--all-targets','--locked','--offline','--','-D','warnings'],
+                 ['clippy','--manifest-path','benchmarks/sgs/Cargo.toml','--all-targets','--all-features','--locked','--offline','--','-D','warnings']]:
         command=['cargo','+stable-x86_64-pc-windows-gnu',*tail]
         output=run(command)
         item=dict(command=command,exit_code=0,passed_tests=sum(int(n) for n in re.findall(r'test result: ok\. (\d+) passed',output)))
@@ -88,6 +92,14 @@ def main():
         verify_structure(report)
         assert report['builds']['final']['timing']['source_sha256']==source_tree(ROOT),'structure benchmark source mismatch'
         assert report['measurement_script_sha256']==digest(ROOT/'scripts/benchmark_structure.py')
+        benchmarks.append(dict(path=path.relative_to(ROOT).as_posix(),sha256=digest(path)))
+    if args.sgs_report:
+        from benchmark_sgs import verify as verify_sgs
+        from benchmark_review import tree as source_tree
+        path=args.sgs_report.resolve();report=json.loads(path.read_text(encoding='utf-8'))
+        verify_sgs(report)
+        assert report['builds']['final']['timing']['source_sha256']==source_tree(ROOT),'sgs benchmark source mismatch'
+        assert report['measurement_script_sha256']==digest(ROOT/'scripts/benchmark_sgs.py')
         benchmarks.append(dict(path=path.relative_to(ROOT).as_posix(),sha256=digest(path)))
     if args.optimization_report:
         from benchmark_optimization import verify,tree

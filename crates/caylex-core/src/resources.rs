@@ -17,8 +17,10 @@ struct State {
     start: Instant,
     limits: ResourceLimits,
 }
-thread_local! { static SCOPES: RefCell<Vec<Option<State>>> = const { RefCell::new(Vec::new()) }; }
-thread_local! { static ACTIVE: Cell<usize> = const { Cell::new(0) }; }
+// Both initializers are already `const`; Clippy 1.100 still reports
+// `missing_const_for_thread_local` on them (a false positive).
+thread_local! { #[allow(clippy::missing_const_for_thread_local)] static SCOPES: RefCell<Vec<Option<State>>> = const { RefCell::new(Vec::new()) }; }
+thread_local! { #[allow(clippy::missing_const_for_thread_local)] static ACTIVE: Cell<usize> = const { Cell::new(0) }; }
 
 /// A Send+Sync snapshot of absolute deadlines and process-memory budgets.
 /// Capture before spawning threads, then enter it on each worker thread.

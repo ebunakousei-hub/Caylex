@@ -226,6 +226,135 @@ fn order_bound_builds_the_same_group_as_full_closure() {
 }
 
 #[test]
+fn strong_generating_sets_enter_the_chain_directly() {
+    let mut rng = Rng(0x5765);
+    let mut groups: Vec<(usize, Vec<Permutation>)> = vec![
+        (
+            6,
+            vec![
+                Permutation::from_cycles(6, &[&[0, 1]]).unwrap(),
+                Permutation::from_cycles(6, &[&[0, 2, 4], &[1, 3, 5]]).unwrap(),
+                Permutation::from_cycles(6, &[&[0, 2], &[1, 3]]).unwrap(),
+            ],
+        ),
+        (
+            7,
+            vec![
+                Permutation::from_cycles(7, &[&[0, 1, 2, 3, 4, 5, 6]]).unwrap(),
+                Permutation::from_cycles(7, &[&[1, 2, 4], &[3, 6, 5]]).unwrap(),
+            ],
+        ),
+        (
+            7,
+            vec![
+                Permutation::from_cycles(7, &[&[0, 1, 2]]).unwrap(),
+                Permutation::from_cycles(7, &[&[0, 1]]).unwrap(),
+                Permutation::from_cycles(7, &[&[3, 4, 5, 6]]).unwrap(),
+            ],
+        ),
+    ];
+    for n in 3..=7 {
+        for count in 1..=3 {
+            groups.push((n, (0..count).map(|_| rng.permutation(n)).collect()));
+        }
+    }
+    for (n, generators) in groups {
+        let expected = closure(n, &generators);
+        let all = permutations(n);
+        let reference = PermutationGroup::new(n, generators.clone()).unwrap();
+        let order = reference.order();
+        let base = reference.base().to_vec();
+        let mut strong: Vec<Permutation> = reference.strong_generators().cloned().collect();
+        // Order and orientation are irrelevant to strength.
+        for i in (1..strong.len()).rev() {
+            strong.swap(i, rng.below(i + 1));
+        }
+        if let Some(first) = strong.first().cloned() {
+            strong.push(first.inverse());
+            strong.push(Permutation::identity(n).unwrap());
+        }
+        let direct =
+            PermutationGroup::with_base_and_exact_order(n, strong.clone(), &base, Some(&order))
+                .unwrap();
+        let context = format!("n={n} generators={generators:?}");
+        if !expected.is_empty() && order.to_u128() != Some(1) {
+            assert_eq!(direct.stats().direct_strong_chains, 1, "{context}");
+            assert_eq!(direct.stats().schreier_candidates, 0, "{context}");
+            assert_eq!(direct.stats().inserted_residues, 0, "{context}");
+        }
+        assert_certified(&direct, &expected, &context);
+        assert_eq!(direct.base(), &base[..]);
+        for p in &all {
+            assert_eq!(direct.contains(p).unwrap(), expected.contains(p));
+        }
+        for p in expected.iter().take(16) {
+            let slp = direct.factorize_in_input_generators(p).unwrap().unwrap();
+            assert_eq!(&direct.evaluate_input_slp(&slp).unwrap(), p);
+            let word = direct.factorize(p).unwrap().unwrap();
+            assert_eq!(&direct.evaluate_word(&word).unwrap(), p);
+        }
+        // Later operations treat a direct chain like any complete chain.
+        let point = rng.below(n) as u32;
+        let stabilizer = direct.point_stabilizer(point).unwrap();
+        let fixing = expected
+            .iter()
+            .filter(|p| p.images()[point as usize] == point)
+            .count();
+        assert_eq!(stabilizer.order().to_u128(), Some(fixing as u128));
+        stabilizer.verify().unwrap();
+        let reversed: Vec<u32> = (0..n as u32).rev().collect();
+        let rebased = direct.rebased(&reversed).unwrap();
+        assert_eq!(rebased.order(), order);
+        rebased.verify().unwrap();
+        let extra = rng.permutation(n);
+        let mut grown = direct.clone();
+        grown.adjoin_generator(extra.clone()).unwrap();
+        let mut more = generators.clone();
+        more.push(extra);
+        assert_eq!(
+            grown.order().to_u128(),
+            Some(closure(n, &more).len() as u128)
+        );
+        grown.verify().unwrap();
+        // A base for which the set is not strong, a partial base (extended
+        // by first moved points), and a loose bound: always the same group,
+        // through the ordinary construction whenever the count falls short.
+        for prefix in [reversed.clone(), base[..1.min(base.len())].to_vec(), vec![]] {
+            let group = PermutationGroup::with_base_and_exact_order(
+                n,
+                strong.clone(),
+                &prefix,
+                Some(&order),
+            )
+            .unwrap();
+            assert_certified(&group, &expected, &format!("{context} prefix={prefix:?}"));
+            assert!(group.base().starts_with(&prefix));
+        }
+        let mut loose = order.clone();
+        loose.multiply(3);
+        let group =
+            PermutationGroup::with_base_and_order_bound(n, strong.clone(), &base, &loose).unwrap();
+        assert_eq!(group.stats().direct_strong_chains, 0);
+        assert_eq!(group.order(), order);
+        group.verify().unwrap();
+    }
+    // A large wreath product enters directly, with tree paths of length > 1
+    // retained as inverse rows only.
+    let graph = {
+        let edges: Vec<(u32, u32)> = (0..12u32)
+            .flat_map(|c| (0..5).map(move |v| (5 * c + v, 5 * c + (v + 1) % 5)))
+            .collect();
+        Graph::new(vec![0; 60], &edges).unwrap()
+    };
+    let result = graph.analyze_structural(SearchConfig::default()).unwrap();
+    let stats = result.automorphisms.stats();
+    assert_eq!(stats.direct_strong_chains, 1);
+    assert_eq!(stats.schreier_candidates, 0);
+    assert!(result.automorphisms.retained_transversal_bytes() > 0);
+    result.automorphisms.verify().unwrap();
+}
+
+#[test]
 fn certified_chain_skips_schreier_relations_of_large_wreath_products() {
     // (D5 wr S8) on 40 points, from generators that are strong for the
     // natural base. The order is 10^8 * 8!.
@@ -871,11 +1000,133 @@ fn structural_recognition_reports_what_it_used() {
     assert_eq!(result.structure.largest_generic_search, 7);
 }
 
+/// Wrap `core` in `layers` of isolated (even layer) or dominating (odd
+/// layer) vertices; `sizes[i]` vertices per layer, coloured `colors[i]`.
+fn threshold_shell(core: &Piece, sizes: &[usize], colors: &[u32], dominating_first: bool) -> Piece {
+    let (mut n, mut edges, mut vertex_colors) = core.clone();
+    for (layer, (&size, &color)) in sizes.iter().zip(colors).enumerate() {
+        let dominating = (layer % 2 == 0) == dominating_first;
+        for _ in 0..size {
+            let v = n as u32;
+            if dominating {
+                edges.extend((0..v).map(|w| (w, v)));
+            }
+            vertex_colors.push(color);
+            n += 1;
+        }
+    }
+    (n, edges, vertex_colors)
+}
+
+#[test]
+fn peeled_chains_agree_with_the_generic_search_and_relabelling() {
+    let mut rng = Rng(0x9EE1);
+    let cores: Vec<Piece> = vec![
+        part(0, vec![]),
+        part(1, vec![]),
+        part(5, cycle_edges(5)),
+        part(
+            10,
+            vec![
+                (0, 1),
+                (1, 2),
+                (2, 3),
+                (3, 4),
+                (4, 0),
+                (5, 7),
+                (7, 9),
+                (9, 6),
+                (6, 8),
+                (8, 5),
+                (0, 5),
+                (1, 6),
+                (2, 7),
+                (3, 8),
+                (4, 9),
+            ],
+        ),
+        disjoint(&[
+            part(4, cycle_edges(4)),
+            part(4, cycle_edges(4)),
+            part(3, cycle_edges(3)),
+        ]),
+        part(6, complement(6, &cycle_edges(6))),
+    ];
+    for (index, core) in cores.iter().enumerate() {
+        for trial in 0..12 {
+            let layers = 1 + rng.below(9);
+            let sizes: Vec<usize> = (0..layers).map(|_| 1 + rng.below(3)).collect();
+            let colors: Vec<u32> = (0..layers)
+                .map(|_| {
+                    if trial % 3 == 0 {
+                        rng.below(2) as u32
+                    } else {
+                        0
+                    }
+                })
+                .collect();
+            let (n, edges, vertex_colors) = threshold_shell(core, &sizes, &colors, trial % 2 == 0);
+            let result = check_structural(n, &edges, &vertex_colors, &mut rng);
+            if n >= 2 && layers >= 2 {
+                assert!(
+                    result.structure.peeled_nodes >= 1,
+                    "core {index} trial {trial}"
+                );
+            }
+            // A random core with a random shell: whatever the peel stops at
+            // is analysed by the ordinary rules.
+            let random = part(7, random_edges(7, 45, &mut rng));
+            let (n, edges, vertex_colors) =
+                threshold_shell(&random, &sizes, &colors, trial % 2 == 1);
+            check_structural(n, &edges, &vertex_colors, &mut rng);
+        }
+    }
+    // The isomorphism classes of two shells differ exactly when the shells do.
+    let core = part(5, cycle_edges(5));
+    let a = threshold_shell(&core, &[1, 2, 1], &[0, 0, 0], true);
+    let b = threshold_shell(&core, &[2, 1, 1], &[0, 0, 0], true);
+    let code = |p: &Piece| {
+        Graph::new(p.2.clone(), &p.1)
+            .unwrap()
+            .analyze_structural(SearchConfig::default())
+            .unwrap()
+            .canonical_code
+    };
+    assert_ne!(code(&a), code(&b));
+    assert_eq!(
+        code(&a),
+        code(&threshold_shell(&core, &[1, 2, 1], &[0, 0, 0], true))
+    );
+    // Long alternating shells with colours, deep beyond any recursion bound.
+    let (_, edges, colors) = threshold_shell(
+        &part(6, complement(6, &cycle_edges(6))),
+        &vec![1; 600],
+        &(0..600).map(|i| (i / 7 % 2) as u32).collect::<Vec<_>>(),
+        false,
+    );
+    let graph = Graph::new(colors, &edges).unwrap();
+    let config = SearchConfig {
+        depth_limit: 4096,
+        ..SearchConfig::default()
+    };
+    let result = graph.analyze_structural(config).unwrap();
+    assert_eq!(result.structure.depth_fallbacks, 0);
+    // The innermost isolated vertex leaves the core (no dominating vertex),
+    // which may be disconnected: that union is left to the ordinary rules.
+    assert_eq!(result.structure.peeled_nodes, 599);
+    assert_eq!(result.structure.union_nodes, 300);
+    same_group(
+        &result.automorphisms,
+        &graph.analyze(config).unwrap().automorphisms,
+    );
+    result.automorphisms.verify().unwrap();
+}
+
 #[test]
 fn structural_analysis_respects_limits_and_deep_nesting() {
     // A threshold graph alternates isolated and dominating vertices: its
-    // cotree is a path, deeper than the recursion bound. The remainder is
-    // searched generically and the answer is unchanged.
+    // cotree is a path, far deeper than the recursion bound. Peeling handles
+    // the whole path iteratively, with no generic search and no fallback.
     let n = 400usize;
     let mut edges = vec![];
     for v in 1..n as u32 {
@@ -889,9 +1140,15 @@ fn structural_analysis_respects_limits_and_deep_nesting() {
         ..SearchConfig::default()
     };
     let result = graph.analyze_structural(config).unwrap();
-    assert!(result.structure.depth_fallbacks >= 1);
+    assert_eq!(result.structure.depth_fallbacks, 0);
+    assert_eq!(result.structure.generic_searches, 0);
+    assert_eq!(result.structure.peeled_nodes, n as u64 - 1);
     // Only vertices 0 and 1 are twins; every other vertex is fixed.
     assert_eq!(result.automorphisms.order().to_u128(), Some(2));
+    same_group(
+        &result.automorphisms,
+        &graph.analyze(config).unwrap().automorphisms,
+    );
     // A node budget of zero cannot run the search an indecomposable piece needs.
     let c5 = Graph::new(vec![0; 5], &cycle_edges(5)).unwrap();
     assert!(matches!(

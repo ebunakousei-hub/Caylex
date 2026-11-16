@@ -46,10 +46,17 @@ use std::time::Instant;
 /// canonical codes. They are unrelated to the search-trace order behind
 /// `CANONICAL_CODE_VERSION`: codes of the two kinds must never be compared,
 /// and stored structural codes must be regenerated when this number changes.
-pub const STRUCTURAL_CANONICAL_CODE_VERSION: u32 = 1;
+///
+/// Version 2 differs from version 1 only for graphs whose version-1 analysis
+/// reported `depth_fallbacks > 0`: chains of isolated and dominating vertices
+/// no longer count towards the depth bound, so such graphs decompose further.
+/// A version-1 code computed with `depth_fallbacks == 0` is equal to the
+/// version-2 code of the same graph.
+pub const STRUCTURAL_CANONICAL_CODE_VERSION: u32 = 2;
 
 /// Nested decompositions beyond this depth are handed to the generic search,
-/// keeping the recursion within a small, fixed amount of stack.
+/// keeping the recursion within a small, fixed amount of stack. Peeled chains
+/// of isolated and dominating vertices are iterative and do not count.
 const MAX_DEPTH: usize = 160;
 
 /// Which structure was recognised, and what it cost.
@@ -72,7 +79,12 @@ pub struct StructureStats {
     /// Order of the largest piece given to a generic search.
     pub largest_generic_search: usize,
     /// Pieces sent to the generic search only because of the depth bound.
+    /// Chains of isolated and dominating vertices do not count towards it.
     pub depth_fallbacks: u64,
+    /// Union and join nodes handled by peeling isolated or dominating
+    /// vertices, without building an induced subgraph (also counted in
+    /// `union_nodes` / `join_nodes`).
+    pub peeled_nodes: u64,
     /// Time in generic searches.
     pub generic_ns: u64,
     /// Time checking generators and building the certified BSGS.
@@ -268,6 +280,34 @@ fn induced(view: View<'_>, label: &[u32], count: usize) -> Vec<Part> {
     parts
 }
 
+/// The induced subgraph on `members` (increasing, all marked in `alive`),
+/// with local names in increasing order of the parent's names.
+fn induced_members(view: View<'_>, members: &[u32], alive: &[bool]) -> Part {
+    let mut local = vec![u32::MAX; view.n()];
+    for (i, &v) in members.iter().enumerate() {
+        local[v as usize] = i as u32;
+    }
+    let mut part = Part {
+        colors: Vec::with_capacity(members.len()),
+        offsets: Vec::with_capacity(members.len() + 1),
+        neighbors: Vec::new(),
+        ids: Vec::with_capacity(members.len()),
+    };
+    part.offsets.push(0);
+    for &v in members {
+        part.ids.push(view.ids[v as usize]);
+        part.colors.push(view.colors[v as usize]);
+        part.neighbors.extend(
+            view.row(v as usize)
+                .iter()
+                .filter(|&&w| alive[w as usize])
+                .map(|&w| local[w as usize]),
+        );
+        part.offsets.push(part.neighbors.len());
+    }
+    part
+}
+
 fn mix(v: u32) -> u64 {
     let mut z = (u64::from(v) + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
     z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
@@ -410,6 +450,12 @@ impl Engine {
                 group_order: GroupOrder::one(),
             });
         }
+        // Peeling is iterative and needs no stack, so it runs at any depth.
+        if !known_biconnected {
+            if let Some(canon) = self.peel(view, depth)? {
+                return Ok(canon);
+            }
+        }
         if depth >= MAX_DEPTH {
             self.structure.depth_fallbacks += 1;
             return self.search(view, whole);
@@ -451,9 +497,145 @@ impl Engine {
             children.push(self.canon(part.view(), None, depth + 1, false)?);
         }
         drop(parts);
+        self.assemble(children, tag, view.n())
+    }
+
+    /// Rules 1 and 2 along a chain of isolated and dominating vertices,
+    /// without building any intermediate induced subgraph.
+    ///
+    /// Let `P` be a piece with at least two vertices. If `P` has isolated
+    /// vertices `I`, the components of `P` are the singletons of `I` and the
+    /// components of `P - I`; when `P - I` has a dominating vertex it is
+    /// connected, so the union node has exactly the children `I` and
+    /// `P - I`. Dually, dominating vertices `D` are isolated in the
+    /// complement, and when `P - D` has an isolated vertex it is co-connected,
+    /// so the join node has the children `D` and `P - D`. Removing an
+    /// isolated vertex changes no degree, and removing `D` lowers each other
+    /// degree by `|D|`, so degrees are maintained in `O(deg)` per removed
+    /// vertex. The chain stops at the first piece that is neither (or whose
+    /// remainder is not known to be connected, resp. co-connected); that
+    /// piece alone is built and analysed by [`Engine::canon`].
+    ///
+    /// The nodes and children are exactly those the recursion would build,
+    /// and they are assembled by the same code, so the canonical code is
+    /// unchanged; a whole threshold graph costs `O(n^2 + m)` instead of one
+    /// induced copy per nesting level (`O(n·m)`). Returns `None` (having
+    /// done `O(n)` work) when the first step does not apply.
+    fn peel(&mut self, view: View<'_>, depth: usize) -> Result<Option<Canon>> {
+        let n = view.n();
+        let mut degree: Vec<usize> = (0..n).map(|v| view.row(v).len()).collect();
+        if !degree.iter().any(|&d| d == 0 || d == n - 1) {
+            return Ok(None);
+        }
+        let mut alive = vec![true; n];
+        let mut members: Vec<u32> = (0..n as u32).collect();
+        // (tag, removed vertices, size of the piece they were removed from)
+        let mut levels: Vec<(u64, Vec<u32>, usize)> = Vec::new();
+        let mut rest_needs_search = true;
+        loop {
+            checkpoint()?;
+            let size = members.len();
+            debug_assert!(size >= 2);
+            let isolated: Vec<u32> = members
+                .iter()
+                .copied()
+                .filter(|&v| degree[v as usize] == 0)
+                .collect();
+            let (tag, removed) = if !isolated.is_empty() {
+                (TAG_UNION, isolated)
+            } else {
+                let dominating: Vec<u32> = members
+                    .iter()
+                    .copied()
+                    .filter(|&v| degree[v as usize] == size - 1)
+                    .collect();
+                if dominating.is_empty() {
+                    break;
+                }
+                (TAG_JOIN, dominating)
+            };
+            let rest = size - removed.len();
+            // A single remaining vertex would itself have been removed.
+            debug_assert_ne!(rest, 1);
+            for &v in &removed {
+                alive[v as usize] = false;
+            }
+            if rest > 0 {
+                // The remainder must be one child: connected for a union (it
+                // has a dominating vertex), co-connected for a join (it has an
+                // isolated vertex; each survivor sees every removed vertex).
+                let (target, shift) = if tag == TAG_UNION {
+                    (rest - 1, 0)
+                } else {
+                    (0, removed.len())
+                };
+                let single_child = members
+                    .iter()
+                    .any(|&v| alive[v as usize] && degree[v as usize] - shift == target);
+                if !single_child {
+                    for &v in &removed {
+                        alive[v as usize] = true;
+                    }
+                    break;
+                }
+            }
+            if tag == TAG_JOIN {
+                for &v in &removed {
+                    for &w in view.row(v as usize) {
+                        if alive[w as usize] {
+                            degree[w as usize] -= 1;
+                        }
+                    }
+                }
+            }
+            members.retain(|&v| alive[v as usize]);
+            levels.push((tag, removed, size));
+            if tag == TAG_UNION {
+                self.structure.union_nodes += 1;
+            } else {
+                self.structure.join_nodes += 1;
+            }
+            self.structure.peeled_nodes += 1;
+            if members.is_empty() {
+                rest_needs_search = false;
+                break;
+            }
+        }
+        if levels.is_empty() {
+            return Ok(None);
+        }
+        let mut current = if rest_needs_search {
+            let part = induced_members(view, &members, &alive);
+            drop(degree);
+            Some(self.canon(part.view(), None, depth + 1, false)?)
+        } else {
+            None
+        };
+        while let Some((tag, removed, size)) = levels.pop() {
+            checkpoint()?;
+            let mut children: Vec<Canon> = removed
+                .iter()
+                .map(|&v| Canon {
+                    order: vec![view.ids[v as usize]],
+                    code: vec![TAG_VERTEX, u64::from(view.colors[v as usize])],
+                    base: vec![],
+                    generators: vec![],
+                    group_order: GroupOrder::one(),
+                })
+                .collect();
+            children.extend(current.take());
+            current = Some(self.assemble(children, tag, size)?);
+        }
+        Ok(current)
+    }
+
+    /// The part of `pieces` after its children are known: sort them by code,
+    /// concatenate, and add the wreath products of isomorphic children.
+    fn assemble(&mut self, mut children: Vec<Canon>, tag: u64, n: usize) -> Result<Canon> {
+        let count = children.len();
         let mut sorted: Vec<usize> = (0..count).collect();
         sorted.sort_by(|&a, &b| children[a].code.cmp(&children[b].code));
-        let mut order = Vec::with_capacity(view.n());
+        let mut order = Vec::with_capacity(n);
         let mut code = vec![tag, count as u64];
         let mut base = Vec::new();
         let mut generators = Vec::new();

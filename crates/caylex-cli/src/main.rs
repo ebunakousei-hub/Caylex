@@ -1,6 +1,9 @@
 mod limits;
 use caylex_bsgs::{BuildOptions, PermutationGroup, SlpInstruction};
-use caylex_graph::{CANONICAL_CODE_VERSION, ColoredDigraph, Graph, GraphResult, SearchConfig};
+use caylex_graph::{
+    CANONICAL_CODE_VERSION, ColoredDigraph, Graph, GraphResult, STRUCTURAL_CANONICAL_CODE_VERSION,
+    SearchConfig,
+};
 use caylex_permutation::Permutation;
 use caylex_realization as realization;
 use caylex_search::{
@@ -230,6 +233,72 @@ fn graph_request(request: &Value, directed: bool) -> Result<Value> {
     let mut output = graph_output(request, degree, result, start.elapsed().as_nanos() as u64)?;
     if let Some(text) = encoded {
         output["graph6"] = json!(text);
+    }
+    Ok(output)
+}
+/// `Graph::analyze_structural`: the same input as `graph`, with codes of the
+/// structural kind (never comparable with `graph` codes).
+fn structure(request: &Value) -> Result<Value> {
+    let start = Instant::now();
+    let graph = graph_input(request)?;
+    let result = graph.analyze_structural(config(request)?)?;
+    result.automorphisms.verify()?;
+    let s = &result.structure;
+    let factorization: Vec<_> = result
+        .automorphisms
+        .order_factorization()
+        .into_iter()
+        .map(|(p, e)| json!([p, e]))
+        .collect();
+    let mut output = json!({"degree":graph.degree(),
+        "automorphism_order":result.automorphisms.order().to_string(),
+        "order_factorization":factorization,
+        "generators":result.automorphisms.generators().map(|p|p.images()).collect::<Vec<_>>(),
+        "canonical_label":result.canonical_label.images(),"canonical_code":result.canonical_code,
+        "canonical_code_kind":"structural","canonical_code_version":STRUCTURAL_CANONICAL_CODE_VERSION,
+        "elapsed_ns":start.elapsed().as_nanos() as u64,
+        "structure":{"decomposed":s.decomposed(),"union_nodes":s.union_nodes,"join_nodes":s.join_nodes,
+            "twin_nodes":s.twin_nodes,"twin_vertices_contracted":s.twin_vertices_contracted,
+            "isomorphic_copies":s.isomorphic_copies,"peeled_nodes":s.peeled_nodes,
+            "generic_searches":s.generic_searches,"generic_vertices":s.generic_vertices,
+            "largest_generic_search":s.largest_generic_search,"depth_fallbacks":s.depth_fallbacks,
+            "generic_ns":s.generic_ns,"group_ns":s.group_ns,"recognition_ns":s.recognition_ns},
+        "stats":{"nodes":result.stats.nodes,"leaves":result.stats.leaves,
+            "refinement_calls":result.stats.refinement_calls,"peak_memory_bytes":result.stats.peak_memory_bytes}});
+    if let Some(name) = request.get("name") {
+        output["name"] = name.clone();
+    }
+    Ok(output)
+}
+/// `Graph::isomorphism_to` between `left` and `right` (graph objects as for
+/// `graph`); the isomorphism maps each left vertex to its right image.
+fn isomorphic(request: &Value) -> Result<Value> {
+    let start = Instant::now();
+    let left = graph_input(request.get("left").ok_or("left graph is required")?)?;
+    let right = graph_input(request.get("right").ok_or("right graph is required")?)?;
+    let isomorphism = left.isomorphism_to(&right, config(request)?)?;
+    if let Some(p) = &isomorphism {
+        // Independent check of the witness: colours and every edge.
+        let edges_preserved = (0..left.degree() as u32).all(|v| {
+            left.neighbors(v).is_ok_and(|row| {
+                row.iter().all(|&w| {
+                    right
+                        .neighbors(p.images()[v as usize])
+                        .is_ok_and(|image| image.contains(&p.images()[w as usize]))
+                })
+            })
+        });
+        let colors_preserved =
+            (0..left.degree()).all(|v| left.colors()[v] == right.colors()[p.images()[v] as usize]);
+        if !edges_preserved || !colors_preserved {
+            return Err("internal error: isomorphism witness failed its check".into());
+        }
+    }
+    let mut output = json!({"degree":left.degree(),"isomorphic":isomorphism.is_some(),
+        "isomorphism":isomorphism.as_ref().map(|p|p.images()),
+        "elapsed_ns":start.elapsed().as_nanos() as u64});
+    if let Some(name) = request.get("name") {
+        output["name"] = name.clone();
     }
     Ok(output)
 }
@@ -480,6 +549,8 @@ fn run() -> Result<()> {
                 | "factorize"
                 | "realize"
                 | "graph"
+                | "structure"
+                | "isomorphic"
                 | "digraph"
                 | "search"
                 | "perm"
@@ -515,7 +586,7 @@ fn run() -> Result<()> {
     }
     if args.is_empty() || args == ["--help"] || args == ["-h"] {
         println!(
-            "Caylex — exact finite permutation groups\n\n  caylex demo\n  caylex group <input.json|->\n  caylex graph <input.json|->\n  caylex graph6 <input.json|->\n  caylex canonical <input.json|->\n  caylex factorize <input.json|->\n  caylex digraph <input.json|->\n  caylex search <input.json|->\n  caylex perm <input.json|->\n  caylex realize <input.json|->\n  caylex dr <analyse|profile|joint|scan|target|...> [options]\n\nGlobal flags: --time-limit-ms N --memory-limit-bytes N (whole command).\nInput may be one object or an array of requests. Points are ZERO BASED.\nProducts use GAP's right action. Orders are exact decimal strings.\nDiagnostics go to stderr; failures exit nonzero without a partial JSON result."
+            "Caylex — exact finite permutation groups\n\n  caylex demo\n  caylex group <input.json|->\n  caylex graph <input.json|->\n  caylex structure <input.json|->\n  caylex isomorphic <input.json|->\n  caylex graph6 <input.json|->\n  caylex canonical <input.json|->\n  caylex factorize <input.json|->\n  caylex digraph <input.json|->\n  caylex search <input.json|->\n  caylex perm <input.json|->\n  caylex realize <input.json|->\n  caylex dr <analyse|profile|joint|scan|target|...> [options]\n\nGlobal flags: --time-limit-ms N --memory-limit-bytes N (whole command).\nInput may be one object or an array of requests. Points are ZERO BASED.\nProducts use GAP's right action. Orders are exact decimal strings.\nDiagnostics go to stderr; failures exit nonzero without a partial JSON result."
         );
         return Ok(());
     }
@@ -535,6 +606,8 @@ fn run() -> Result<()> {
         "factorize" => factorize,
         "realize" => realize,
         "graph" => graph,
+        "structure" => structure,
+        "isomorphic" => isomorphic,
         "digraph" => digraph,
         "search" => search,
         "perm" => perm,

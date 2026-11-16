@@ -159,3 +159,66 @@ fn directed_graph_and_group_search_commands_return_exact_results() {
     let result: Value = serde_json::from_slice(&search.stdout).unwrap();
     assert!(result["permutation"].is_null());
 }
+
+#[test]
+fn structural_and_isomorphism_commands_return_checked_results() {
+    // Three disjoint 5-cycles: Aut = D5 wr S3, order 10^3 * 6.
+    let edges: Vec<[u32; 2]> = (0..3u32)
+        .flat_map(|c| (0..5u32).map(move |v| [5 * c + v, 5 * c + (v + 1) % 5]))
+        .collect();
+    let output = invoke("structure", json!({"degree":15,"edges":edges}));
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result["automorphism_order"], "6000");
+    assert_eq!(
+        result["order_factorization"],
+        json!([[2, 4], [3, 1], [5, 3]])
+    );
+    assert_eq!(result["canonical_code_kind"], "structural");
+    assert_eq!(result["canonical_code_version"], 2);
+    assert_eq!(result["structure"]["union_nodes"], 1);
+    assert_eq!(result["structure"]["isomorphic_copies"], 2);
+    // graph6 input, and a batch whose codes agree exactly for isomorphic inputs.
+    let batch = invoke(
+        "structure",
+        // "Cl" is the 4-cycle; the second request is a relabelled 4-cycle.
+        json!([{"graph6":"Cl"},{"degree":4,"edges":[[0,2],[2,1],[1,3],[3,0]]},{"degree":4,"edges":[[0,1],[1,2],[2,3]]}]),
+    );
+    assert!(batch.status.success());
+    let batch: Value = serde_json::from_slice(&batch.stdout).unwrap();
+    assert_eq!(batch[0]["canonical_code"], batch[1]["canonical_code"]);
+    assert_ne!(batch[0]["canonical_code"], batch[2]["canonical_code"]);
+    let pair = invoke(
+        "isomorphic",
+        json!({"left":{"degree":4,"edges":[[0,1],[1,2],[2,3]]},
+               "right":{"degree":4,"edges":[[3,1],[1,0],[0,2]]}}),
+    );
+    assert!(pair.status.success());
+    let pair: Value = serde_json::from_slice(&pair.stdout).unwrap();
+    assert_eq!(pair["isomorphic"], true);
+    let map: Vec<u32> = serde_json::from_value(pair["isomorphism"].clone()).unwrap();
+    let right = [[3u32, 1], [1, 0], [0, 2]];
+    for [a, b] in [[0u32, 1], [1, 2], [2, 3]] {
+        let (x, y) = (map[a as usize], map[b as usize]);
+        assert!(
+            right
+                .iter()
+                .any(|&[p, q]| (p, q) == (x, y) || (q, p) == (x, y))
+        );
+    }
+    let colored = invoke(
+        "isomorphic",
+        json!({"left":{"degree":2,"edges":[[0,1]],"colors":[0,1]},
+               "right":{"degree":2,"edges":[[0,1]],"colors":[0,0]}}),
+    );
+    assert!(colored.status.success());
+    let colored: Value = serde_json::from_slice(&colored.stdout).unwrap();
+    assert_eq!(colored["isomorphic"], false);
+    assert!(colored["isomorphism"].is_null());
+    let missing = invoke("isomorphic", json!({"left":{"degree":1,"edges":[]}}));
+    assert!(!missing.status.success() && missing.stdout.is_empty());
+}

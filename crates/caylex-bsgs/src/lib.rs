@@ -103,6 +103,16 @@ impl GeneratorArena {
     }
 }
 
+/// Outcome of entering the generators directly as a strong generating set.
+enum DirectChain {
+    /// No generators: the ordinary construction is trivial.
+    NotTried,
+    /// The orbit product attained the bound: the chain is complete.
+    Complete,
+    /// A partial chain was installed; Schreier–Sims must close it.
+    Partial,
+}
+
 #[derive(Clone, Copy)]
 enum ResidueSource {
     Seed {
@@ -404,6 +414,72 @@ impl Level {
         }
         false
     }
+    /// The layout `compact_cache` leaves behind, built without forward rows:
+    /// one inverse row for each point whose tree path has length at least
+    /// two, in BFS order until `budget` bytes are used. With `t_x = t_p * e`
+    /// for the tree edge `e` from the parent `p`, `t_x^-1 = e^-1 * t_p^-1`,
+    /// so a row is one gather from the parent's row (or the parent's edge).
+    fn build_inverse_cache(&mut self, arena: &GeneratorArena, budget: usize) {
+        self.cache = Transversals::default();
+        let n = self.parent.len();
+        let row_bytes = n * size_of::<u32>();
+        if row_bytes == 0 {
+            return;
+        }
+        let deep = self
+            .orbit
+            .iter()
+            .filter(|&&x| x != self.base && self.parent[x as usize] != self.base)
+            .count();
+        let rows = deep.min(budget / row_bytes);
+        if rows == 0 {
+            return;
+        }
+        let mut map = vec![u32::MAX; self.orbit.len()];
+        let mut inverse = Vec::with_capacity(rows * n);
+        let mut written = 0;
+        for (i, &x) in self.orbit.iter().enumerate() {
+            if written == rows {
+                break;
+            }
+            let parent = self.parent[x as usize];
+            if x == self.base || parent == self.base {
+                continue;
+            }
+            let edge_inverse = arena.get(arena.inverse(self.edge[x as usize])).images();
+            let start = inverse.len();
+            let parent_index = self.index[parent as usize];
+            if self.parent[parent as usize] == self.base {
+                // t_p is the single edge into p.
+                let p_inverse = arena
+                    .get(arena.inverse(self.edge[parent as usize]))
+                    .images();
+                inverse.extend(edge_inverse.iter().map(|&z| p_inverse[z as usize]));
+            } else {
+                let row = map[parent_index];
+                if row == u32::MAX {
+                    // Parents precede children in BFS order, so only an
+                    // exhausted budget leaves a parent without a row.
+                    break;
+                }
+                let from = row as usize * n;
+                for z in 0..n {
+                    let value = inverse[from + edge_inverse[z] as usize];
+                    inverse.push(value);
+                }
+            }
+            debug_assert_eq!(inverse.len(), start + n);
+            map[i] = written as u32;
+            written += 1;
+        }
+        if written > 0 {
+            self.cache = Transversals {
+                forward: Vec::new(),
+                inverse,
+                inverse_rows: map,
+            };
+        }
+    }
     fn compact_cache(&mut self) {
         if self.cache.forward.is_empty() || self.cache.inverse.is_empty() {
             return;
@@ -553,6 +629,9 @@ pub struct BuildStats {
     pub base_swap_candidates: u64,
     pub jerrum_filters: u64,
     pub generators_removed: u64,
+    /// Chains entered directly from a strong generating set by one
+    /// breadth-first search per level, with no sifting (certified by order).
+    pub direct_strong_chains: u64,
 }
 #[derive(Clone, Debug, Default)]
 pub struct MembershipWorkspace {
@@ -679,6 +758,14 @@ impl PermutationGroup {
     /// closure. A closure that finishes above the bound is reported as an
     /// error. A bound below the true order is a contract violation that cannot
     /// always be detected; use [`PermutationGroup::verify`] to audit a result.
+    ///
+    /// With a nonempty `prefix`, the generators are first tried as a strong
+    /// generating set for it (extended by first moved points where needed):
+    /// one tree search per level, no sifting. If the orbit product reaches
+    /// the bound that chain is complete (`BuildStats::direct_strong_chains`);
+    /// otherwise Schreier–Sims closure continues from those levels. Search
+    /// results and the structural products are usually strong for the base
+    /// they report.
     pub fn with_base_and_order_bound(
         degree: usize,
         generators: Vec<Permutation>,
@@ -756,6 +843,28 @@ impl PermutationGroup {
                 group.original.push(id);
             }
         }
+        if let Some(bound) = order_upper_bound {
+            match group.direct_strong_chain(bound)? {
+                DirectChain::Complete => {
+                    group.finish_storage()?;
+                    return Ok(group);
+                }
+                DirectChain::Partial => {
+                    // The levels are a valid partial chain; Schreier–Sims
+                    // continues from them instead of sifting every input again.
+                    group.refresh_caches();
+                    group.close(Some(bound))?;
+                    if &group.order() > bound {
+                        return Err(Error::Verification(
+                            "group order exceeds the supplied upper bound".into(),
+                        ));
+                    }
+                    group.finish_storage()?;
+                    return Ok(group);
+                }
+                DirectChain::NotTried => {}
+            }
+        }
         let mut seeds = group.original.clone();
         let filter_seeds = seeds.len() > degree.saturating_sub(1);
         let mut admitted = Vec::new();
@@ -829,6 +938,141 @@ impl PermutationGroup {
         }
         group.finish_storage()?;
         Ok(group)
+    }
+    /// Enter the generators as a strong generating set for the base, without
+    /// sifting anything; the order decides whether the chain is complete.
+    ///
+    /// Level `i` receives every generator fixing `base[..i]`, and its tree is
+    /// grown by breadth-first search. A nonidentity generator fixing the whole
+    /// base appends its first moved point, as insertion would. Let `S_i` be
+    /// the generators of level `i` and `G^(i)` the pointwise stabilizer of
+    /// `base[..i]` in `G`. Since `<S_i> <= G^(i)`, the orbit of `base[i]` under
+    /// `<S_i>` has at most `[G^(i) : G^(i+1)]` points, so the product of the
+    /// orbit lengths is at most `|G| / |G^(k)| <= |G| <= bound`. Equality with
+    /// the bound forces every orbit to be a full basic orbit and `G^(k) = 1`:
+    /// the tree words are transversals of `G^(i) / G^(i+1)`, so every element
+    /// of `G` sifts to the identity. Applying the same count to `<S_i>` gives
+    /// `|<S_i>| >= |G^(i)|`, hence `<S_i> = G^(i)` and each level subgroup is
+    /// the true stabilizer, as for an incrementally built chain.
+    ///
+    /// Cost: one search per level, `O(sum_i |orbit_i| * |S_i| * n)` image
+    /// lookups at most. When the orbit product falls short (the generators
+    /// are not strong for this base, or the bound is not attained) the levels
+    /// are kept as a partial chain with every Schreier relation unchecked,
+    /// which is a valid starting state for `close`.
+    fn direct_strong_chain(&mut self, bound: &GroupOrder) -> Result<DirectChain> {
+        // Without a prefix there is no base the generators could be strong
+        // for; a greedily chosen one would only make closure work harder.
+        if self.original.is_empty() || self.base.is_empty() {
+            return Ok(DirectChain::NotTried);
+        }
+        let n = self.degree;
+        let mut base = self.base.clone();
+        // One orientation per generator, as `Level::add_generator` keeps.
+        let mut selected: Vec<GeneratorId> = Vec::with_capacity(self.original.len());
+        let mut depths: Vec<usize> = Vec::with_capacity(self.original.len());
+        let mut offsets = vec![0usize; n + 1];
+        for &id in &self.original {
+            checkpoint()?;
+            if selected.contains(&self.arena.inverse(id)) {
+                continue;
+            }
+            let images = self.arena.get(id).images();
+            let depth = match base.iter().position(|&b| images[b as usize] != b) {
+                Some(depth) => depth,
+                None => {
+                    let point = images
+                        .iter()
+                        .enumerate()
+                        .find(|&(i, &x)| i != x as usize)
+                        .expect("identities are not retained")
+                        .0 as u32;
+                    base.push(point);
+                    base.len() - 1
+                }
+            };
+            for (x, &y) in images.iter().enumerate() {
+                if x != y as usize {
+                    offsets[x + 1] += 1;
+                }
+            }
+            selected.push(id);
+            depths.push(depth);
+        }
+        // Point -> generators moving it. A tree search at a point only needs
+        // these: every other generator, and its inverse, fixes the point.
+        for x in 0..n {
+            offsets[x + 1] += offsets[x];
+        }
+        let mut fill = offsets.clone();
+        let mut moving = vec![0u32; offsets[n]];
+        for (j, &id) in selected.iter().enumerate() {
+            for (x, &y) in self.arena.get(id).images().iter().enumerate() {
+                if x != y as usize {
+                    moving[fill[x]] = j as u32;
+                    fill[x] += 1;
+                }
+            }
+        }
+        drop(fill);
+        let mut levels = Vec::with_capacity(base.len());
+        let mut order = GroupOrder::one();
+        for (i, &b) in base.iter().enumerate() {
+            let mut level = Level::new(n, b);
+            for (j, &id) in selected.iter().enumerate() {
+                if depths[j] >= i {
+                    level.generators.push(id);
+                }
+            }
+            level.checked = vec![0; level.generators.len()];
+            let mut head = 0;
+            while head < level.orbit.len() {
+                if head & 255 == 0 {
+                    checkpoint()?;
+                }
+                let x = level.orbit[head];
+                for &j in &moving[offsets[x as usize]..offsets[x as usize + 1]] {
+                    if depths[j as usize] >= i {
+                        let id = selected[j as usize];
+                        level.discover(x, id, &self.arena);
+                        level.discover(x, self.arena.inverse(id), &self.arena);
+                    }
+                }
+                head += 1;
+            }
+            order.multiply(level.orbit.len() as u32);
+            levels.push(level);
+        }
+        let complete = &order == bound;
+        self.stats.orbit_extensions += levels.iter().filter(|l| l.orbit.len() > 1).count() as u64;
+        self.stats.level_allocations += (base.len() - self.base.len()) as u64;
+        self.base = base;
+        self.strong = selected;
+        if !complete {
+            // Level i holds every generator fixing base[..i], so the levels
+            // are nested and form a valid partial chain with no relation
+            // examined yet. The caller's closure continues from here.
+            self.levels = levels.into_iter().map(Arc::new).collect();
+            return Ok(DirectChain::Partial);
+        }
+        let mut remaining = self.options.transversal_cache_bytes;
+        let mut used = 0;
+        self.levels = Vec::with_capacity(levels.len());
+        for mut level in levels {
+            checkpoint()?;
+            level.checked.fill(level.orbit.len());
+            // No Schreier relation will be examined, so no forward row is
+            // ever needed: build the completed layout (inverse rows of tree
+            // paths of length at least two) directly, within the same budget.
+            level.build_inverse_cache(&self.arena, remaining);
+            used += level.cache.bytes();
+            remaining = remaining.saturating_sub(level.cache.bytes());
+            self.levels.push(Arc::new(level));
+        }
+        self.stats.peak_transversal_cache_bytes = self.stats.peak_transversal_cache_bytes.max(used);
+        self.stats.known_order_early_exits += 1;
+        self.stats.direct_strong_chains += 1;
+        Ok(DirectChain::Complete)
     }
     fn validate_permutation(&self, p: &Permutation) -> Result<()> {
         if p.degree() != self.degree {
