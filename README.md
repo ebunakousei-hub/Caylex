@@ -1,6 +1,6 @@
-# Caylex V6（0.6.3）
+# Caylex V6（0.6.4）
 
-Rustで独自設計した、有限置換群とRefinerによるバックトラック計算エンジンです。GAPを結果照合と性能比較の基準として使います。増分Schreier–Simsに加え、群の共通部分・中心化群・正規化群・集合/タプルの安定化群とTransporter、無向グラフおよび頂点/辺色付き有向グラフの自己同型・正準化を実装しています。ユーザーのグラフ実現理論（rust_drlib / condense）もワークスペースに取り込み、自己同型・正準化・タプル軌道をCaylexへ統合しました。構造的群演算・整数演算・列挙APIの追加監査は [docs/api-audit-2026-11-09.md](docs/api-audit-2026-11-09.md) にあります。0.6.2の最適化・数学的根拠・実時間とメモリ比較は [docs/optimization-2026-11-09.md](docs/optimization-2026-11-09.md) にあります。入力・色付きAPIなどの監査対応は [docs/v6-review.md](docs/v6-review.md) を参照してください。
+Rustで独自設計した、有限置換群とRefinerによるバックトラック計算エンジンです。GAPを結果照合と性能比較の基準として使います。増分Schreier–Simsに加え、群の共通部分・中心化群・正規化群・集合/タプルの安定化群とTransporter、無向グラフおよび頂点/辺色付き有向グラフの自己同型・正準化を実装しています。ユーザーのグラフ実現理論（rust_drlib / condense）もワークスペースに取り込み、自己同型・正準化・タプル軌道をCaylexへ統合しました。0.6.4では、探索が証明した群位数によるBSGSの認証、連結成分・補成分・双子頂点による構造分解、探索を要しない群演算の判定、正則初等可換群の正規化群（`AGL(d,p)`）を加えました。数学的根拠・測定・不採用とした実験は [docs/structure-2026-11-10.md](docs/structure-2026-11-10.md) にあります。構造的群演算・整数演算・列挙APIの追加監査は [docs/api-audit-2026-11-09.md](docs/api-audit-2026-11-09.md) にあります。0.6.2の最適化・数学的根拠・実時間とメモリ比較は [docs/optimization-2026-11-09.md](docs/optimization-2026-11-09.md) にあります。入力・色付きAPIなどの監査対応は [docs/v6-review.md](docs/v6-review.md) を参照してください。
 
 ## すぐに実行
 
@@ -107,6 +107,33 @@ Rustでは `SearchProblem` に `GroupRefiner`、`SetRefiner`、`TupleRefiner`、
 `GroupRefiner` は参照パスの安定化群軌道でPartition自体を分割し、右側では部分写像の逆代表元でラベルを引き戻します。確定したRBaseに合わせたBSGSを準備し、候補ごとのBSGS再構築を避けます。`NormalizerRefiner` は正則巡回群ならアフィン変換から正規化群を構成し、それ以外では順序対軌道の対応を途中で検査します。`dynamic_constraints:false` で途中の群制約を無効にできます。Refinerは `Send + Sync`、作業領域は探索ごとの `RefinerSession` が所有します。`analyze_parallel(&[&dyn Refiner], workers, config)` は独立した構造の正準化を入力順で返す並列バッチAPIです。外側のResourceScopeは元の期限のまま自動継承し、独自スレッドには `ResourceContext::capture` / `enter` を使います。
 
 `canonical_in_group` は、群の軌道による動的分割と構造Refinerの精製・正確なトレース比較を単一の探索木で実行します。葉のラベルを右剰余類で正規化して、必ず指定群内の写像を返します。事前の安定化群探索と、その後の全剰余類列挙は行いません。`TupleRefiner` の重複位置パターンも正準コードに含まれます。
+
+### 構造を利用する経路（0.6.4）
+
+```rust
+use caylex::{Graph, SearchConfig, STRUCTURAL_CANONICAL_CODE_VERSION};
+
+// 6個のC5の非連結和：Aut = D5 wr S6、位数 10^6 * 6!。
+let edges: Vec<(u32, u32)> = (0..6)
+    .flat_map(|c| (0..5).map(move |v| (5 * c + v, 5 * c + (v + 1) % 5)))
+    .collect();
+let graph = Graph::new(vec![0; 30], &edges)?;
+let result = graph.analyze_structural(SearchConfig::default())?;
+assert_eq!(result.automorphisms.order().to_string(), "720000000");
+assert_eq!(result.structure.union_nodes, 1);
+assert_eq!(result.structure.largest_generic_search, 5);
+assert_eq!(STRUCTURAL_CANONICAL_CODE_VERSION, 1);
+```
+
+`Graph::analyze_structural` は、連結成分・補グラフの成分・双子頂点の類で再帰的に分解し、分解できない部分にだけ汎用探索を使います。同型な成分はwreath積、双子の類は対称群として組み立て、生成元は元の頂点上の置換として返します。各生成元が自己同型であることを検査し、BSGSは積公式の位数で認証します。どの規則が使われたかは `structure`（`StructureStats`）に入ります。分解できないグラフは `O(n+m)` の認識の後、全体を汎用探索します。`node_limit` は全ての汎用探索の合計に対する上限です。
+
+**構造的正準コードの互換性:** `analyze_structural` の `canonical_code` は `STRUCTURAL_CANONICAL_CODE_VERSION = 1` に従います。`analyze` の `CANONICAL_CODE_VERSION = 5` のコードとは代表元の選び方が異なり、互いに比較できません。同じAPIのコード同士では、等しいことと同型であることが同値です。`analyze` のコードと正準ラベルの規則は0.6.3から変わっていません。
+
+`Graph::isomorphism_to` は、節点数を `2n+64` に制限した直接のTransporter探索を先に行い、制限内に同型を見つけるか探索木を尽くせばそれを答えとします。制限に達した場合だけ両方の構造的正準形を比べます。返る写像は従来と異なる（同じく正しい）同型になることがあります。
+
+探索結果のBSGSは、探索が参照パス上で数えた正確な群位数で完全性を証明します（`PermutationGroup::with_base_and_exact_order`）。呼び出し側が証明した上界を使う `with_base_and_order_bound` も公開しています。上界は推定ではなく定理でなければなりません。デバッグビルドでは認証した鎖を完全なSchreier検査にかけます。
+
+`intersection` は一方が他方を含むとき、`normalizer` は `G` が `H` を正規化するとき、`centralizer` は両者の生成元が全て可換なとき、探索せずに答えを返します（`stats.early_exits == 1`、`nodes == 0`、`group_rebuilds == 0`）。`NormalizerRefiner` は正則初等可換群（階数2以上）に対し `PermutationGroup::regular_elementary_abelian_normalizer` で `AGL(d,p)` を構成します。`PermutationGroup::order_factorization` は各段の軌道長を分解して群位数の素因数分解を返し、`minimal_block_systems` は点安定化群の軌道ごとに一点だけを調べます。
 
 **部分群相対正準キーの互換性:** 相対正準化の選択規則は `(精製トレース, 構造コード)` となり、`RELATIVE_CANONICAL_CODE_VERSION = 2` です。従来の `canonical_in_group` で保存したキーは再生成してください。通常のグラフ正準化の `CANONICAL_CODE_VERSION = 5` は変わりません。相対正準化の群軌道精製は正準順序の一部なので、`dynamic_constraints:false` でも維持します。
 

@@ -1,0 +1,821 @@
+//! Automorphism groups and canonical forms from graph structure.
+//!
+//! The generic engine searches one tree for the whole graph. Here the graph is
+//! first decomposed along structure that every automorphism must respect, the
+//! group is assembled from the pieces by a product formula, and the generic
+//! search only ever sees the indecomposable pieces.
+//!
+//! Decomposition rules, applied recursively to a vertex-coloured graph `H`
+//! with at least two vertices:
+//!
+//! 1. **Union.** `H` is disconnected. Automorphisms permute the connected
+//!    components and map each component to an isomorphic one, so
+//!    `Aut(H) = prod_j Aut(C_j) wr Sym(m_j)` over the isomorphism classes
+//!    `C_j` with multiplicities `m_j`.
+//! 2. **Join.** The complement of `H` is disconnected. `Aut(H)` is the
+//!    automorphism group of the complement, and rule 1 applies to it. The
+//!    complement is never built: a co-component is handled as an induced
+//!    subgraph of `H`.
+//! 3. **Twins.** Two vertices of equal colour are twins when every third
+//!    vertex is adjacent to both or to neither. Being twins is an equivalence
+//!    relation preserved by automorphisms, each class is independent or a
+//!    clique, and any permutation inside a class is an automorphism. With `Q`
+//!    the quotient coloured by (vertex colour, class kind, class size),
+//!    `1 -> prod_i Sym(T_i) -> Aut(H) -> Aut(Q) -> 1` is exact and splits.
+//! 4. Otherwise the generic canonical search runs on `H`.
+//!
+//! Every vertex set met by the recursion is a module of the input graph (all
+//! outside vertices see it uniformly), so an automorphism of the induced
+//! piece extended by the identity is an automorphism of the whole graph.
+//!
+//! These are classical facts (wreath products of components go back to
+//! Jordan and Frucht; twin reduction and cotrees to Corneil, Lerchs and
+//! Stewart Burlingham). What this module adds is their exact connection to
+//! the engine: generators on the original vertices, each one checked, and a
+//! group order from the product formula that certifies the single BSGS.
+use crate::{Csr, Graph, SearchConfig, SearchStats};
+use caylex_backtrack::{Refiner, canonical_search};
+use caylex_bsgs::PermutationGroup;
+use caylex_core::{Error, GroupOrder, Result, resources::checkpoint};
+use caylex_permutation::Permutation;
+use std::time::Instant;
+
+/// Version of the canonical form produced by [`Graph::analyze_structural`].
+///
+/// Structural codes order the pieces of a decomposition by their own
+/// canonical codes. They are unrelated to the search-trace order behind
+/// `CANONICAL_CODE_VERSION`: codes of the two kinds must never be compared,
+/// and stored structural codes must be regenerated when this number changes.
+pub const STRUCTURAL_CANONICAL_CODE_VERSION: u32 = 1;
+
+/// Nested decompositions beyond this depth are handed to the generic search,
+/// keeping the recursion within a small, fixed amount of stack.
+const MAX_DEPTH: usize = 160;
+
+/// Which structure was recognised, and what it cost.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StructureStats {
+    /// Disconnected pieces split into connected components.
+    pub union_nodes: u64,
+    /// Pieces with a disconnected complement split into co-components.
+    pub join_nodes: u64,
+    /// Pieces whose twin classes were contracted.
+    pub twin_nodes: u64,
+    /// Vertices removed from all quotients by contracting twin classes.
+    pub twin_vertices_contracted: u64,
+    /// Components or co-components isomorphic to an earlier sibling.
+    pub isomorphic_copies: u64,
+    /// Generic canonical searches, each on an indecomposable piece.
+    pub generic_searches: u64,
+    /// Total number of vertices given to generic searches.
+    pub generic_vertices: u64,
+    /// Order of the largest piece given to a generic search.
+    pub largest_generic_search: usize,
+    /// Pieces sent to the generic search only because of the depth bound.
+    pub depth_fallbacks: u64,
+    /// Time in generic searches.
+    pub generic_ns: u64,
+    /// Time checking generators and building the certified BSGS.
+    pub group_ns: u64,
+    /// Remaining time: recognition, induced subgraphs, sorting and lifting.
+    pub recognition_ns: u64,
+}
+impl StructureStats {
+    /// True if at least one decomposition rule applied.
+    pub fn decomposed(&self) -> bool {
+        self.union_nodes + self.join_nodes + self.twin_nodes > 0
+    }
+}
+
+/// Result of [`Graph::analyze_structural`].
+#[derive(Clone, Debug)]
+pub struct StructuralGraphResult {
+    /// The full automorphism group, on the vertices of the input graph.
+    pub automorphisms: PermutationGroup,
+    /// Maps each vertex to its position in the structural canonical graph.
+    pub canonical_label: Permutation,
+    /// Certificate of the relabelled graph, in the same layout as
+    /// `GraphResult::canonical_code` but under
+    /// [`STRUCTURAL_CANONICAL_CODE_VERSION`].
+    pub canonical_code: Vec<u64>,
+    /// Counters summed over the generic searches.
+    pub stats: SearchStats,
+    pub structure: StructureStats,
+}
+
+/// A permutation given by its moved points only, as `(point, image)`.
+type Moves = Vec<(u32, u32)>;
+
+struct Part {
+    colors: Vec<u32>,
+    offsets: Vec<usize>,
+    neighbors: Vec<u32>,
+    /// Name of each local vertex in the enclosing coordinate space.
+    ids: Vec<u32>,
+}
+impl Part {
+    fn view(&self) -> View<'_> {
+        View {
+            colors: &self.colors,
+            offsets: &self.offsets,
+            neighbors: &self.neighbors,
+            ids: &self.ids,
+        }
+    }
+}
+#[derive(Clone, Copy)]
+struct View<'a> {
+    colors: &'a [u32],
+    offsets: &'a [usize],
+    neighbors: &'a [u32],
+    ids: &'a [u32],
+}
+impl<'a> View<'a> {
+    fn n(&self) -> usize {
+        self.colors.len()
+    }
+    fn row(&self, v: usize) -> &'a [u32] {
+        &self.neighbors[self.offsets[v]..self.offsets[v + 1]]
+    }
+}
+
+/// Canonical data of one piece, in the coordinates of `View::ids`.
+struct Canon {
+    /// The vertices in canonical order.
+    order: Vec<u32>,
+    /// Complete isomorphism invariant. Two pieces with equal codes are
+    /// isomorphic by the position-wise map between their orders.
+    code: Vec<u64>,
+    /// A base of the piece's automorphism group, and generators chosen to be
+    /// strong for it: the generators fixing a prefix of the base generate
+    /// that prefix's stabilizer. Strength only makes the final chain cheap
+    /// (its orbits are complete as soon as the generators are entered); the
+    /// certified order, not this property, establishes correctness.
+    base: Vec<u32>,
+    generators: Vec<Moves>,
+    group_order: GroupOrder,
+}
+
+const TAG_VERTEX: u64 = 0;
+const TAG_UNION: u64 = 1;
+const TAG_JOIN: u64 = 2;
+const TAG_TWINS: u64 = 3;
+const TAG_SEARCH: u64 = 4;
+
+fn connected_components(view: View<'_>) -> (usize, Vec<u32>) {
+    let n = view.n();
+    let mut label = vec![u32::MAX; n];
+    let mut stack = Vec::new();
+    let mut count = 0u32;
+    for start in 0..n {
+        if label[start] != u32::MAX {
+            continue;
+        }
+        label[start] = count;
+        stack.push(start);
+        while let Some(v) = stack.pop() {
+            for &w in view.row(v) {
+                if label[w as usize] == u32::MAX {
+                    label[w as usize] = count;
+                    stack.push(w as usize);
+                }
+            }
+        }
+        count += 1;
+    }
+    (count as usize, label)
+}
+
+/// Components of the complement in `O(n + m)`, without building it.
+///
+/// A vertex in a smallest co-component `A` is adjacent to all `n - |A| >= n/2`
+/// vertices outside it, so a maximum degree below `n / 2` proves that the
+/// complement is connected and the scan is skipped.
+fn complement_components(view: View<'_>) -> (usize, Vec<u32>) {
+    let n = view.n();
+    let max_degree = (0..n).map(|v| view.row(v).len()).max().unwrap_or(0);
+    if 2 * max_degree < n {
+        return (1, Vec::new());
+    }
+    let mut label = vec![u32::MAX; n];
+    let mut remaining: Vec<u32> = (0..n as u32).collect();
+    let mut adjacent = vec![false; n];
+    let mut stack = Vec::new();
+    let mut count = 0u32;
+    while let Some(start) = remaining.pop() {
+        label[start as usize] = count;
+        stack.push(start);
+        while let Some(u) = stack.pop() {
+            for &w in view.row(u as usize) {
+                adjacent[w as usize] = true;
+            }
+            // Unvisited non-neighbours of u are its neighbours in the
+            // complement. Vertices that stay are charged to an edge at u.
+            let mut i = 0;
+            while i < remaining.len() {
+                let w = remaining[i];
+                if adjacent[w as usize] {
+                    i += 1;
+                } else {
+                    label[w as usize] = count;
+                    stack.push(w);
+                    remaining.swap_remove(i);
+                }
+            }
+            for &w in view.row(u as usize) {
+                adjacent[w as usize] = false;
+            }
+        }
+        count += 1;
+    }
+    (count as usize, label)
+}
+
+/// Induced subgraphs on the classes of `label`. Local names are increasing in
+/// the parent's names, so adjacency rows stay sorted.
+fn induced(view: View<'_>, label: &[u32], count: usize) -> Vec<Part> {
+    let n = view.n();
+    let mut sizes = vec![0u32; count];
+    let mut local = vec![0u32; n];
+    for v in 0..n {
+        local[v] = sizes[label[v] as usize];
+        sizes[label[v] as usize] += 1;
+    }
+    let mut parts: Vec<Part> = sizes
+        .iter()
+        .map(|&size| Part {
+            colors: Vec::with_capacity(size as usize),
+            offsets: {
+                let mut offsets = Vec::with_capacity(size as usize + 1);
+                offsets.push(0);
+                offsets
+            },
+            neighbors: Vec::new(),
+            ids: Vec::with_capacity(size as usize),
+        })
+        .collect();
+    for v in 0..n {
+        let part = &mut parts[label[v] as usize];
+        part.ids.push(view.ids[v]);
+        part.colors.push(view.colors[v]);
+        for &w in view.row(v) {
+            if label[w as usize] == label[v] {
+                part.neighbors.push(local[w as usize]);
+            }
+        }
+        part.offsets.push(part.neighbors.len());
+    }
+    parts
+}
+
+fn mix(v: u32) -> u64 {
+    let mut z = (u64::from(v) + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+/// `N(u) \ {v} == N(v) \ {u}` for adjacent `u`, `v` (rows are sorted).
+fn closed_rows_equal(view: View<'_>, u: usize, v: usize) -> bool {
+    let (a, b) = (view.row(u), view.row(v));
+    if a.len() != b.len() || a.binary_search(&(v as u32)).is_err() {
+        return false;
+    }
+    let mut x = a.iter().filter(|&&w| w as usize != v);
+    let mut y = b.iter().filter(|&&w| w as usize != u);
+    loop {
+        match (x.next(), y.next()) {
+            (None, None) => return true,
+            (p, q) if p == q => {}
+            _ => return false,
+        }
+    }
+}
+
+const KIND_SINGLE: u32 = 0;
+const KIND_INDEPENDENT: u32 = 1;
+const KIND_CLIQUE: u32 = 2;
+
+/// Twin classes as `(representative of each vertex, kind of each vertex)`,
+/// or `None` if every class is a single vertex. The representative of a
+/// class is its smallest member.
+///
+/// Hashes only select candidates; every merge is decided by comparing the
+/// actual neighbourhoods, so a collision can cost time but never an answer.
+fn twin_classes(view: View<'_>) -> Option<(Vec<u32>, Vec<u32>)> {
+    let n = view.n();
+    let open: Vec<u64> = (0..n)
+        .map(|v| {
+            view.row(v)
+                .iter()
+                .fold(0u64, |sum, &w| sum.wrapping_add(mix(w)))
+        })
+        .collect();
+    let mut representative: Vec<u32> = (0..n as u32).collect();
+    let mut kind = vec![KIND_SINGLE; n];
+    let mut found = false;
+    let mut keys: Vec<(u32, usize, u64, u32)> = Vec::with_capacity(n);
+    let mut leaders: Vec<u32> = Vec::new();
+    for closed in [false, true] {
+        keys.clear();
+        for v in 0..n {
+            // A vertex with a non-adjacent twin has no adjacent twin.
+            if kind[v] != KIND_SINGLE {
+                continue;
+            }
+            let hash = if closed {
+                open[v].wrapping_add(mix(v as u32))
+            } else {
+                open[v]
+            };
+            keys.push((view.colors[v], view.row(v).len(), hash, v as u32));
+        }
+        keys.sort_unstable();
+        let mut start = 0;
+        while start < keys.len() {
+            let mut end = start + 1;
+            while end < keys.len()
+                && (keys[end].0, keys[end].1, keys[end].2)
+                    == (keys[start].0, keys[start].1, keys[start].2)
+            {
+                end += 1;
+            }
+            if end - start > 1 {
+                leaders.clear();
+                for &(_, _, _, v) in &keys[start..end] {
+                    let twin = leaders.iter().copied().find(|&u| {
+                        if closed {
+                            closed_rows_equal(view, u as usize, v as usize)
+                        } else {
+                            view.row(u as usize) == view.row(v as usize)
+                        }
+                    });
+                    if let Some(u) = twin {
+                        representative[v as usize] = u;
+                        let class_kind = if closed {
+                            KIND_CLIQUE
+                        } else {
+                            KIND_INDEPENDENT
+                        };
+                        kind[u as usize] = class_kind;
+                        kind[v as usize] = class_kind;
+                        found = true;
+                    } else {
+                        leaders.push(v);
+                    }
+                }
+            }
+            start = end;
+        }
+    }
+    found.then_some((representative, kind))
+}
+
+fn multiply_factorial(order: &mut GroupOrder, m: usize) {
+    for i in 2..=m {
+        order.multiply(i as u32);
+    }
+}
+
+struct Engine {
+    config: SearchConfig,
+    stats: SearchStats,
+    structure: StructureStats,
+}
+impl Engine {
+    fn canon(
+        &mut self,
+        view: View<'_>,
+        whole: Option<&Graph>,
+        depth: usize,
+        known_biconnected: bool,
+    ) -> Result<Canon> {
+        checkpoint()?;
+        let n = view.n();
+        if n == 0 {
+            return Ok(Canon {
+                order: vec![],
+                code: vec![TAG_VERTEX],
+                base: vec![],
+                generators: vec![],
+                group_order: GroupOrder::one(),
+            });
+        }
+        if n == 1 {
+            return Ok(Canon {
+                order: vec![view.ids[0]],
+                code: vec![TAG_VERTEX, u64::from(view.colors[0])],
+                base: vec![],
+                generators: vec![],
+                group_order: GroupOrder::one(),
+            });
+        }
+        if depth >= MAX_DEPTH {
+            self.structure.depth_fallbacks += 1;
+            return self.search(view, whole);
+        }
+        if !known_biconnected {
+            let (count, label) = connected_components(view);
+            if count > 1 {
+                self.structure.union_nodes += 1;
+                return self.pieces(view, &label, count, TAG_UNION, depth);
+            }
+            let (count, label) = complement_components(view);
+            if count > 1 {
+                self.structure.join_nodes += 1;
+                return self.pieces(view, &label, count, TAG_JOIN, depth);
+            }
+        }
+        if let Some((representative, kind)) = twin_classes(view) {
+            return self.twins(view, &representative, &kind, depth);
+        }
+        self.search(view, whole)
+    }
+
+    /// Rules 1 and 2. The pieces are pairwise fully non-adjacent (union) or
+    /// fully adjacent (join); both are preserved by any bijection between
+    /// isomorphic pieces.
+    fn pieces(
+        &mut self,
+        view: View<'_>,
+        label: &[u32],
+        count: usize,
+        tag: u64,
+        depth: usize,
+    ) -> Result<Canon> {
+        let parts = induced(view, label, count);
+        let mut children = Vec::with_capacity(count);
+        for part in &parts {
+            // A component is connected and a co-component is co-connected,
+            // but neither is known to be both.
+            children.push(self.canon(part.view(), None, depth + 1, false)?);
+        }
+        drop(parts);
+        let mut sorted: Vec<usize> = (0..count).collect();
+        sorted.sort_by(|&a, &b| children[a].code.cmp(&children[b].code));
+        let mut order = Vec::with_capacity(view.n());
+        let mut code = vec![tag, count as u64];
+        let mut base = Vec::new();
+        let mut generators = Vec::new();
+        let mut group_order = GroupOrder::one();
+        let mut start = 0;
+        while start < count {
+            checkpoint()?;
+            let mut end = start + 1;
+            while end < count && children[sorted[end]].code == children[sorted[start]].code {
+                end += 1;
+            }
+            // Strong generators for the base "copy after copy": once the
+            // copies before copy i are fixed pointwise, what remains is
+            // Aut(copy i) and the wreath product of the later copies. The
+            // swaps of later adjacent copies carry the first base point of
+            // copy i through all of them, and copy i's own strong generators
+            // serve its remaining base points.
+            for i in start..end {
+                let child = &mut children[sorted[i]];
+                if child.base.is_empty() && i + 1 < end {
+                    // A rigid copy still has to witness its swap.
+                    child.base.push(child.order[0]);
+                }
+                base.append(&mut child.base);
+                generators.append(&mut child.generators);
+                let child = &children[sorted[i]];
+                order.extend_from_slice(&child.order);
+                code.push(child.code.len() as u64);
+                code.extend_from_slice(&child.code);
+                group_order.multiply_order(&child.group_order);
+                if i + 1 < end {
+                    // Equal codes: the position-wise map is an isomorphism.
+                    let next = &children[sorted[i + 1]];
+                    let mut swap = Vec::with_capacity(2 * child.order.len());
+                    for (&a, &b) in child.order.iter().zip(&next.order) {
+                        swap.push((a, b));
+                        swap.push((b, a));
+                    }
+                    generators.push(swap);
+                }
+            }
+            multiply_factorial(&mut group_order, end - start);
+            self.structure.isomorphic_copies += (end - start - 1) as u64;
+            start = end;
+        }
+        Ok(Canon {
+            order,
+            code,
+            base,
+            generators,
+            group_order,
+        })
+    }
+
+    /// Rule 3: contract every twin class and canonise the coloured quotient.
+    fn twins(
+        &mut self,
+        view: View<'_>,
+        representative: &[u32],
+        kind: &[u32],
+        depth: usize,
+    ) -> Result<Canon> {
+        let n = view.n();
+        // Classes are numbered by their smallest member.
+        let mut class = vec![u32::MAX; n];
+        let mut members: Vec<Vec<u32>> = Vec::new();
+        for v in 0..n {
+            let leader = representative[v] as usize;
+            if leader == v {
+                class[v] = members.len() as u32;
+                members.push(vec![v as u32]);
+            } else {
+                class[v] = class[leader];
+                members[class[leader] as usize].push(v as u32);
+            }
+        }
+        let k = members.len();
+        self.structure.twin_nodes += 1;
+        self.structure.twin_vertices_contracted += (n - k) as u64;
+        // A quotient vertex remembers everything automorphisms must preserve
+        // about its class: vertex colour, independent or clique, and size.
+        let signature = |c: usize| {
+            let leader = members[c][0] as usize;
+            (view.colors[leader], kind[leader], members[c].len() as u32)
+        };
+        let mut table: Vec<(u32, u32, u32)> = (0..k).map(signature).collect();
+        table.sort_unstable();
+        table.dedup();
+        let mut quotient = Part {
+            colors: Vec::with_capacity(k),
+            offsets: Vec::with_capacity(k + 1),
+            neighbors: Vec::new(),
+            ids: (0..k as u32).collect(),
+        };
+        quotient.offsets.push(0);
+        for (c, list) in members.iter().enumerate() {
+            checkpoint()?;
+            quotient
+                .colors
+                .push(table.binary_search(&signature(c)).expect("present") as u32);
+            let first = quotient.neighbors.len();
+            for &w in view.row(list[0] as usize) {
+                let d = class[w as usize];
+                if d as usize != c {
+                    quotient.neighbors.push(d);
+                }
+            }
+            quotient.neighbors[first..].sort_unstable();
+            let mut write = first;
+            for read in first..quotient.neighbors.len() {
+                if write == first || quotient.neighbors[write - 1] != quotient.neighbors[read] {
+                    quotient.neighbors[write] = quotient.neighbors[read];
+                    write += 1;
+                }
+            }
+            quotient.neighbors.truncate(write);
+            quotient.offsets.push(write);
+        }
+        // Contracting modules keeps the graph and its complement connected.
+        let inner = self.canon(quotient.view(), None, depth + 1, true)?;
+        let mut order = Vec::with_capacity(n);
+        for &c in &inner.order {
+            order.extend(members[c as usize].iter().map(|&v| view.ids[v as usize]));
+        }
+        let mut code = vec![TAG_TWINS, table.len() as u64];
+        for &(color, class_kind, size) in &table {
+            code.extend([u64::from(color), u64::from(class_kind), u64::from(size)]);
+        }
+        code.extend_from_slice(&inner.code);
+        let mut group_order = inner.group_order;
+        let mut generators = Vec::with_capacity(inner.generators.len() + n - k);
+        // Lift a quotient automorphism class by class. Equal quotient colours
+        // mean equal size, kind and vertex colour, so any bijection works.
+        for moves in &inner.generators {
+            let mut lifted = Vec::new();
+            for &(a, b) in moves {
+                let (from, to) = (&members[a as usize], &members[b as usize]);
+                lifted.extend(
+                    from.iter()
+                        .zip(to)
+                        .map(|(&x, &y)| (view.ids[x as usize], view.ids[y as usize])),
+                );
+            }
+            generators.push(lifted);
+        }
+        // The group is N x| L with N the product of the Sym(T_c) and L the
+        // lifts, which act on first members exactly as Aut(Q) acts on classes.
+        // Base: the first members of the quotient's base classes, then the
+        // remaining members of every class (all but one). An element fixing a
+        // first member f_c is n*l with l fixing c, so lifted strong generators
+        // of Aut(Q) and adjacent transpositions are strong for this base.
+        let mut in_quotient_base = vec![false; k];
+        let mut base = Vec::with_capacity(inner.base.len() + n - k);
+        for &c in &inner.base {
+            in_quotient_base[c as usize] = true;
+            base.push(view.ids[members[c as usize][0] as usize]);
+        }
+        for (c, list) in members.iter().enumerate() {
+            multiply_factorial(&mut group_order, list.len());
+            let skip = usize::from(in_quotient_base[c]);
+            if list.len() > 1 {
+                base.extend(
+                    list[skip..list.len() - 1]
+                        .iter()
+                        .map(|&v| view.ids[v as usize]),
+                );
+            }
+            for pair in list.windows(2) {
+                let (x, y) = (view.ids[pair[0] as usize], view.ids[pair[1] as usize]);
+                generators.push(vec![(x, y), (y, x)]);
+            }
+        }
+        Ok(Canon {
+            order,
+            code,
+            base,
+            generators,
+            group_order,
+        })
+    }
+
+    /// Rule 4: the generic search, with no BSGS for the piece.
+    fn search(&mut self, view: View<'_>, whole: Option<&Graph>) -> Result<Canon> {
+        let n = view.n();
+        let built;
+        let graph = match whole {
+            Some(graph) => graph,
+            None => {
+                built = Graph {
+                    colors: view.colors.to_vec(),
+                    adjacency: Csr {
+                        offsets: view.offsets.to_vec(),
+                        neighbors: view.neighbors.to_vec(),
+                    },
+                };
+                &built
+            }
+        };
+        let started = Instant::now();
+        // One node budget for the whole analysis.
+        let config = SearchConfig {
+            node_limit: self.config.node_limit.saturating_sub(self.stats.nodes),
+            ..self.config
+        };
+        let refiners: [&dyn Refiner; 1] = [graph];
+        let raw = canonical_search(n, &refiners, config)?;
+        self.structure.generic_ns += started.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64;
+        self.structure.generic_searches += 1;
+        self.structure.generic_vertices += n as u64;
+        self.structure.largest_generic_search = self.structure.largest_generic_search.max(n);
+        let s = &raw.stats;
+        self.stats.nodes += s.nodes;
+        self.stats.leaves += s.leaves;
+        self.stats.refinement_splits += s.refinement_splits;
+        self.stats.orbit_pruned += s.orbit_pruned;
+        self.stats.trace_pruned += s.trace_pruned;
+        self.stats.orbit_updates += s.orbit_updates;
+        self.stats.prefix_closure_products += s.prefix_closure_products;
+        self.stats.rejected_leaves += s.rejected_leaves;
+        self.stats.refinement_calls += s.refinement_calls;
+        self.stats.touched_cells += s.touched_cells;
+        self.stats.coset_returns += s.coset_returns;
+        self.stats.splitter_visits += s.splitter_visits;
+        self.stats.peak_memory_bytes = self.stats.peak_memory_bytes.max(s.peak_memory_bytes);
+        let mut code = Vec::with_capacity(raw.canonical_code.len() + 1);
+        code.push(TAG_SEARCH);
+        code.extend_from_slice(&raw.canonical_code);
+        Ok(Canon {
+            order: raw
+                .canonical_order
+                .iter()
+                .map(|&v| view.ids[v as usize])
+                .collect(),
+            code,
+            // Generators found below the reference node of depth d fix the
+            // first d reference points, which usually makes them strong.
+            base: raw
+                .rbase
+                .points
+                .iter()
+                .map(|&v| view.ids[v as usize])
+                .collect(),
+            generators: raw
+                .generators
+                .iter()
+                .map(|p| {
+                    p.images()
+                        .iter()
+                        .enumerate()
+                        .filter(|&(v, &image)| v != image as usize)
+                        .map(|(v, &image)| (view.ids[v], view.ids[image as usize]))
+                        .collect()
+                })
+                .collect(),
+            group_order: raw.order.expect("canonical search reports its order"),
+        })
+    }
+}
+
+impl Graph {
+    /// The full automorphism group and a canonical form, computed from the
+    /// structure of the graph wherever possible.
+    ///
+    /// Connected components, components of the complement and twin classes
+    /// are split off recursively; the generic search of [`Graph::analyze`]
+    /// runs only on pieces that none of these rules decomposes, and a graph
+    /// without such structure is searched whole after `O(n + m)` recognition.
+    ///
+    /// The returned group equals `analyze(..).automorphisms` as a group. Each
+    /// generator is checked to be an automorphism, and the BSGS is certified
+    /// by the order from the product formula; a mismatch is an error. The
+    /// canonical code follows [`STRUCTURAL_CANONICAL_CODE_VERSION`], not
+    /// `CANONICAL_CODE_VERSION`: two graphs are isomorphic iff their
+    /// structural codes are equal, and then
+    /// `a.canonical_label.compose(&b.canonical_label.inverse())` is an
+    /// isomorphism, but structural and search codes are not comparable.
+    ///
+    /// `config.node_limit` bounds the total over all generic searches.
+    pub fn analyze_structural(&self, config: SearchConfig) -> Result<StructuralGraphResult> {
+        let scope = caylex_core::ResourceScope::enter(config.resource_limits())?;
+        let n = self.degree();
+        let ids: Vec<u32> = (0..n as u32).collect();
+        let mut engine = Engine {
+            config,
+            stats: SearchStats::default(),
+            structure: StructureStats::default(),
+        };
+        let canon = engine.canon(
+            View {
+                colors: &self.colors,
+                offsets: &self.adjacency.offsets,
+                neighbors: &self.adjacency.neighbors,
+                ids: &ids,
+            },
+            Some(self),
+            0,
+            false,
+        )?;
+        let group_started = Instant::now();
+        let mut images = ids;
+        let mut generators = Vec::with_capacity(canon.generators.len());
+        for moves in &canon.generators {
+            checkpoint()?;
+            for &(from, to) in moves {
+                images[from as usize] = to;
+            }
+            // Only edges at moved vertices can change. Equal degrees turn the
+            // injective map of each neighbourhood into a bijection.
+            let automorphism = moves.iter().all(|&(from, to)| {
+                self.colors[from as usize] == self.colors[to as usize]
+                    && self.adjacency.row(from).len() == self.adjacency.row(to).len()
+                    && self
+                        .adjacency
+                        .row(from)
+                        .iter()
+                        .all(|&w| self.adjacency.adjacent(to, images[w as usize]))
+            });
+            // `Permutation::new` rejects anything that is not a bijection.
+            let permutation = Permutation::new(images.clone());
+            for &(from, _) in moves {
+                images[from as usize] = from;
+            }
+            match permutation {
+                Ok(p) if automorphism => generators.push(p),
+                _ => {
+                    return Err(Error::Verification(
+                        "structural generator is not an automorphism".into(),
+                    ));
+                }
+            }
+        }
+        let automorphisms = PermutationGroup::with_base_and_exact_order(
+            n,
+            generators,
+            &canon.base,
+            Some(&canon.group_order),
+        )?;
+        let mut label = images;
+        for (position, &v) in canon.order.iter().enumerate() {
+            label[v as usize] = position as u32;
+        }
+        let canonical_label = Permutation::new(label)?;
+        let mut canonical_code = Vec::new();
+        self.certificate(&canon.order, &mut canonical_code);
+        checkpoint()?;
+        let mut stats = engine.stats;
+        let mut structure = engine.structure;
+        stats.group_rebuilds = 1;
+        stats.peak_memory_bytes = stats
+            .peak_memory_bytes
+            .max(self.storage_bytes_lower_bound() + automorphisms.storage_bytes_lower_bound());
+        stats.elapsed_ns = scope.elapsed_ns();
+        structure.group_ns = group_started.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64;
+        structure.recognition_ns = stats
+            .elapsed_ns
+            .saturating_sub(structure.generic_ns + structure.group_ns);
+        Ok(StructuralGraphResult {
+            automorphisms,
+            canonical_label,
+            canonical_code,
+            stats,
+            structure,
+        })
+    }
+}

@@ -22,7 +22,8 @@ pub use caylex_core::{
 };
 pub use caylex_graph::{
     CANONICAL_CODE_VERSION, ColoredDigraph, ColoredDigraphTransporter, Graph, GraphResult,
-    GraphTransporter, SearchConfig, SearchStats, analyze_parallel,
+    GraphTransporter, STRUCTURAL_CANONICAL_CODE_VERSION, SearchConfig, SearchStats,
+    StructuralGraphResult, StructureStats, analyze_parallel,
 };
 pub use caylex_permutation::Permutation;
 pub use caylex_realization as realization;

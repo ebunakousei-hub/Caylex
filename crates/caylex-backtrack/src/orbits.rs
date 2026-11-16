@@ -9,6 +9,8 @@ pub(crate) struct OrbitPartition {
     tail: Vec<usize>,
     size: Vec<usize>,
     searched: Vec<u32>,
+    /// Orbits containing a searched point whose subtree held a group element.
+    found: Vec<u32>,
     epoch: u32,
     merged: bool,
     pub processed: usize,
@@ -22,6 +24,7 @@ impl OrbitPartition {
             tail: (0..n).collect(),
             size: vec![1; n],
             searched: vec![0; n],
+            found: vec![0; n],
             epoch: 1,
             merged: false,
             processed: 0,
@@ -35,6 +38,7 @@ impl OrbitPartition {
             self.epoch = epoch;
         } else {
             self.searched.fill(0);
+            self.found.fill(0);
             self.epoch = 1;
         }
         if !self.merged {
@@ -70,6 +74,9 @@ impl OrbitPartition {
         if self.searched[b] == self.epoch {
             self.searched[a] = self.epoch;
         }
+        if self.found[b] == self.epoch {
+            self.found[a] = self.epoch;
+        }
     }
     pub fn union_permutation(&mut self, p: &Permutation) {
         for (i, &x) in p.images().iter().enumerate() {
@@ -91,6 +98,16 @@ impl OrbitPartition {
     pub fn mark_searched(&mut self, point: u32) {
         let root = self.label[point as usize];
         self.searched[root] = self.epoch;
+    }
+    /// Record that the searched subtree below `point` contained an element of
+    /// the solution group. Orbits here come from a subgroup of the prefix
+    /// stabilizer, so the flag is shared by the whole orbit.
+    pub fn mark_found(&mut self, point: u32) {
+        let root = self.label[point as usize];
+        self.found[root] = self.epoch;
+    }
+    pub fn is_found(&self, point: u32) -> bool {
+        self.found[self.label[point as usize]] == self.epoch
     }
 }
 

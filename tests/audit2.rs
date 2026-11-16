@@ -126,6 +126,29 @@ fn regular_cyclic_normalizer_uses_partial_orbital_constraints() {
     )
     .unwrap();
     assert_eq!(result.group.order().to_u128(), Some(84));
+    // Sym(14) contains the whole holomorph, which is now returned directly.
+    assert_eq!(result.stats.early_exits, 1);
+    result.group.verify().unwrap();
+    // Alt(14) does not (the 14-cycle is odd), so the search with the partial
+    // orbital constraints still runs and finds the index-2 subgroup.
+    let alternating = PermutationGroup::new(
+        n,
+        (2..n as u32)
+            .map(|k| Permutation::from_cycles(n, &[&[0, 1, k]]).unwrap())
+            .collect(),
+    )
+    .unwrap();
+    let result = normalizer(
+        &alternating,
+        &h,
+        SearchConfig {
+            node_limit: 3000,
+            ..SearchConfig::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(result.group.order().to_u128(), Some(42));
+    assert_eq!(result.stats.early_exits, 0);
     assert!(result.stats.refinement_splits > 0);
     assert!(result.rbase.points.len() <= 3);
     result.group.verify().unwrap();

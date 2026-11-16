@@ -520,7 +520,13 @@ pub struct NormalizerRefiner<'a> {
 }
 impl<'a> NormalizerRefiner<'a> {
     pub fn new(group: &'a PermutationGroup) -> Self {
-        let regular_normalizer = group.regular_cyclic_normalizer().ok().flatten();
+        // Regular cyclic and regular elementary abelian groups have an
+        // explicitly known normalizer in Sym(n) (the holomorph; AGL(d,p)).
+        let regular_normalizer = group
+            .regular_cyclic_normalizer()
+            .ok()
+            .flatten()
+            .or_else(|| group.regular_elementary_abelian_normalizer().ok().flatten());
         let orbitals = if regular_normalizer.is_none() {
             OrbitalRelation::new(group)
         } else {
@@ -1080,7 +1086,12 @@ impl<'a> SearchProblem<'a> {
     pub fn subgroup(&self, config: SearchConfig) -> Result<SubgroupResult> {
         let scope = caylex_core::ResourceScope::enter(config.resource_limits())?;
         let raw = subgroup_search(self.degree, &self.refiners, config)?;
-        let group = PermutationGroup::with_base(self.degree, raw.generators, &raw.rbase.points)?;
+        let group = PermutationGroup::with_base_and_exact_order(
+            self.degree,
+            raw.generators,
+            &raw.rbase.points,
+            raw.order.as_ref(),
+        )?;
         let mut stats = raw.stats;
         stats.group_rebuilds = 1;
         caylex_core::resources::checkpoint()?;
@@ -1100,12 +1111,53 @@ impl<'a> SearchProblem<'a> {
         })
     }
 }
+/// A result that needed no search. The reference base is the group's own.
+fn without_search(
+    group: &PermutationGroup,
+    scope: &caylex_core::ResourceScope,
+) -> Result<SubgroupResult> {
+    caylex_core::resources::checkpoint()?;
+    Ok(SubgroupResult {
+        group: group.clone(),
+        stats: SearchStats {
+            early_exits: 1,
+            elapsed_ns: scope.elapsed_ns(),
+            ..SearchStats::default()
+        },
+        rbase: RBase {
+            points: group.base().to_vec(),
+            order: (0..group.degree() as u32).collect(),
+            trace: Vec::new(),
+            partitions: Vec::new(),
+        },
+    })
+}
+fn same_degree(g: &PermutationGroup, h: &PermutationGroup) -> Result<()> {
+    if g.degree() != h.degree() {
+        return Err(Error::DegreeMismatch {
+            expected: g.degree(),
+            actual: h.degree(),
+        });
+    }
+    Ok(())
+}
+/// `G ∩ H`. If one group contains the other (decided exactly by sifting its
+/// generators through the other's chain), the smaller group is the answer.
 pub fn intersection(
     g: &PermutationGroup,
     h: &PermutationGroup,
     config: SearchConfig,
 ) -> Result<SubgroupResult> {
-    let _scope = caylex_core::ResourceScope::enter(config.resource_limits())?;
+    let scope = caylex_core::ResourceScope::enter(config.resource_limits())?;
+    same_degree(g, h)?;
+    // Lagrange: containment needs the order to divide; comparing is enough
+    // to skip the hopeless direction.
+    if h.order() <= g.order() && h.is_subgroup_of(g)? {
+        return without_search(h, &scope);
+    }
+    if g.order() <= h.order() && g.is_subgroup_of(h)? {
+        return without_search(g, &scope);
+    }
     let a = GroupRefiner::new(g);
     let b = GroupRefiner::new(h);
     SearchProblem::new(g.degree())
@@ -1113,12 +1165,24 @@ pub fn intersection(
         .with_refiner(&b)?
         .subgroup(config)
 }
+/// `C_G(H)`. `G` centralizes `H` iff every generator of `G` commutes with
+/// every generator of `H`; then the centralizer is `G` itself.
 pub fn centralizer(
     g: &PermutationGroup,
     h: &PermutationGroup,
     config: SearchConfig,
 ) -> Result<SubgroupResult> {
-    let _scope = caylex_core::ResourceScope::enter(config.resource_limits())?;
+    let scope = caylex_core::ResourceScope::enter(config.resource_limits())?;
+    same_degree(g, h)?;
+    let commute = |x: &Permutation, y: &Permutation| {
+        let (x, y) = (x.images(), y.images());
+        (0..x.len()).all(|v| y[x[v] as usize] == x[y[v] as usize])
+    };
+    if g.generators()
+        .all(|x| h.generators().all(|y| commute(x, y)))
+    {
+        return without_search(g, &scope);
+    }
     let a = GroupRefiner::new(g);
     let b = CentralizerRefiner::new(h)?;
     SearchProblem::new(g.degree())
@@ -1129,14 +1193,37 @@ pub fn centralizer(
 pub fn center(g: &PermutationGroup, config: SearchConfig) -> Result<SubgroupResult> {
     centralizer(g, g, config)
 }
+/// `N_G(H)`. `G` normalizes `H` iff every generator of `G` conjugates every
+/// generator of `H` into `H` (conjugation preserves the finite order, so
+/// inclusion is equality); then the normalizer is `G` itself.
 pub fn normalizer(
     g: &PermutationGroup,
     h: &PermutationGroup,
     config: SearchConfig,
 ) -> Result<SubgroupResult> {
-    let _scope = caylex_core::ResourceScope::enter(config.resource_limits())?;
+    let scope = caylex_core::ResourceScope::enter(config.resource_limits())?;
+    same_degree(g, h)?;
+    let mut workspace = MembershipWorkspace::default();
+    let mut normalized = true;
+    for x in g.generators() {
+        caylex_core::resources::checkpoint()?;
+        if !normalizes(h, x, &mut workspace) {
+            normalized = false;
+            break;
+        }
+    }
+    if normalized {
+        return without_search(g, &scope);
+    }
     let a = GroupRefiner::new(g);
     let b = NormalizerRefiner::new(h);
+    // N_G(H) = G ∩ N_Sym(H). When the full normalizer is known explicitly
+    // and lies in G, it is the answer; otherwise the search below intersects.
+    if let Some(full) = &b.regular_normalizer {
+        if full.order() <= g.order() && full.is_subgroup_of(g)? {
+            return without_search(full, &scope);
+        }
+    }
     SearchProblem::new(g.degree())
         .with_refiner(&a)?
         .with_refiner(&b)?
@@ -1240,7 +1327,12 @@ pub fn canonical_in_group(
     }
     let in_group = GroupRefiner::new(g);
     let raw = canonical_search(n, &[&in_group, refiner], config)?;
-    let stabilizer = PermutationGroup::with_base(n, raw.generators, &raw.rbase.points)?;
+    let stabilizer = PermutationGroup::with_base_and_exact_order(
+        n,
+        raw.generators,
+        &raw.rbase.points,
+        raw.order.as_ref(),
+    )?;
     let mut stats = raw.stats;
     stats.group_rebuilds += 1;
     let (canonical_label, canonical_code) = if stabilizer.order() == g.order() {

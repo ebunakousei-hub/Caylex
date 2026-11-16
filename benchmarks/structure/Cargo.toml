@@ -1,0 +1,26 @@
+[workspace]
+
+[package]
+name = "caylex-structure"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[features]
+allocation-counting = []
+new-api = []
+
+[dependencies]
+caylex = { path = "../.." }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_System_ProcessStatus"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+
+[[bin]]
+name = "caylex-structure"
+path = "main.rs"

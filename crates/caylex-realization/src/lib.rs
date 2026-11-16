@@ -90,7 +90,11 @@ pub fn analyze_native(
 ) -> Result<Analysis> {
     let _scope = caylex_core::ResourceScope::enter(config.resource_limits())?;
     ensure!((1..=7).contains(&probe.k), "probe order must be in 1..=7");
-    let automorphisms = from_native_graph(host)?.analyze(config)?.automorphisms;
+    // Only the group is needed: disconnected hosts, joins and twin classes
+    // are assembled structurally instead of searched.
+    let automorphisms = from_native_graph(host)?
+        .analyze_structural(config)?
+        .automorphisms;
     analyze_with_automorphisms(probe, host, &automorphisms, config)
 }
 
@@ -312,7 +316,9 @@ pub fn analyze_family(
         family.probes.iter().all(|p| (1..=7).contains(&p.k)),
         "probe order must be in 1..=7"
     );
-    let group = from_native_graph(host)?.analyze(config)?.automorphisms;
+    let group = from_native_graph(host)?
+        .analyze_structural(config)?
+        .automorphisms;
     let per = family
         .probes
         .iter()

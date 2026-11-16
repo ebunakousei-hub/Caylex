@@ -1,6 +1,8 @@
 //! CSR graph refiners for the common partition/trace/orbit search engine.
 mod colored;
+mod structural;
 pub use colored::{ColoredDigraph, ColoredDigraphTransporter};
+pub use structural::{STRUCTURAL_CANONICAL_CODE_VERSION, StructuralGraphResult, StructureStats};
 pub const CANONICAL_CODE_VERSION: u32 = 5;
 use caylex_backtrack::{Partition, RefinementContext, Refiner, Side};
 pub use caylex_backtrack::{RBase, SearchConfig, SearchStats};
@@ -321,8 +323,35 @@ impl Graph {
             return Ok(None);
         }
         let _scope = caylex_core::ResourceScope::enter(config.resource_limits())?;
-        let left = self.analyze(config)?;
-        let right = other.analyze(config)?;
+        // Deciding isomorphism needs no canonical form. One transporter
+        // search either finds an isomorphism (checked exactly at its leaf) or
+        // exhausts its tree, which proves there is none. It does not know the
+        // automorphisms of either graph, so symmetric non-isomorphic pairs
+        // can make it large: it gets a linear node budget, and only an
+        // exhausted or successful search is ever used as an answer.
+        let n = self.degree();
+        let budget = config.node_limit.min(2 * n as u64 + 64);
+        let transporter = GraphTransporter {
+            left: self,
+            right: other,
+        };
+        let refiners: [&dyn Refiner; 1] = [&transporter];
+        match caylex_backtrack::transporter_search(
+            n,
+            &refiners,
+            SearchConfig {
+                node_limit: budget,
+                ..config
+            },
+        ) {
+            Ok(raw) => return Ok(raw.representative),
+            Err(Error::SearchLimit { .. }) if budget < config.node_limit => {}
+            Err(error) => return Err(error),
+        }
+        // Canonical forms use each graph's own symmetry. Both codes come from
+        // the same structural rule, and they never leave this function.
+        let left = self.analyze_structural(config)?;
+        let right = other.analyze_structural(config)?;
         if left.canonical_code != right.canonical_code {
             return Ok(None);
         }
@@ -439,8 +468,15 @@ fn analyze_seeded(
     let scope = caylex_core::ResourceScope::enter(config.resource_limits())?;
     let raw =
         caylex_backtrack::canonical_search_with_generators(degree, &[refiner], config, seeds)?;
-    // One BSGS construction, after the search. The first branch supplies its base.
-    let automorphisms = PermutationGroup::with_base(degree, raw.generators, &raw.rbase.points)?;
+    // One BSGS construction, after the search. The first branch supplies its
+    // base, and the search's exact order certifies the chain without
+    // examining the remaining Schreier relations.
+    let automorphisms = PermutationGroup::with_base_and_exact_order(
+        degree,
+        raw.generators,
+        &raw.rbase.points,
+        raw.order.as_ref(),
+    )?;
     let mut images = vec![0; degree];
     for (i, &v) in raw.canonical_order.iter().enumerate() {
         images[v as usize] = i as u32;

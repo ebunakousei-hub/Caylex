@@ -63,7 +63,9 @@ fn composed_group_constraints_match_independent_enumeration() {
             let common: HashSet<_> = elements.intersection(&h_elements).cloned().collect();
             let result = intersection(&g, &h, SearchConfig::default()).unwrap();
             check(&result.group, &all, &common);
-            assert_eq!(result.stats.group_rebuilds, 1);
+            // Exactly one of: a searched result with its single BSGS
+            // construction, or a containment proved without any search.
+            assert_eq!(result.stats.group_rebuilds + result.stats.early_exits, 1);
             let center: HashSet<_> = elements
                 .iter()
                 .filter(|p| {
