@@ -22,7 +22,15 @@
 //!    clique, and any permutation inside a class is an automorphism. With `Q`
 //!    the quotient coloured by (vertex colour, class kind, class size),
 //!    `1 -> prod_i Sym(T_i) -> Aut(H) -> Aut(Q) -> 1` is exact and splits.
-//! 4. Otherwise the generic canonical search runs on `H`.
+//! 4. **Modules** (0.6.6). Otherwise `H` and its complement are connected and
+//!    `H` is twin-free, so its maximal strong modules partition the vertices
+//!    and the quotient on them is prime. When colour refinement does not
+//!    already make the partition discrete, the modules are found by
+//!    partition refinement (see `modules`), each is analysed recursively,
+//!    and `Aut(H) = (prod Aut(M_i)) x| Aut(Q)` with `Q` the prime quotient
+//!    coloured by the canonical codes of the modules.
+//! 5. Otherwise (`H` is prime, or its refinement is discrete) the generic
+//!    canonical search runs on `H`.
 //!
 //! Every vertex set met by the recursion is a module of the input graph (all
 //! outside vertices see it uniformly), so an automorphism of the induced
@@ -33,8 +41,11 @@
 //! Stewart Burlingham). What this module adds is their exact connection to
 //! the engine: generators on the original vertices, each one checked, and a
 //! group order from the product formula that certifies the single BSGS.
+mod digraph;
+mod modules;
+
 use crate::{Csr, Graph, SearchConfig, SearchStats};
-use caylex_backtrack::{Refiner, canonical_search};
+use caylex_backtrack::{RawSearchResult, Refiner, canonical_search};
 use caylex_bsgs::PermutationGroup;
 use caylex_core::{Error, GroupOrder, Result, resources::checkpoint};
 use caylex_permutation::Permutation;
@@ -52,12 +63,18 @@ use std::time::Instant;
 /// no longer count towards the depth bound, so such graphs decompose further.
 /// A version-1 code computed with `depth_fallbacks == 0` is equal to the
 /// version-2 code of the same graph.
-pub const STRUCTURAL_CANONICAL_CODE_VERSION: u32 = 2;
+///
+/// Version 3 (0.6.6) adds the substitution of maximal strong modules at
+/// prime nodes. It differs from version 2 only for graphs whose version-3
+/// analysis reports `module_nodes > 0`; every other graph has the same code
+/// in both versions. Coloured digraphs have structural codes of their own
+/// kind under the same number.
+pub const STRUCTURAL_CANONICAL_CODE_VERSION: u32 = 3;
 
 /// Nested decompositions beyond this depth are handed to the generic search,
 /// keeping the recursion within a small, fixed amount of stack. Peeled chains
 /// of isolated and dominating vertices are iterative and do not count.
-const MAX_DEPTH: usize = 160;
+pub(crate) const MAX_DEPTH: usize = 160;
 
 /// Which structure was recognised, and what it cost.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -85,6 +102,11 @@ pub struct StructureStats {
     /// vertices, without building an induced subgraph (also counted in
     /// `union_nodes` / `join_nodes`).
     pub peeled_nodes: u64,
+    /// Prime nodes whose maximal strong modules were substituted (modules
+    /// that are not twin classes; 0.6.6).
+    pub module_nodes: u64,
+    /// Vertices removed from quotients by contracting those modules.
+    pub module_vertices_contracted: u64,
     /// Time in generic searches.
     pub generic_ns: u64,
     /// Time checking generators and building the certified BSGS.
@@ -95,7 +117,7 @@ pub struct StructureStats {
 impl StructureStats {
     /// True if at least one decomposition rule applied.
     pub fn decomposed(&self) -> bool {
-        self.union_nodes + self.join_nodes + self.twin_nodes > 0
+        self.union_nodes + self.join_nodes + self.twin_nodes + self.module_nodes > 0
     }
 }
 
@@ -152,7 +174,7 @@ impl<'a> View<'a> {
 }
 
 /// Canonical data of one piece, in the coordinates of `View::ids`.
-struct Canon {
+pub(crate) struct Canon {
     /// The vertices in canonical order.
     order: Vec<u32>,
     /// Complete isomorphism invariant. Two pieces with equal codes are
@@ -168,11 +190,12 @@ struct Canon {
     group_order: GroupOrder,
 }
 
-const TAG_VERTEX: u64 = 0;
-const TAG_UNION: u64 = 1;
-const TAG_JOIN: u64 = 2;
-const TAG_TWINS: u64 = 3;
-const TAG_SEARCH: u64 = 4;
+pub(crate) const TAG_VERTEX: u64 = 0;
+pub(crate) const TAG_UNION: u64 = 1;
+pub(crate) const TAG_JOIN: u64 = 2;
+pub(crate) const TAG_TWINS: u64 = 3;
+pub(crate) const TAG_SEARCH: u64 = 4;
+pub(crate) const TAG_MODULES: u64 = 5;
 
 fn connected_components(view: View<'_>) -> (usize, Vec<u32>) {
     let n = view.n();
@@ -308,7 +331,7 @@ fn induced_members(view: View<'_>, members: &[u32], alive: &[bool]) -> Part {
     part
 }
 
-fn mix(v: u32) -> u64 {
+pub(crate) fn mix(v: u32) -> u64 {
     let mut z = (u64::from(v) + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
     z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
@@ -411,7 +434,7 @@ fn twin_classes(view: View<'_>) -> Option<(Vec<u32>, Vec<u32>)> {
     found.then_some((representative, kind))
 }
 
-fn multiply_factorial(order: &mut GroupOrder, m: usize) {
+pub(crate) fn multiply_factorial(order: &mut GroupOrder, m: usize) {
     for i in 2..=m {
         order.multiply(i as u32);
     }
@@ -475,7 +498,121 @@ impl Engine {
         if let Some((representative, kind)) = twin_classes(view) {
             return self.twins(view, &representative, &kind, depth);
         }
+        // Here the piece and its complement are connected and twin-free.
+        if let Some(found) = modules::maximal_strong_modules(view)? {
+            return self.modules(view, found, depth);
+        }
         self.search(view, whole)
+    }
+
+    /// Rule 4: substitute the maximal strong modules of a prime node.
+    ///
+    /// The quotient on the modules is prime, coloured by the canonical codes
+    /// of the modules. An automorphism permutes the modules and maps each to
+    /// one with an equal code; conversely a coloured quotient automorphism
+    /// lifts by mapping each module to its image position by position in
+    /// canonical order (an isomorphism, since the codes are equal), and arcs
+    /// between modules are uniform. So `Aut = (prod Aut(M_i)) x| Aut(Q)`.
+    fn modules(&mut self, view: View<'_>, found: Vec<Vec<u32>>, depth: usize) -> Result<Canon> {
+        let n = view.n();
+        let k = found.len();
+        self.structure.module_nodes += 1;
+        self.structure.module_vertices_contracted += (n - k) as u64;
+        let mut label = vec![0u32; n];
+        for (c, list) in found.iter().enumerate() {
+            for &v in list {
+                label[v as usize] = c as u32;
+            }
+        }
+        let parts = induced(view, &label, k);
+        let mut children = Vec::with_capacity(k);
+        for part in &parts {
+            children.push(self.canon(part.view(), None, depth + 1, false)?);
+        }
+        drop(parts);
+        let mut table: Vec<&[u64]> = children.iter().map(|c| c.code.as_slice()).collect();
+        table.sort_unstable();
+        table.dedup();
+        let mut quotient = Part {
+            colors: Vec::with_capacity(k),
+            offsets: Vec::with_capacity(k + 1),
+            neighbors: Vec::new(),
+            ids: (0..k as u32).collect(),
+        };
+        quotient.offsets.push(0);
+        for (c, list) in found.iter().enumerate() {
+            checkpoint()?;
+            quotient.colors.push(
+                table
+                    .binary_search(&children[c].code.as_slice())
+                    .expect("present") as u32,
+            );
+            let first = quotient.neighbors.len();
+            for &w in view.row(list[0] as usize) {
+                let d = label[w as usize];
+                if d as usize != c {
+                    quotient.neighbors.push(d);
+                }
+            }
+            quotient.neighbors[first..].sort_unstable();
+            let mut write = first;
+            for read in first..quotient.neighbors.len() {
+                if write == first || quotient.neighbors[write - 1] != quotient.neighbors[read] {
+                    quotient.neighbors[write] = quotient.neighbors[read];
+                    write += 1;
+                }
+            }
+            quotient.neighbors.truncate(write);
+            quotient.offsets.push(write);
+        }
+        let mut code = vec![TAG_MODULES, table.len() as u64];
+        for entry in &table {
+            code.push(entry.len() as u64);
+            code.extend_from_slice(entry);
+        }
+        // The quotient of a prime node is prime: no rule applies to it.
+        let inner = self.search(quotient.view(), None)?;
+        code.extend_from_slice(&inner.code);
+        let mut order = Vec::with_capacity(n);
+        for &c in &inner.order {
+            order.extend_from_slice(&children[c as usize].order);
+        }
+        let mut group_order = inner.group_order;
+        let mut generators = Vec::new();
+        for moves in &inner.generators {
+            let mut lifted = Vec::new();
+            for &(a, b) in moves {
+                let (from, to) = (&children[a as usize].order, &children[b as usize].order);
+                lifted.extend(from.iter().copied().zip(to.iter().copied()));
+            }
+            generators.push(lifted);
+        }
+        // Base: for each quotient base module c a first point p_c (its own
+        // first base point, or any vertex if Aut(M_c) is trivial), then the
+        // remaining base points of every module. Fixing p_c forces the
+        // quotient part to fix c (a lift that moves c moves all of M_c), and
+        // a lift fixing c is the identity on M_c; so the stabilizers are
+        // products as in the twin case and the generators are strong.
+        let mut in_quotient_base = vec![false; k];
+        let mut base = Vec::new();
+        for &c in &inner.base {
+            in_quotient_base[c as usize] = true;
+            let child = &children[c as usize];
+            base.push(child.base.first().copied().unwrap_or(child.order[0]));
+        }
+        for (c, child) in children.iter_mut().enumerate() {
+            group_order.multiply_order(&child.group_order);
+            let skip = usize::from(in_quotient_base[c] && !child.base.is_empty());
+            base.extend_from_slice(&child.base[skip..]);
+            generators.append(&mut child.generators);
+        }
+        Ok(Canon {
+            order,
+            code,
+            base,
+            generators,
+            group_order,
+        })
     }
 
     /// Rules 1 and 2. The pieces are pairwise fully non-adjacent (union) or
@@ -629,65 +766,8 @@ impl Engine {
         Ok(current)
     }
 
-    /// The part of `pieces` after its children are known: sort them by code,
-    /// concatenate, and add the wreath products of isomorphic children.
-    fn assemble(&mut self, mut children: Vec<Canon>, tag: u64, n: usize) -> Result<Canon> {
-        let count = children.len();
-        let mut sorted: Vec<usize> = (0..count).collect();
-        sorted.sort_by(|&a, &b| children[a].code.cmp(&children[b].code));
-        let mut order = Vec::with_capacity(n);
-        let mut code = vec![tag, count as u64];
-        let mut base = Vec::new();
-        let mut generators = Vec::new();
-        let mut group_order = GroupOrder::one();
-        let mut start = 0;
-        while start < count {
-            checkpoint()?;
-            let mut end = start + 1;
-            while end < count && children[sorted[end]].code == children[sorted[start]].code {
-                end += 1;
-            }
-            // Strong generators for the base "copy after copy": once the
-            // copies before copy i are fixed pointwise, what remains is
-            // Aut(copy i) and the wreath product of the later copies. The
-            // swaps of later adjacent copies carry the first base point of
-            // copy i through all of them, and copy i's own strong generators
-            // serve its remaining base points.
-            for i in start..end {
-                let child = &mut children[sorted[i]];
-                if child.base.is_empty() && i + 1 < end {
-                    // A rigid copy still has to witness its swap.
-                    child.base.push(child.order[0]);
-                }
-                base.append(&mut child.base);
-                generators.append(&mut child.generators);
-                let child = &children[sorted[i]];
-                order.extend_from_slice(&child.order);
-                code.push(child.code.len() as u64);
-                code.extend_from_slice(&child.code);
-                group_order.multiply_order(&child.group_order);
-                if i + 1 < end {
-                    // Equal codes: the position-wise map is an isomorphism.
-                    let next = &children[sorted[i + 1]];
-                    let mut swap = Vec::with_capacity(2 * child.order.len());
-                    for (&a, &b) in child.order.iter().zip(&next.order) {
-                        swap.push((a, b));
-                        swap.push((b, a));
-                    }
-                    generators.push(swap);
-                }
-            }
-            multiply_factorial(&mut group_order, end - start);
-            self.structure.isomorphic_copies += (end - start - 1) as u64;
-            start = end;
-        }
-        Ok(Canon {
-            order,
-            code,
-            base,
-            generators,
-            group_order,
-        })
+    fn assemble(&mut self, children: Vec<Canon>, tag: u64, n: usize) -> Result<Canon> {
+        assemble(&mut self.structure, children, tag, n)
     }
 
     /// Rule 3: contract every twin class and canonise the coloured quotient.
@@ -756,68 +836,14 @@ impl Engine {
         }
         // Contracting modules keeps the graph and its complement connected.
         let inner = self.canon(quotient.view(), None, depth + 1, true)?;
-        let mut order = Vec::with_capacity(n);
-        for &c in &inner.order {
-            order.extend(members[c as usize].iter().map(|&v| view.ids[v as usize]));
-        }
         let mut code = vec![TAG_TWINS, table.len() as u64];
         for &(color, class_kind, size) in &table {
             code.extend([u64::from(color), u64::from(class_kind), u64::from(size)]);
         }
-        code.extend_from_slice(&inner.code);
-        let mut group_order = inner.group_order;
-        let mut generators = Vec::with_capacity(inner.generators.len() + n - k);
-        // Lift a quotient automorphism class by class. Equal quotient colours
-        // mean equal size, kind and vertex colour, so any bijection works.
-        for moves in &inner.generators {
-            let mut lifted = Vec::new();
-            for &(a, b) in moves {
-                let (from, to) = (&members[a as usize], &members[b as usize]);
-                lifted.extend(
-                    from.iter()
-                        .zip(to)
-                        .map(|(&x, &y)| (view.ids[x as usize], view.ids[y as usize])),
-                );
-            }
-            generators.push(lifted);
-        }
-        // The group is N x| L with N the product of the Sym(T_c) and L the
-        // lifts, which act on first members exactly as Aut(Q) acts on classes.
-        // Base: the first members of the quotient's base classes, then the
-        // remaining members of every class (all but one). An element fixing a
-        // first member f_c is n*l with l fixing c, so lifted strong generators
-        // of Aut(Q) and adjacent transpositions are strong for this base.
-        let mut in_quotient_base = vec![false; k];
-        let mut base = Vec::with_capacity(inner.base.len() + n - k);
-        for &c in &inner.base {
-            in_quotient_base[c as usize] = true;
-            base.push(view.ids[members[c as usize][0] as usize]);
-        }
-        for (c, list) in members.iter().enumerate() {
-            multiply_factorial(&mut group_order, list.len());
-            let skip = usize::from(in_quotient_base[c]);
-            if list.len() > 1 {
-                base.extend(
-                    list[skip..list.len() - 1]
-                        .iter()
-                        .map(|&v| view.ids[v as usize]),
-                );
-            }
-            for pair in list.windows(2) {
-                let (x, y) = (view.ids[pair[0] as usize], view.ids[pair[1] as usize]);
-                generators.push(vec![(x, y), (y, x)]);
-            }
-        }
-        Ok(Canon {
-            order,
-            code,
-            base,
-            generators,
-            group_order,
-        })
+        Ok(lift_twins(inner, &members, view.ids, code))
     }
 
-    /// Rule 4: the generic search, with no BSGS for the piece.
+    /// Rule 5: the generic search, with no BSGS for the piece.
     fn search(&mut self, view: View<'_>, whole: Option<&Graph>) -> Result<Canon> {
         let n = view.n();
         let built;
@@ -842,56 +868,201 @@ impl Engine {
         };
         let refiners: [&dyn Refiner; 1] = [graph];
         let raw = canonical_search(n, &refiners, config)?;
-        self.structure.generic_ns += started.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64;
-        self.structure.generic_searches += 1;
-        self.structure.generic_vertices += n as u64;
-        self.structure.largest_generic_search = self.structure.largest_generic_search.max(n);
-        let s = &raw.stats;
-        self.stats.nodes += s.nodes;
-        self.stats.leaves += s.leaves;
-        self.stats.refinement_splits += s.refinement_splits;
-        self.stats.orbit_pruned += s.orbit_pruned;
-        self.stats.trace_pruned += s.trace_pruned;
-        self.stats.orbit_updates += s.orbit_updates;
-        self.stats.prefix_closure_products += s.prefix_closure_products;
-        self.stats.rejected_leaves += s.rejected_leaves;
-        self.stats.refinement_calls += s.refinement_calls;
-        self.stats.touched_cells += s.touched_cells;
-        self.stats.coset_returns += s.coset_returns;
-        self.stats.splitter_visits += s.splitter_visits;
-        self.stats.peak_memory_bytes = self.stats.peak_memory_bytes.max(s.peak_memory_bytes);
-        let mut code = Vec::with_capacity(raw.canonical_code.len() + 1);
-        code.push(TAG_SEARCH);
-        code.extend_from_slice(&raw.canonical_code);
-        Ok(Canon {
-            order: raw
-                .canonical_order
-                .iter()
-                .map(|&v| view.ids[v as usize])
-                .collect(),
-            code,
-            // Generators found below the reference node of depth d fix the
-            // first d reference points, which usually makes them strong.
-            base: raw
-                .rbase
-                .points
-                .iter()
-                .map(|&v| view.ids[v as usize])
-                .collect(),
-            generators: raw
-                .generators
-                .iter()
-                .map(|p| {
-                    p.images()
-                        .iter()
-                        .enumerate()
-                        .filter(|&(v, &image)| v != image as usize)
-                        .map(|(v, &image)| (view.ids[v], view.ids[image as usize]))
-                        .collect()
-                })
-                .collect(),
-            group_order: raw.order.expect("canonical search reports its order"),
-        })
+        Ok(canon_from_search(
+            &mut self.stats,
+            &mut self.structure,
+            raw,
+            view.ids,
+            started,
+        ))
+    }
+}
+
+/// The part of `pieces` after its children are known: sort them by code,
+/// concatenate, and add the wreath products of isomorphic children.
+/// Record a finished generic search of a piece and return its canonical
+/// data in the coordinates `ids`.
+pub(crate) fn canon_from_search(
+    stats: &mut SearchStats,
+    structure: &mut StructureStats,
+    raw: RawSearchResult,
+    ids: &[u32],
+    started: Instant,
+) -> Canon {
+    let n = ids.len();
+    structure.generic_ns += started.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64;
+    structure.generic_searches += 1;
+    structure.generic_vertices += n as u64;
+    structure.largest_generic_search = structure.largest_generic_search.max(n);
+    let s = &raw.stats;
+    stats.nodes += s.nodes;
+    stats.leaves += s.leaves;
+    stats.refinement_splits += s.refinement_splits;
+    stats.orbit_pruned += s.orbit_pruned;
+    stats.trace_pruned += s.trace_pruned;
+    stats.orbit_updates += s.orbit_updates;
+    stats.prefix_closure_products += s.prefix_closure_products;
+    stats.rejected_leaves += s.rejected_leaves;
+    stats.refinement_calls += s.refinement_calls;
+    stats.touched_cells += s.touched_cells;
+    stats.coset_returns += s.coset_returns;
+    stats.splitter_visits += s.splitter_visits;
+    stats.peak_memory_bytes = stats.peak_memory_bytes.max(s.peak_memory_bytes);
+    let mut code = Vec::with_capacity(raw.canonical_code.len() + 1);
+    code.push(TAG_SEARCH);
+    code.extend_from_slice(&raw.canonical_code);
+    Canon {
+        order: raw
+            .canonical_order
+            .iter()
+            .map(|&v| ids[v as usize])
+            .collect(),
+        code,
+        // Generators found below the reference node of depth d fix the
+        // first d reference points, which usually makes them strong.
+        base: raw.rbase.points.iter().map(|&v| ids[v as usize]).collect(),
+        generators: raw
+            .generators
+            .iter()
+            .map(|p| {
+                p.images()
+                    .iter()
+                    .enumerate()
+                    .filter(|&(v, &image)| v != image as usize)
+                    .map(|(v, &image)| (ids[v], ids[image as usize]))
+                    .collect()
+            })
+            .collect(),
+        group_order: raw.order.expect("canonical search reports its order"),
+    }
+}
+
+pub(crate) fn assemble(
+    structure: &mut StructureStats,
+    mut children: Vec<Canon>,
+    tag: u64,
+    n: usize,
+) -> Result<Canon> {
+    let count = children.len();
+    let mut sorted: Vec<usize> = (0..count).collect();
+    sorted.sort_by(|&a, &b| children[a].code.cmp(&children[b].code));
+    let mut order = Vec::with_capacity(n);
+    let mut code = vec![tag, count as u64];
+    let mut base = Vec::new();
+    let mut generators = Vec::new();
+    let mut group_order = GroupOrder::one();
+    let mut start = 0;
+    while start < count {
+        checkpoint()?;
+        let mut end = start + 1;
+        while end < count && children[sorted[end]].code == children[sorted[start]].code {
+            end += 1;
+        }
+        // Strong generators for the base "copy after copy": once the
+        // copies before copy i are fixed pointwise, what remains is
+        // Aut(copy i) and the wreath product of the later copies. The
+        // swaps of later adjacent copies carry the first base point of
+        // copy i through all of them, and copy i's own strong generators
+        // serve its remaining base points.
+        for i in start..end {
+            let child = &mut children[sorted[i]];
+            if child.base.is_empty() && i + 1 < end {
+                // A rigid copy still has to witness its swap.
+                child.base.push(child.order[0]);
+            }
+            base.append(&mut child.base);
+            generators.append(&mut child.generators);
+            let child = &children[sorted[i]];
+            order.extend_from_slice(&child.order);
+            code.push(child.code.len() as u64);
+            code.extend_from_slice(&child.code);
+            group_order.multiply_order(&child.group_order);
+            if i + 1 < end {
+                // Equal codes: the position-wise map is an isomorphism.
+                let next = &children[sorted[i + 1]];
+                let mut swap = Vec::with_capacity(2 * child.order.len());
+                for (&a, &b) in child.order.iter().zip(&next.order) {
+                    swap.push((a, b));
+                    swap.push((b, a));
+                }
+                generators.push(swap);
+            }
+        }
+        multiply_factorial(&mut group_order, end - start);
+        structure.isomorphic_copies += (end - start - 1) as u64;
+        start = end;
+    }
+    Ok(Canon {
+        order,
+        code,
+        base,
+        generators,
+        group_order,
+    })
+}
+
+/// Lift the canonical data of a twin quotient to the piece: classes in
+/// quotient order, generators lifted class by class plus adjacent
+/// transpositions inside classes, and the base described below. `code`
+/// already holds the node's own prefix; the quotient's code is appended.
+pub(crate) fn lift_twins(
+    inner: Canon,
+    members: &[Vec<u32>],
+    ids: &[u32],
+    mut code: Vec<u64>,
+) -> Canon {
+    let n: usize = members.iter().map(Vec::len).sum();
+    let k = members.len();
+    let mut order = Vec::with_capacity(n);
+    for &c in &inner.order {
+        order.extend(members[c as usize].iter().map(|&v| ids[v as usize]));
+    }
+    code.extend_from_slice(&inner.code);
+    let mut group_order = inner.group_order;
+    let mut generators = Vec::with_capacity(inner.generators.len() + n - k);
+    // Lift a quotient automorphism class by class. Equal quotient colours
+    // mean equal size, kind and vertex colour, so any bijection works.
+    for moves in &inner.generators {
+        let mut lifted = Vec::new();
+        for &(a, b) in moves {
+            let (from, to) = (&members[a as usize], &members[b as usize]);
+            lifted.extend(
+                from.iter()
+                    .zip(to)
+                    .map(|(&x, &y)| (ids[x as usize], ids[y as usize])),
+            );
+        }
+        generators.push(lifted);
+    }
+    // The group is N x| L with N the product of the Sym(T_c) and L the
+    // lifts, which act on first members exactly as Aut(Q) acts on classes.
+    // Base: the first members of the quotient's base classes, then the
+    // remaining members of every class (all but one). An element fixing a
+    // first member f_c is n*l with l fixing c, so lifted strong generators
+    // of Aut(Q) and adjacent transpositions are strong for this base.
+    let mut in_quotient_base = vec![false; k];
+    let mut base = Vec::with_capacity(inner.base.len() + n - k);
+    for &c in &inner.base {
+        in_quotient_base[c as usize] = true;
+        base.push(ids[members[c as usize][0] as usize]);
+    }
+    for (c, list) in members.iter().enumerate() {
+        multiply_factorial(&mut group_order, list.len());
+        let skip = usize::from(in_quotient_base[c]);
+        if list.len() > 1 {
+            base.extend(list[skip..list.len() - 1].iter().map(|&v| ids[v as usize]));
+        }
+        for pair in list.windows(2) {
+            let (x, y) = (ids[pair[0] as usize], ids[pair[1] as usize]);
+            generators.push(vec![(x, y), (y, x)]);
+        }
+    }
+    Canon {
+        order,
+        code,
+        base,
+        generators,
+        group_order,
     }
 }
 

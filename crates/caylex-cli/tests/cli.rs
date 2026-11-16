@@ -179,7 +179,7 @@ fn structural_and_isomorphism_commands_return_checked_results() {
         json!([[2, 4], [3, 1], [5, 3]])
     );
     assert_eq!(result["canonical_code_kind"], "structural");
-    assert_eq!(result["canonical_code_version"], 2);
+    assert_eq!(result["canonical_code_version"], 3);
     assert_eq!(result["structure"]["union_nodes"], 1);
     assert_eq!(result["structure"]["isomorphic_copies"], 2);
     // graph6 input, and a batch whose codes agree exactly for isomorphic inputs.
@@ -221,4 +221,24 @@ fn structural_and_isomorphism_commands_return_checked_results() {
     assert!(colored["isomorphism"].is_null());
     let missing = invoke("isomorphic", json!({"left":{"degree":1,"edges":[]}}));
     assert!(!missing.status.success() && missing.stdout.is_empty());
+}
+
+#[test]
+fn structure_command_accepts_coloured_digraphs() {
+    // Two directed 3-cycles and a reversed one, coloured arcs: C3 wr S2 x C3.
+    let output = invoke(
+        "structure",
+        json!({"directed":true,"degree":9,"edges":[[0,1,5],[1,2,5],[2,0,5],[3,4,5],[4,5,5],[5,3,5],[6,7,1],[7,8,1],[8,6,1]]}),
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result["automorphism_order"], "54");
+    assert_eq!(result["directed"], true);
+    assert_eq!(result["structure"]["union_nodes"], 1);
+    let bad = invoke("structure", json!({"directed":1,"degree":1,"edges":[]}));
+    assert!(!bad.status.success() && bad.stdout.is_empty());
 }

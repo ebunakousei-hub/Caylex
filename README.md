@@ -1,6 +1,20 @@
-# Caylex V6（0.6.5）
+# Caylex V6（0.6.6）
 
-Rustで独自設計した、有限置換群とRefinerによるバックトラック計算エンジンです。GAPを結果照合と性能比較の基準として使います。増分Schreier–Simsに加え、群の共通部分・中心化群・正規化群・集合/タプルの安定化群とTransporter、無向グラフおよび頂点/辺色付き有向グラフの自己同型・正準化を実装しています。ユーザーのグラフ実現理論（rust_drlib / condense）もワークスペースに取り込み、自己同型・正準化・タプル軌道をCaylexへ統合しました。0.6.4では、探索が証明した群位数によるBSGSの認証、連結成分・補成分・双子頂点による構造分解、探索を要しない群演算の判定、正則初等可換群の正規化群（`AGL(d,p)`）を加えました。0.6.5では、強生成系として渡された生成元を篩わずに一段一回の木探索で鎖に入れる直接構築、孤立頂点・支配頂点の連鎖（閾値グラフ型の入れ子）を誘導部分グラフを作らずに剥がす構造分解、CLIの `structure` / `isomorphic` コマンドを加えました。根拠・測定・限界は [docs/sgs-2026-11-16.md](docs/sgs-2026-11-16.md)、0.6.4の構造分解は [docs/structure-2026-11-10.md](docs/structure-2026-11-10.md) にあります。構造的群演算・整数演算・列挙APIの追加監査は [docs/api-audit-2026-11-09.md](docs/api-audit-2026-11-09.md) にあります。0.6.2の最適化・数学的根拠・実時間とメモリ比較は [docs/optimization-2026-11-09.md](docs/optimization-2026-11-09.md) にあります。入力・色付きAPIなどの監査対応は [docs/v6-review.md](docs/v6-review.md) を参照してください。
+Rustで独自設計した、有限置換群とRefinerによるバックトラック計算エンジンです。GAPを結果照合と性能比較の基準として使います。増分Schreier–Simsに加え、群の共通部分・中心化群・正規化群・集合/タプルの安定化群とTransporter、無向グラフおよび頂点/辺色付き有向グラフの自己同型・正準化を実装しています。ユーザーのグラフ実現理論（rust_drlib / condense）もワークスペースに取り込み、自己同型・正準化・タプル軌道をCaylexへ統合しました。0.6.4では、探索が証明した群位数によるBSGSの認証、連結成分・補成分・双子頂点による構造分解、探索を要しない群演算の判定、正則初等可換群の正規化群（`AGL(d,p)`）を加えました。0.6.5では、強生成系として渡された生成元を篩わずに一段一回の木探索で鎖に入れる直接構築、孤立頂点・支配頂点の連鎖（閾値グラフ型の入れ子）を誘導部分グラフを作らずに剥がす構造分解、CLIの `structure` / `isomorphic` コマンドを加えました。0.6.6では、素な節での極大強モジュールによるモジュラー分解、頂点・弧に色のある有向グラフの構造的解析（弱連結成分・双子）、位数で認証した鎖をリリースビルドでも検査する機能 `audit-certificates` と抽出検査 `audit_sample`、基底の長い群・小さな群での鎖構築の固定費の削減を加えました（[docs/followup-2026-11-16.md](docs/followup-2026-11-16.md)）。根拠・測定・限界は [docs/sgs-2026-11-16.md](docs/sgs-2026-11-16.md)、0.6.4の構造分解は [docs/structure-2026-11-10.md](docs/structure-2026-11-10.md) にあります。構造的群演算・整数演算・列挙APIの追加監査は [docs/api-audit-2026-11-09.md](docs/api-audit-2026-11-09.md) にあります。0.6.2の最適化・数学的根拠・実時間とメモリ比較は [docs/optimization-2026-11-09.md](docs/optimization-2026-11-09.md) にあります。入力・色付きAPIなどの監査対応は [docs/v6-review.md](docs/v6-review.md) を参照してください。
+
+0.6.6のRelease比較は同じCPUに固定し、各版を9回測定しました。構造解析の所要時間は次の中央値です。
+
+| 入力 | 0.6.5 µs | 0.6.6 CSR µs | 0.6.6 最終 µs | 旧版/最終 | CSR/最終の95%区間 |
+|---|---:|---:|---:|---:|---:|
+| `C5[P4[P4]]` | 1,888.43 | 425.93 | 366.92 | 5.15× | 1.14–1.16× |
+| `G12[gnp8]` | 2,353.41 | 526.51 | 499.12 | 4.72× | 0.98–1.13× |
+| `Petersen[C5]` | 556.50 | 189.18 | 133.15 | 4.18× | 1.39–1.44× |
+| `cycle20` | 19.58 | 28.69 | 20.35 | 0.96× | 1.20–1.44× |
+| `tree64` | 38.64 | 65.53 | 48.23 | 0.80× | 1.15–1.39× |
+
+CSR列は64頂点以下の専用経路を無効にした0.6.6です。専用経路の効果と旧版から増えた認識負荷をそれぞれ確認できます。 [測定条件と全結果](docs/followup-2026-11-16.md#6-測定)
+
+0.6.6の最終検証ではDebug／Release各232テストと、認証機能を有効にしたReleaseの34テストが成功しました。GAP 4.16.1と無向グラフ280件、同型判定185組、複合安定化群51件、Transporter100件、追加頂点の射影11件を照合しました。構造的正準コードは版3です。 [検証とハッシュ](docs/validation/checks-followup-2026-11-16.json)
 
 ## すぐに実行
 
@@ -12,6 +26,7 @@ Rustで独自設計した、有限置換群とRefinerによるバックトラッ
 .\target\release\caylex.exe graph datasets/cycle6.json
 .\target\release\caylex.exe structure datasets/cycle6.json
 .\target\release\caylex.exe isomorphic datasets/isomorphic-petersen.json
+.\target\release\caylex.exe structure datasets/structure-digraph.json
 .\target\release\caylex.exe canonical datasets/relative-dihedral-path4.json
 .\target\release\caylex.exe factorize datasets/factorization-input-slp.json
 .\target\release\caylex.exe search datasets/intersection.json
@@ -40,7 +55,7 @@ cargo +stable-x86_64-pc-windows-gnu build --release --workspace --locked --offli
 cargo +stable-x86_64-pc-windows-gnu test --workspace --locked --offline
 ```
 
-Rustの宣言上の最小バージョンは1.85、実際の検証環境はRust 1.99.1 / Windows GNUです。`--offline` は依存クレートがローカルにある場合に使えます。数学アルゴリズムはワークスペース内部のクレートで実装し、Windowsのプロセス資源制御には `windows-sys` を使います。実現理論とCLIは `anyhow`、`clap`、`serde`、`serde_json` も使います。依存はCargo.lockで固定しています。
+Rustの宣言上の最小バージョンは1.85、実際の検証環境はRust 1.100.0 / Windows GNUです。`--offline` は依存クレートがローカルにある場合に使えます。数学アルゴリズムはワークスペース内部のクレートで実装し、Windowsのプロセス資源制御には `windows-sys` を使います。実現理論とCLIは `anyhow`、`clap`、`serde`、`serde_json` も使います。依存はCargo.lockで固定しています。
 
 ## Rust API
 
@@ -94,7 +109,7 @@ JSONコマンドはファイル、または標準入力 `-` を受け取りま�
 
 `graph6` コマンドは `{"degree":4,"edges":[[0,1]]}` をエンコードし、`{"graph6":"Cl"}` をデコードして再出力します。`graph` も `graph6` 入力と `return_graph6:true` に対応します。`canonical` は指定した `generators` の群内で `object`（graph / digraph / set / tuple）を相対正準化します。`factorize` は `permutation` を強生成系の語と元の入力生成元上のSLPへ分解します。入力例・SLPの添字規約は [docs/continuation.md](docs/continuation.md#新しいjson-cli) にあります。
 
-`structure` は `graph` と同じ入力（`edges` / `colors` / `graph6`、探索上限）で `Graph::analyze_structural` を実行し、自己同型群の位数・素因数分解（`order_factorization`）・生成元、正準ラベル、`canonical_code_kind:"structural"` の正準コードと `canonical_code_version`（構造的正準コードの版、現在 **2**）、分解の内訳 `structure` を返します。構造的コードは `graph` のコードと比較できません。`isomorphic` は `{"left":グラフ,"right":グラフ}` を受け取り、`isomorphic` と、左の各頂点を右の像へ写す `isomorphism`（非同型なら `null`）を返します。返す写像は出力前に色と全辺で再検査します。
+`structure` は `graph` と同じ入力（`edges` / `colors` / `graph6`、探索上限）で `Graph::analyze_structural` を実行し、自己同型群の位数・素因数分解（`order_factorization`）・生成元、正準ラベル、`canonical_code_kind:"structural"` の正準コードと `canonical_code_version`（構造的正準コードの版、現在 **3**）、分解の内訳 `structure` を返します。`"directed": true` を付けると `digraph` と同じ入力（`[始点,終点,辺色]`）で `ColoredDigraph::analyze_structural` を実行します。構造的コードは `graph` のコードと比較できません。`isomorphic` は `{"left":グラフ,"right":グラフ}` を受け取り、`isomorphic` と、左の各頂点を右の像へ写す `isomorphism`（非同型なら `null`）を返します。返す写像は出力前に色と全辺で再検査します。
 
 完了時に自己同型群、元の頂点から正準位置への置換、正準コード、RBase、探索統計を返します。`canonical_code_version` は引き続き **5** です。V5からV6への本体コードの再生成は不要です。多色精製トレースは、分割が離散になった時点で、その分割を生んだセルのイベントを記録し終えて直ちに終了します。コード4以前のキー、および旧ネイティブ実現エンジンのハッシュトレースによるキーは再生成してください。`trace_pruning:false`、`orbit_pruning:false`、`coset_pruning:false` で枝刈りを無効にしても、v5の同じ正準化規則を使います。
 
@@ -103,6 +118,10 @@ JSONコマンドはファイル、または標準入力 `-` を受け取りま�
 `perm` の入力例は `{"left":[1,0,2],"right":[0,2,1],"exponent":-3}`。積・左置換の逆元・左置換の冪を返します。成功時は標準出力にJSON、エラー時は標準エラーに診断を出力します。
 
 `search` の例は [datasets/intersection.json](datasets/intersection.json)。`operation` は `intersection`、`centralizer`、`normalizer`、`set_stabilizer`、`tuple_stabilizer`、`set_transporter`、`tuple_transporter`。最初の3つは `other_generators`、安定化群は `points`、Transporterは `left` / `right` を受け取ります。Transporterが存在しない場合の `permutation` は `null` です。
+
+複合オブジェクトには `structure_stabilizer`（`object`）と `structure_transporter`（`left` / `right`）を使います。数値は0始まりの点、`{"const":k}` は置換で動かない定数です。`{"set":[...]}` と `{"tuple":[...]}` は入れ子にできます。集合は重複と順序を無視し、タプルは両方を保持します。例えば、辺の集合 `{"set":[{"set":[0,1]},{"set":[1,2]}]}` の安定化群を指定した置換群の中で計算できます。
+
+`extra_vertex_stabilizer` は `vertex_colors` と `arcs`（`[始点, 終点, 弧色]`）を取り、最初の `degree` 個の頂点上の置換のうち、追加頂点を追加頂点へ写す自己同型に延長できるものを返します。Rustでは `ExtraVertexRefiner` を `SearchProblem` に合成でき、複合オブジェクトの安定化群Refinerは `canonical_in_group` にも渡せます。
 
 `Graph::from_graph6` / `to_graph6` は64頂点を超えるgraph6にも対応します。
 
@@ -126,18 +145,24 @@ let result = graph.analyze_structural(SearchConfig::default())?;
 assert_eq!(result.automorphisms.order().to_string(), "720000000");
 assert_eq!(result.structure.union_nodes, 1);
 assert_eq!(result.structure.largest_generic_search, 5);
-assert_eq!(STRUCTURAL_CANONICAL_CODE_VERSION, 2);
+assert_eq!(STRUCTURAL_CANONICAL_CODE_VERSION, 3);
 ```
 
-`Graph::analyze_structural` は、連結成分・補グラフの成分・双子頂点の類で再帰的に分解し、分解できない部分にだけ汎用探索を使います。同型な成分はwreath積、双子の類は対称群として組み立て、生成元は元の頂点上の置換として返します。各生成元が自己同型であることを検査し、BSGSは積公式の位数で認証します。どの規則が使われたかは `structure`（`StructureStats`）に入ります。分解できないグラフは `O(n+m)` の認識の後、全体を汎用探索します。`node_limit` は全ての汎用探索の合計に対する上限です。
+`Graph::analyze_structural` は、連結成分・補グラフの成分・双子頂点の類で再帰的に分解し、分解できない部分にだけ汎用探索を使います。同型な成分はwreath積、双子の類は対称群として組み立て、生成元は元の頂点上の置換として返します。各生成元が自己同型であることを検査し、BSGSは積公式の位数で認証します。どの規則が使われたかは `structure`（`StructureStats`）に入ります。構造認識で分解できなかった片は、全体を汎用探索します。`node_limit` は全ての汎用探索の合計に対する上限です。
 
 0.6.5では、孤立頂点を持つ片（和）と支配頂点を持つ片（結び）が交互に続く連鎖を、次数を差分更新しながら反復的に剥がします。残りが一つの成分（または補成分）であることを支配頂点（または孤立頂点）の存在で確かめた段だけを剥がし、作る節と子は再帰と同一です。閾値グラフ全体で誘導部分グラフの複製は高々一回になり、深さの上限（160）にも数えません。剥がした節の数は `structure.peeled_nodes` に入ります。
 
-**構造的正準コードの互換性:** `analyze_structural` の `canonical_code` は `STRUCTURAL_CANONICAL_CODE_VERSION = 2` に従います。版1との違いは、版1の解析で `depth_fallbacks > 0` だったグラフ（深さ160を超える入れ子）だけです。版1で `depth_fallbacks == 0` だったグラフのコードは版2と同一です。`analyze` の `CANONICAL_CODE_VERSION = 5` のコードとは代表元の選び方が異なり、互いに比較できません。同じAPIのコード同士では、等しいことと同型であることが同値です。`analyze` のコードと正準ラベルの規則は0.6.3から変わっていません。
+0.6.6では、どの規則も当てはまらない片（それ自身も補グラフも連結で双子が無い）について、極大強モジュールを分割精製で求めます。商は素グラフで、モジュールの正準コードで色付けして汎用探索に渡し、自己同型群を `(∏Aut(M_i)) ⋊ Aut(商)` として組み立てます（`structure.module_nodes`）。色精製が離散になる片（自己同型群が自明）ではモジュールを探しません。この判定は同型不変なので、正準コードの不変性は保たれます。
+
+`ColoredDigraph::analyze_structural` は頂点・弧に色のある有向グラフ（ループと異なる色の並行弧を含む）を弱連結成分と双子類（両向きの弧の色の集合が等しく、他の全ての頂点との弧の色が等しい頂点の組）で再帰的に分解します。結びとモジュラー分解の規則はまだありません。コードは同じ版番号の下で有向グラフ同士でだけ比較できます。
+
+**構造的正準コードの互換性:** `analyze_structural` の `canonical_code` は `STRUCTURAL_CANONICAL_CODE_VERSION = 3` に従います。版2との違いは、版3の解析で `module_nodes > 0` となるグラフだけで、それ以外のグラフのコードは版2と同一です。版1と版2の違いは、版1の解析で `depth_fallbacks > 0` だったグラフ（深さ160を超える入れ子）だけです。`analyze` の `CANONICAL_CODE_VERSION = 5` のコードとは代表元の選び方が異なり、互いに比較できません。同じAPIのコード同士では、等しいことと同型であることが同値です。`analyze` のコードと正準ラベルの規則は0.6.3から変わっていません。
 
 `Graph::isomorphism_to` は、節点数を `2n+64` に制限した直接のTransporter探索を先に行い、制限内に同型を見つけるか探索木を尽くせばそれを答えとします。制限に達した場合だけ両方の構造的正準形を比べます。返る写像は従来と異なる（同じく正しい）同型になることがあります。
 
 探索結果のBSGSは、探索が参照パス上で数えた正確な群位数で完全性を証明します（`PermutationGroup::with_base_and_exact_order`）。呼び出し側が証明した上界を使う `with_base_and_order_bound` も公開しています。上界は推定ではなく定理でなければなりません。デバッグビルドでは認証した鎖を完全なSchreier検査にかけます。0.6.5から、この二つはまず生成元を与えられた基底の強生成系とみなし、各段に「それより前の基底点を固定する生成元」を入れて一回ずつ木探索します（点ごとの「その点を動かす生成元」の表で探索するので、疎な生成元では軌道×動かす生成元数で済みます）。軌道長の積が位数に達すれば鎖は完全で、篩もSchreier生成元の検査も行いません（`BuildStats::direct_strong_chains`）。達しなければ従来の構築に戻ります。完成後に残す逆代表元表（深さ2以上の経路）は親の行からの一回の引き写しで直接作り、前向きの表と圧縮は経由しません。
+
+位数による認証はRefinerの同変性を前提にします。契約を破るユーザー定義Refinerに備えて、Cargoの機能 `audit-certificates`（`caylex` または `caylex-bsgs`）を有効にすると、リリースビルドでも認証した全ての鎖に完全なSchreier検査を行います（`PermutationGroup::CERTIFICATES_AUDITED`）。安価な確率的検査として `PermutationGroup::audit_sample(標本数, 種)` は生成された群の乱元（product replacement）を篩い、不完全な鎖を高い確率で検出します（証明ではありません）。
 
 `intersection` は一方が他方を含むとき、`normalizer` は `G` が `H` を正規化するとき、`centralizer` は両者の生成元が全て可換なとき、探索せずに答えを返します（`stats.early_exits == 1`、`nodes == 0`、`group_rebuilds == 0`）。`NormalizerRefiner` は正則初等可換群（階数2以上）に対し `PermutationGroup::regular_elementary_abelian_normalizer` で `AGL(d,p)` を構成します。`PermutationGroup::order_factorization` は各段の軌道長を分解して群位数の素因数分解を返し、`minimal_block_systems` は点安定化群の軌道ごとに一点だけを調べます。
 
@@ -175,7 +200,7 @@ python -X utf8 scripts/validate_v5.py --date 2026-11-09 --label review --benchma
 
 GAPのコンソール実行ファイルとDigraphsが必要です。WindowsのGAP標準配置は自動検出し、それ以外は `--gap <実行ファイル>` または `GAP_BIN` を指定します。`--caylex` で比較するバイナリも指定できます。Digraphsなしでは明示的に `--skip-graphs` を指定し、レポートにもスキップを記録します。
 
-改修後のGAP 4.16.1照合: 139群・1112所属照会・392点安定化群・128置換演算ケース・134無向グラフが一致しました。追加で60件の群演算結果、24件のTransporter、20件の辺色付き有向グラフを照合しています。さらに推移群の回帰問題を含む10件の群計算が一致しました。[中核の結果](docs/validation/gap-review-2026-11-09.json)、[Refinerの結果](docs/validation/refiners-gap-review-2026-11-09.json)、[推移群の結果](docs/validation/transitive-gap-review-2026-11-09.json)。実現解析200件（非空コピー型145件）、相対安定化群30件、入力SLP3件もGAPと一致しました。[実現理論](docs/validation/realization-gap-review-2026-11-09.json)、[相対正準化とSLP](docs/validation/continued-gap-review-2026-11-09.json)。Debug・Release各184件（doctest含む）が成功し、fmtと全ターゲットClippyも通過しています。0.6.5ではDebug・Release各219件が成功し、上記の全GAP照合（構造的コード版2の155対を含む）を同じ最終バイナリで再実行して一致しました（[検証manifest](docs/validation/checks-sgs-2026-11-16.json)）。Rust側では実現理論の全6頂点グラフの総当たり検査に加え、共役した3種類の群それぞれで全1,024グラフの相対正準化を独立な全列挙と照合しています。
+改修後のGAP 4.16.1照合: 139群・1112所属照会・392点安定化群・128置換演算ケース・134無向グラフが一致しました。追加で60件の群演算結果、24件のTransporter、20件の辺色付き有向グラフを照合しています。さらに推移群の回帰問題を含む10件の群計算が一致しました。[中核の結果](docs/validation/gap-review-2026-11-09.json)、[Refinerの結果](docs/validation/refiners-gap-review-2026-11-09.json)、[推移群の結果](docs/validation/transitive-gap-review-2026-11-09.json)。実現解析200件（非空コピー型145件）、相対安定化群30件、入力SLP3件もGAPと一致しました。[実現理論](docs/validation/realization-gap-review-2026-11-09.json)、[相対正準化とSLP](docs/validation/continued-gap-review-2026-11-09.json)。Debug・Release各184件（doctest含む）が成功し、fmtと全ターゲットClippyも通過しています。0.6.5ではDebug・Release各219件が成功し、上記の全GAP照合（構造的コード版2の155対を含む）を同じ最終バイナリで再実行して一致しました（[検証manifest](docs/validation/checks-sgs-2026-11-16.json)）。{{README_066}}Rust側では実現理論の全6頂点グラフの総当たり検査に加え、共役した3種類の群それぞれで全1,024グラフの相対正準化を独立な全列挙と照合しています。
 
 ## 性能測定
 
@@ -195,4 +220,4 @@ Linux等では通常の `cargo bench --bench engine --locked > results/rust.csv`
 
 ## 現在の範囲
 
-基本的な群演算を共通のRefiner探索に接続していますが、一般に大規模入力へ適するとは限りません。群所属には動的セル分割を使います。一般の正規化群には不完全なorbital制約と葉での厳密な判定を使い、orbital表は100万順序対までです。正則巡回群の正規化群は別の厳密な経路で構成します。任意の群で短いRBaseや多項式時間を保証するものではありません。入力生成元上のSLP分解（`InputGeneratorSlp`）、Jerrumフィルタ（`jerrum_filter`）、局所隣接基底交換（`with_adjacent_base_swap`）、右剰余類API（`RightCoset`）、部分群相対正準化（`canonical_in_group`）を備えます。集合族Refiner、Voleの深さ付きグローバル軌道管理・一般のグラフスタック・追加頂点refiner、ランダム化BSGS、外部証明書、Todd–Coxeter、Knuth–Bendix、行列群、単一探索木の並列化は未実装です。実現解析ではCaylexの集合安定化群と任意精度の位数を使い、コピー軌道のBFSを避けます。取り込んだ `PermGroup` のBSGSもCaylexへ接続しました。グラフ正準化とTupleOrbitsもCaylexへ統合しました。ハードメモリ制限はWindowsのみ実装し、他OSでは要求を明示的に拒否します。全ワークスペースはMITで、取り込み元の著作権表示を保持し、各パッケージは `publish = false` にしています。
+基本的な群演算を共通のRefiner探索に接続していますが、一般に大規模入力へ適するとは限りません。群所属には動的セル分割を使います。一般の正規化群には不完全なorbital制約と葉での厳密な判定を使い、orbital表は100万順序対までです。正則巡回群の正規化群は別の厳密な経路で構成します。任意の群で短いRBaseや多項式時間を保証するものではありません。入力生成元上のSLP分解（`InputGeneratorSlp`）、Jerrumフィルタ（`jerrum_filter`）、局所隣接基底交換（`with_adjacent_base_swap`）、右剰余類API（`RightCoset`）、部分群相対正準化（`canonical_in_group`）を備えます。集合族Refiner、Voleの深さ付きグローバル軌道管理・一般のグラフスタック・追加頂点refiner、近線形のモジュラー分解、有向グラフの結び・モジュラー分解、ランダム化BSGS、外部証明書、Todd–Coxeter、Knuth–Bendix、行列群、単一探索木の並列化は未実装です。実現解析ではCaylexの集合安定化群と任意精度の位数を使い、コピー軌道のBFSを避けます。取り込んだ `PermGroup` のBSGSもCaylexへ接続しました。グラフ正準化とTupleOrbitsもCaylexへ統合しました。ハードメモリ制限はWindowsのみ実装し、他OSでは要求を明示的に拒否します。全ワークスペースはMITで、取り込み元の著作権表示を保持し、各パッケージは `publish = false` にしています。

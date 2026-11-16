@@ -11,6 +11,12 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[features]
+# Run the complete Schreier audit on every order-certified chain in release
+# builds too (debug builds always do). For Refiners whose equivariance is
+# not trusted; costs a full closure check per certified group.
+audit-certificates = []
+
 [dependencies]
 caylex-core.workspace = true
 caylex-permutation.workspace = true

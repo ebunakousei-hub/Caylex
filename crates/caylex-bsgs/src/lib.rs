@@ -103,6 +103,10 @@ impl GeneratorArena {
     }
 }
 
+/// Up to this many generators, the direct chain scans every level generator
+/// at each orbit point instead of building a point-to-generator table.
+const DIRECT_SCAN_GENERATORS: usize = 4;
+
 /// Outcome of entering the generators directly as a strong generating set.
 enum DirectChain {
     /// No generators: the ordinary construction is trivial.
@@ -148,9 +152,12 @@ struct Level {
     generators: Vec<GeneratorId>,
     checked: Vec<usize>,
     orbit: Vec<u32>,
-    index: Vec<usize>,
+    // Orbit position of each point (u32::MAX outside the orbit) and the
+    // arena id of the tree edge into it. Both are u32: every level holds
+    // degree-sized arrays, so long bases pay for their width in page faults.
+    index: Vec<u32>,
     parent: Vec<u32>,
-    edge: Vec<GeneratorId>,
+    edge: Vec<u32>,
     cache: Transversals,
     tree_skips: usize,
 }
@@ -158,7 +165,7 @@ impl Level {
     fn new(degree: usize, base: u32) -> Self {
         let mut parent = vec![u32::MAX; degree];
         parent[base as usize] = base;
-        let mut index = vec![usize::MAX; degree];
+        let mut index = vec![u32::MAX; degree];
         index[base as usize] = 0;
         Self {
             base,
@@ -167,7 +174,7 @@ impl Level {
             orbit: vec![base],
             index,
             parent,
-            edge: vec![GeneratorId(usize::MAX); degree],
+            edge: vec![u32::MAX; degree],
             cache: Transversals::default(),
             tree_skips: 0,
         }
@@ -176,9 +183,9 @@ impl Level {
         let image = arena.get(id).images()[point as usize];
         if self.parent[image as usize] == u32::MAX {
             self.parent[image as usize] = point;
-            self.edge[image as usize] = id;
+            self.edge[image as usize] = edge_id(id);
             self.tree_skips += if arena.inverse(id) == id { 2 } else { 1 };
-            self.index[image as usize] = self.orbit.len();
+            self.index[image as usize] = self.orbit.len() as u32;
             self.orbit.push(image);
         }
     }
@@ -217,6 +224,12 @@ impl Level {
     fn contains(&self, point: u32) -> bool {
         self.parent[point as usize] != u32::MAX
     }
+    fn edge_at(&self, point: u32) -> GeneratorId {
+        GeneratorId(self.edge[point as usize] as usize)
+    }
+    fn index_at(&self, point: u32) -> usize {
+        self.index[point as usize] as usize
+    }
     /// Reuse a Schreier tree when the new root lies in the same orbit. Reverse
     /// just the root path, then put that path before the remaining old BFS
     /// order so every parent still precedes its children.
@@ -233,7 +246,7 @@ impl Level {
         self.checked.fill(0);
         self.parent.copy_from_slice(&source.parent);
         self.edge.copy_from_slice(&source.edge);
-        self.index.fill(usize::MAX);
+        self.index.fill(u32::MAX);
         self.index[base as usize] = 0;
         self.orbit.clear();
         self.orbit.push(base);
@@ -243,14 +256,14 @@ impl Level {
         while point != source.base {
             let parent = source.parent[point as usize];
             self.parent[parent as usize] = point;
-            self.edge[parent as usize] = arena.inverse(source.edge[point as usize]);
-            self.index[parent as usize] = self.orbit.len();
+            self.edge[parent as usize] = edge_id(arena.inverse(source.edge_at(point)));
+            self.index[parent as usize] = self.orbit.len() as u32;
             self.orbit.push(parent);
             point = parent;
         }
         for &point in &source.orbit {
-            if self.index[point as usize] == usize::MAX {
-                self.index[point as usize] = self.orbit.len();
+            if self.index[point as usize] == u32::MAX {
+                self.index[point as usize] = self.orbit.len() as u32;
                 self.orbit.push(point);
             }
         }
@@ -265,7 +278,7 @@ impl Level {
     ) {
         let start = out.len();
         while point != self.base {
-            let id = self.edge[point as usize];
+            let id = self.edge_at(point);
             out.push(if inverse { arena.inverse(id) } else { id });
             point = self.parent[point as usize];
         }
@@ -301,8 +314,8 @@ impl Level {
                     self.cache.inverse[row + x] = x as u32;
                 }
             } else {
-                let parent_row = self.index[self.parent[point as usize] as usize] * n;
-                let generator = arena.get(self.edge[point as usize]).images();
+                let parent_row = self.index_at(self.parent[point as usize]) * n;
+                let generator = arena.get(self.edge_at(point)).images();
                 for x in 0..n {
                     let image = generator[self.cache.forward[parent_row + x] as usize];
                     self.cache.forward[row + x] = image;
@@ -325,10 +338,10 @@ impl Level {
             return;
         }
         if self.parent[point as usize] == self.base {
-            out.extend_from_slice(arena.get(self.edge[point as usize]).images());
+            out.extend_from_slice(arena.get(self.edge_at(point)).images());
             return;
         }
-        let row = self.index[point as usize] * n;
+        let row = self.index_at(point) * n;
         if row + n <= self.cache.forward.len() {
             out.extend_from_slice(&self.cache.forward[row..row + n]);
             return;
@@ -336,7 +349,7 @@ impl Level {
         out.extend(0..n as u32);
         path.clear();
         while point != self.base {
-            path.push(self.edge[point as usize]);
+            path.push(self.edge_at(point));
             point = self.parent[point as usize];
         }
         for &id in path.iter().rev() {
@@ -345,7 +358,7 @@ impl Level {
     }
     fn inverse_image(&self, mut point: u32, mut target: u32, arena: &GeneratorArena) -> u32 {
         let n = self.parent.len();
-        let index = self.index[point as usize];
+        let index = self.index_at(point);
         let row = if self.cache.inverse_rows.is_empty() {
             Some(index * n)
         } else {
@@ -361,7 +374,7 @@ impl Level {
             return self.cache.inverse[row + target as usize];
         }
         while point != self.base {
-            let id = self.edge[point as usize];
+            let id = self.edge_at(point);
             target = arena.get(arena.inverse(id)).images()[target as usize];
             point = self.parent[point as usize];
         }
@@ -382,11 +395,11 @@ impl Level {
         if self.parent[point as usize] == self.base {
             return strip_images::<CHECK_IDENTITY>(
                 images,
-                arena.get(arena.inverse(self.edge[point as usize])).images(),
+                arena.get(arena.inverse(self.edge_at(point))).images(),
             );
         }
         let n = self.parent.len();
-        let index = self.index[point as usize];
+        let index = self.index_at(point);
         let row = if self.cache.inverse_rows.is_empty() {
             Some(index * n)
         } else {
@@ -403,7 +416,7 @@ impl Level {
             return strip_images::<CHECK_IDENTITY>(images, inverse);
         } else {
             while point != self.base {
-                let id = self.edge[point as usize];
+                let id = self.edge_at(point);
                 point = self.parent[point as usize];
                 let inverse = arena.get(arena.inverse(id));
                 if point == self.base {
@@ -446,14 +459,12 @@ impl Level {
             if x == self.base || parent == self.base {
                 continue;
             }
-            let edge_inverse = arena.get(arena.inverse(self.edge[x as usize])).images();
+            let edge_inverse = arena.get(arena.inverse(self.edge_at(x))).images();
             let start = inverse.len();
-            let parent_index = self.index[parent as usize];
+            let parent_index = self.index_at(parent);
             if self.parent[parent as usize] == self.base {
                 // t_p is the single edge into p.
-                let p_inverse = arena
-                    .get(arena.inverse(self.edge[parent as usize]))
-                    .images();
+                let p_inverse = arena.get(arena.inverse(self.edge_at(parent))).images();
                 inverse.extend(edge_inverse.iter().map(|&z| p_inverse[z as usize]));
             } else {
                 let row = map[parent_index];
@@ -527,13 +538,16 @@ impl Level {
         image: u32,
         arena: &GeneratorArena,
     ) -> bool {
-        (image != self.base
-            && self.parent[image as usize] == point
-            && self.edge[image as usize] == id)
+        (image != self.base && self.parent[image as usize] == point && self.edge_at(image) == id)
             || (point != self.base
                 && self.parent[point as usize] == image
-                && arena.inverse(self.edge[point as usize]) == id)
+                && arena.inverse(self.edge_at(point)) == id)
     }
+}
+/// Arena ids are stored as u32 inside levels.
+fn edge_id(id: GeneratorId) -> u32 {
+    debug_assert!(id.0 < u32::MAX as usize);
+    id.0 as u32
 }
 fn multiply_images(images: &mut [u32], p: &Permutation) {
     for x in images {
@@ -786,8 +800,10 @@ impl PermutationGroup {
     /// The order is used as the completeness certificate of
     /// [`PermutationGroup::with_base_and_order_bound`] and is then compared
     /// with the finished chain; any disagreement is an error, never a silently
-    /// different group. With `order = None` this is `with_base`. Debug builds
-    /// additionally audit every certified chain with the full Schreier check.
+    /// different group. With `order = None` this is `with_base`. Debug builds,
+    /// and release builds with the `audit-certificates` feature, additionally
+    /// audit every certified chain with the full Schreier check
+    /// ([`PermutationGroup::CERTIFICATES_AUDITED`]).
     pub fn with_base_and_exact_order(
         degree: usize,
         generators: Vec<Permutation>,
@@ -804,8 +820,9 @@ impl PermutationGroup {
                 group.order()
             )));
         }
-        #[cfg(debug_assertions)]
-        group.verify()?;
+        if Self::CERTIFICATES_AUDITED {
+            group.verify()?;
+        }
         Ok(group)
     }
     fn certify_complete(&mut self) {
@@ -971,7 +988,6 @@ impl PermutationGroup {
         // One orientation per generator, as `Level::add_generator` keeps.
         let mut selected: Vec<GeneratorId> = Vec::with_capacity(self.original.len());
         let mut depths: Vec<usize> = Vec::with_capacity(self.original.len());
-        let mut offsets = vec![0usize; n + 1];
         for &id in &self.original {
             checkpoint()?;
             if selected.contains(&self.arena.inverse(id)) {
@@ -991,34 +1007,50 @@ impl PermutationGroup {
                     base.len() - 1
                 }
             };
-            for (x, &y) in images.iter().enumerate() {
-                if x != y as usize {
-                    offsets[x + 1] += 1;
-                }
-            }
             selected.push(id);
             depths.push(depth);
         }
         // Point -> generators moving it. A tree search at a point only needs
         // these: every other generator, and its inverse, fixes the point.
-        for x in 0..n {
-            offsets[x + 1] += offsets[x];
-        }
-        let mut fill = offsets.clone();
-        let mut moving = vec![0u32; offsets[n]];
-        for (j, &id) in selected.iter().enumerate() {
-            for (x, &y) in self.arena.get(id).images().iter().enumerate() {
-                if x != y as usize {
-                    moving[fill[x]] = j as u32;
-                    fill[x] += 1;
+        // The table costs O(n + sum of supports); with a handful of
+        // generators scanning all of them at each point is cheaper.
+        let indexed = selected.len() > DIRECT_SCAN_GENERATORS;
+        let mut offsets = Vec::new();
+        let mut moving = Vec::new();
+        if indexed {
+            offsets = vec![0usize; n + 1];
+            for &id in &selected {
+                for (x, &y) in self.arena.get(id).images().iter().enumerate() {
+                    if x != y as usize {
+                        offsets[x + 1] += 1;
+                    }
+                }
+            }
+            for x in 0..n {
+                offsets[x + 1] += offsets[x];
+            }
+            let mut fill = offsets.clone();
+            moving = vec![0u32; offsets[n]];
+            for (j, &id) in selected.iter().enumerate() {
+                for (x, &y) in self.arena.get(id).images().iter().enumerate() {
+                    if x != y as usize {
+                        moving[fill[x]] = j as u32;
+                        fill[x] += 1;
+                    }
                 }
             }
         }
-        drop(fill);
+        // The prefix levels made by `empty` are fresh and private: reuse
+        // their degree-sized arrays.
+        let mut fresh = std::mem::take(&mut self.levels).into_iter();
         let mut levels = Vec::with_capacity(base.len());
         let mut order = GroupOrder::one();
         for (i, &b) in base.iter().enumerate() {
-            let mut level = Level::new(n, b);
+            let mut level = fresh
+                .next()
+                .and_then(|level| Arc::try_unwrap(level).ok())
+                .filter(|level| level.base == b && level.generators.is_empty())
+                .unwrap_or_else(|| Level::new(n, b));
             for (j, &id) in selected.iter().enumerate() {
                 if depths[j] >= i {
                     level.generators.push(id);
@@ -1031,9 +1063,17 @@ impl PermutationGroup {
                     checkpoint()?;
                 }
                 let x = level.orbit[head];
-                for &j in &moving[offsets[x as usize]..offsets[x as usize + 1]] {
-                    if depths[j as usize] >= i {
-                        let id = selected[j as usize];
+                if indexed {
+                    for &j in &moving[offsets[x as usize]..offsets[x as usize + 1]] {
+                        if depths[j as usize] >= i {
+                            let id = selected[j as usize];
+                            level.discover(x, id, &self.arena);
+                            level.discover(x, self.arena.inverse(id), &self.arena);
+                        }
+                    }
+                } else {
+                    for j in 0..level.generators.len() {
+                        let id = level.generators[j];
                         level.discover(x, id, &self.arena);
                         level.discover(x, self.arena.inverse(id), &self.arena);
                     }
@@ -1339,7 +1379,7 @@ impl PermutationGroup {
                     _ => {
                         let mut tree_generators = Vec::new();
                         for &v in &level.orbit[1..] {
-                            let edge = level.edge[v as usize];
+                            let edge = level.edge_at(v);
                             if !tree_generators.contains(&edge) {
                                 tree_generators.push(edge);
                             }
@@ -1619,14 +1659,14 @@ impl PermutationGroup {
             }
             second.transversal(image, &self.arena, &mut residue, &mut path);
             let n = self.degree;
-            let row = old.index[point as usize] * n;
+            let row = old.index_at(point) * n;
             if row + n <= old.cache.forward.len() {
                 strip_images::<false>(&mut residue, &old.cache.forward[row..row + n]);
             } else {
                 path.clear();
                 let mut cur = point;
                 while cur != old.base {
-                    path.push(old.edge[cur as usize]);
+                    path.push(old.edge_at(cur));
                     cur = old.parent[cur as usize];
                 }
                 for &id in path.iter().rev() {
@@ -1797,8 +1837,8 @@ impl PermutationGroup {
             for &point in &l.orbit {
                 if point != l.base {
                     let parent = l.parent[point as usize];
-                    if l.index[parent as usize] >= l.index[point as usize]
-                        || self.arena.get(l.edge[point as usize]).images()[parent as usize] != point
+                    if l.index_at(parent) >= l.index_at(point)
+                        || self.arena.get(l.edge_at(point)).images()[parent as usize] != point
                     {
                         return Err(Error::Verification("invalid Schreier tree edge".into()));
                     }
@@ -1845,6 +1885,93 @@ impl PermutationGroup {
             order: self.order(),
         })
     }
+    /// Whether every order-certified chain is audited by [`Self::verify`] when
+    /// it is built: always in debug builds, and in release builds with the
+    /// `audit-certificates` feature (of this crate or of the `caylex` facade).
+    pub const CERTIFICATES_AUDITED: bool =
+        cfg!(any(debug_assertions, feature = "audit-certificates"));
+
+    /// A cheap probabilistic audit of completeness: sift `samples` random
+    /// elements of the group generated by the input generators.
+    ///
+    /// Elements come from the product-replacement walk, deterministic for a
+    /// given `seed`. A complete chain accepts every element of the group. If
+    /// the chain is incomplete (for instance because an order certificate was
+    /// wrong: a user-defined Refiner that breaks equivariance can make a
+    /// search over-count), the elements it accepts are the `N` products of
+    /// its transversals, fewer than the true order `|G|`, so a uniformly
+    /// random element is rejected with probability at least `1 - N/|G|`.
+    /// The walk is only approximately uniform, so this is evidence, not a
+    /// proof; [`Self::verify`] is the exact check. Cost: one sift per sample
+    /// plus a fixed warm-up of the walk. Returns the number of elements
+    /// sifted, or `Error::Verification` naming the first rejected one.
+    pub fn audit_sample(&self, samples: usize, seed: u64) -> Result<usize> {
+        checkpoint()?;
+        let generators: Vec<&Permutation> =
+            self.original.iter().map(|&id| self.arena.get(id)).collect();
+        if generators.is_empty() || samples == 0 {
+            return Ok(0);
+        }
+        let mut state = seed;
+        let mut next = move |bound: usize| -> usize {
+            state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = state;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            ((z ^ (z >> 31)) % bound as u64) as usize
+        };
+        // Product replacement: slots hold group elements, the accumulator is
+        // the sample. Ten slots and fifty warm-up steps are the usual choice.
+        let slots = generators.len().max(10);
+        let mut pool: Vec<Vec<u32>> = (0..slots)
+            .map(|i| generators[i % generators.len()].images().to_vec())
+            .collect();
+        let mut accumulator: Vec<u32> = (0..self.degree as u32).collect();
+        let mut product = vec![0u32; self.degree];
+        let mut inverse = vec![0u32; self.degree];
+        let mut step = |pool: &mut [Vec<u32>], accumulator: &mut [u32]| {
+            let i = next(slots);
+            let mut j = next(slots - 1);
+            if j >= i {
+                j += 1;
+            }
+            // pool[i] <- pool[i] * pool[j]^(+-1); accumulator <- accumulator * pool[i]
+            // (right action: apply the left factor first).
+            let factor: &[u32] = if next(2) == 1 {
+                for (z, &w) in pool[j].iter().enumerate() {
+                    inverse[w as usize] = z as u32;
+                }
+                &inverse
+            } else {
+                &pool[j]
+            };
+            for (out, &y) in product.iter_mut().zip(&pool[i]) {
+                *out = factor[y as usize];
+            }
+            pool[i].copy_from_slice(&product);
+            for x in accumulator.iter_mut() {
+                *x = pool[i][*x as usize];
+            }
+        };
+        for _ in 0..50 {
+            step(&mut pool, &mut accumulator);
+        }
+        let mut images = Vec::with_capacity(self.degree);
+        for sample in 0..samples {
+            checkpoint()?;
+            step(&mut pool, &mut accumulator);
+            images.clear();
+            images.extend_from_slice(&accumulator);
+            let depth = sift::<false>(&mut images, &self.levels, &self.arena, 0);
+            if depth != self.levels.len() || !is_identity(&images) {
+                return Err(Error::Verification(format!(
+                    "sampled element {sample} of the generated group is rejected: the chain is incomplete"
+                )));
+            }
+        }
+        Ok(samples)
+    }
+
     /// Main array payload, including retained transversals; not process RSS.
     pub fn storage_bytes_lower_bound(&self) -> usize {
         self.arena.permutations.len() * self.degree * size_of::<u32>()
@@ -1868,8 +1995,8 @@ impl PermutationGroup {
                     l.cache.bytes()
                         + l.orbit.len() * size_of::<u32>()
                         + l.parent.len() * size_of::<u32>()
-                        + (l.index.len() + l.edge.len() + l.generators.len() + l.checked.len())
-                            * size_of::<usize>()
+                        + (l.index.len() + l.edge.len()) * size_of::<u32>()
+                        + (l.generators.len() + l.checked.len()) * size_of::<usize>()
                 })
                 .sum::<usize>()
     }
@@ -1910,10 +2037,15 @@ impl PermutationGroup {
         }
         // A base swap may retire generators. All surviving tree edge labels
         // belong to the level generating lists, including inverse orientations.
+        // Deeper levels repeat their ancestors' generators, so mark arena
+        // ids instead of searching the list (O(levels * generators) total).
         self.strong.clear();
+        let mut seen = vec![false; self.arena.permutations.len()];
         for level in &self.levels {
             for &id in &level.generators {
-                if !self.strong.contains(&id) && !self.strong.contains(&self.arena.inverse(id)) {
+                let inverse = self.arena.inverse(id);
+                if !seen[id.0] && !seen[inverse.0] {
+                    seen[id.0] = true;
                     self.strong.push(id);
                 }
             }
@@ -2311,7 +2443,7 @@ impl PermutationGroup {
             let mut cur = point;
             while cur != level.base {
                 checkpoint()?;
-                let id = level.edge[cur as usize];
+                let id = level.edge_at(cur);
                 path.push(id);
                 multiply_images(&mut images, self.arena.get(self.arena.inverse(id)));
                 cur = level.parent[cur as usize];

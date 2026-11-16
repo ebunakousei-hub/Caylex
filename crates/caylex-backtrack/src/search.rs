@@ -28,6 +28,19 @@ pub trait Refiner: Send + Sync {
         context: &mut RefinementContext<'_>,
     ) -> bool;
     fn is_satisfied(&self, p: &Permutation) -> bool;
+    /// Override when testing the leaf can fail, for example due to a nested
+    /// search reaching a resource limit.
+    fn try_is_satisfied(&self, p: &Permutation) -> Result<bool> {
+        Ok(self.is_satisfied(p))
+    }
+    fn try_refine(
+        &self,
+        partition: &mut Partition,
+        side: Side,
+        context: &mut RefinementContext<'_>,
+    ) -> Result<bool> {
+        Ok(self.refine(partition, side, context))
+    }
     /// False for a transporter between distinct objects.
     fn is_stabilizer(&self) -> bool {
         true
@@ -87,6 +100,9 @@ pub trait RefinerSession: Send {
         Ok(())
     }
     fn check(&mut self, p: &Permutation) -> bool;
+    fn try_check(&mut self, p: &Permutation) -> Result<bool> {
+        Ok(self.check(p))
+    }
     /// Lower bound on heap memory owned by this session.
     fn memory_bytes(&self) -> usize {
         0
@@ -116,6 +132,18 @@ impl<T: Refiner + ?Sized> RefinerSession for StaticSession<'_, T> {
     fn check(&mut self, p: &Permutation) -> bool {
         self.refiner.is_satisfied(p)
     }
+    fn try_check(&mut self, p: &Permutation) -> Result<bool> {
+        self.refiner.try_is_satisfied(p)
+    }
+}
+
+fn check_sessions(sessions: &mut [Box<dyn RefinerSession + '_>], p: &Permutation) -> Result<bool> {
+    for session in sessions {
+        if !session.try_check(p)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 #[derive(Clone, Copy, Debug)]
 pub struct SearchConfig {
@@ -759,7 +787,7 @@ impl<'a> Search<'a> {
                 stats: &mut self.stats,
                 frontier: self.frontier,
             };
-            if !r.refine(&mut self.partition, side, &mut context) {
+            if !r.try_refine(&mut self.partition, side, &mut context)? {
                 return Ok(false);
             }
             if let Some((action_index, action)) = &mut self.canonical_action {
@@ -1085,7 +1113,7 @@ impl<'a> Search<'a> {
                 images[from as usize] = to;
             }
             let p = Permutation::new(images)?;
-            let ok = self.sessions.iter_mut().all(|r| r.check(&p));
+            let ok = check_sessions(&mut self.sessions, &p)?;
             if ok {
                 if self.representative.is_none() {
                     self.representative = Some(p.clone());
@@ -1140,7 +1168,7 @@ impl<'a> Search<'a> {
                         }
                         let p = Permutation::new(images)?;
                         if !p.is_identity()
-                            && self.sessions.iter_mut().all(|r| r.check(&p))
+                            && check_sessions(&mut self.sessions, &p)?
                             && !self.generators.contains(&p)
                         {
                             self.generators.push(p);
@@ -1204,7 +1232,14 @@ pub fn canonical_search_with_generators(
     }
     let mut s = Search::new(degree, refiners, config, true, false)?;
     for generator in generators {
-        if generator.degree() != degree || refiners.iter().any(|r| !r.is_satisfied(generator)) {
+        let mut valid = generator.degree() == degree;
+        for refiner in refiners {
+            if !valid || !refiner.try_is_satisfied(generator)? {
+                valid = false;
+                break;
+            }
+        }
+        if !valid {
             return Err(Error::InvalidConstraint(
                 "invalid known automorphism generator".into(),
             ));

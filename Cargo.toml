@@ -7,7 +7,7 @@ license = "MIT"
 authors = ["Caylex contributors"]
 keywords = ["group-theory", "permutations", "graphs", "canonicalization"]
 categories = ["algorithms", "mathematics"]
-version = "0.6.5"
+version = "0.6.6"
 edition = "2024"
 rust-version = "1.85"
 publish = false
@@ -35,6 +35,10 @@ keywords.workspace = true
 categories.workspace = true
 readme = "README.md"
 description = "Exact finite permutation groups and graph search"
+
+[features]
+# See crates/caylex-bsgs: full Schreier audit of certified chains in release builds.
+audit-certificates = ["caylex-bsgs/audit-certificates"]
 
 [dependencies]
 caylex-core.workspace = true

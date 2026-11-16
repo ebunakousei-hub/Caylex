@@ -1,0 +1,472 @@
+//! Maximal strong modules of a graph whose root decomposition node is prime.
+//!
+//! A *module* is a vertex set that every outside vertex sees uniformly (all
+//! adjacent or all non-adjacent). If a graph `H` with at least two vertices
+//! and its complement are both connected, its maximal strong modules
+//! `M_1, …, M_k` partition the vertices, every proper module lies inside one
+//! of them, and the quotient on them is prime (Gallai). Automorphisms permute
+//! the `M_i` and map each to an isomorphic one, so `Aut(H)` is assembled from
+//! the module groups and the automorphism group of the quotient coloured by
+//! the isomorphism classes of the modules.
+//!
+//! Twins are the modules of size two; this module finds every other kind.
+//! The result is the canonical set of maximal strong modules, independent of
+//! the vertices the procedure starts from; only its running time depends on
+//! them, so structural codes stay isomorphism invariant.
+//!
+//! **`P(v)`, the maximal modules not containing `v`.** They are disjoint (two
+//! overlapping modules avoiding `v` have a union avoiding `v`) and cover the
+//! other vertices, so they form the coarsest partition in which `{v}` is a
+//! class and every other class is a module. It is reached by refinement:
+//! split a class `C` by any vertex `x ∉ C` into `C ∩ N(x)` and `C \ N(x)`. A
+//! module inside `C` avoiding `x` lies on one side, so no maximal module is
+//! ever cut. To make every final class uniform for every outside vertex, each
+//! split of `C` into parts `A` (the smaller) and `B` schedules `A`: each
+//! `y ∈ A` refines every class not containing it, and each outside vertex
+//! `x` refines the classes inside `A` by `N(x) ∩ A`, enumerated from `A`'s
+//! adjacency. Every pair (vertex, final class not containing it) was
+//! separated by some split, and that split's task makes the class uniform
+//! for the vertex, whichever side it fell on. A vertex is in the smaller part
+//! `O(log n)` times, so the total is `O(m log^2 n)` with the sorting.
+//!
+//! **`M_v`, the maximal strong module containing `v`.** For `u ∉ M_v`, `M_v`
+//! is a maximal module avoiding `u` (any larger proper module would contain
+//! two maximal strong modules), so it is the class of `P(u)` containing `v`.
+//! The minimal module containing that class and `u` is the whole vertex set
+//! exactly when `u ∉ M_v`; otherwise it is a module inside `M_v`, which
+//! excludes more candidates for the next `u`. The other maximal strong
+//! modules are the classes of `P(v)` outside `M_v`.
+use super::View;
+use caylex_core::{Result, resources::checkpoint};
+
+/// Partition refinement over the vertices of a view.
+struct Refinement<'a> {
+    view: View<'a>,
+    order: Vec<u32>,
+    pos: Vec<u32>,
+    class_of: Vec<u32>,
+    start: Vec<u32>,
+    end: Vec<u32>,
+    moved: Vec<u32>,
+    touched: Vec<u32>,
+    // Order ranges of parts to process. A part stays inside the range it
+    // occupied when it was split off: refinement only permutes within classes.
+    tasks: Vec<(u32, u32)>,
+    stamp: Vec<u32>,
+    epoch: u32,
+    pairs: Vec<(u32, u32)>,
+    scratch: Vec<u32>,
+    part: Vec<u32>,
+}
+impl<'a> Refinement<'a> {
+    fn new(view: View<'a>) -> Self {
+        let n = view.n();
+        Self {
+            view,
+            order: (0..n as u32).collect(),
+            pos: (0..n as u32).collect(),
+            class_of: vec![0; n],
+            start: vec![0],
+            end: vec![n as u32],
+            moved: vec![0],
+            touched: vec![],
+            tasks: vec![],
+            stamp: vec![0; n],
+            epoch: 0,
+            pairs: vec![],
+            scratch: vec![],
+            part: vec![],
+        }
+    }
+    /// Split every class by membership in `marked` (distinct vertices, none
+    /// in a class that the caller's pivot belongs to). The smaller part of
+    /// each split gets the new class id and is scheduled.
+    fn refine_by(&mut self, marked: &[u32]) {
+        for &t in marked {
+            let c = self.class_of[t as usize] as usize;
+            if self.end[c] - self.start[c] == 1 {
+                // A single vertex cannot be split.
+                continue;
+            }
+            if self.moved[c] == 0 {
+                self.touched.push(c as u32);
+            }
+            let back = self.end[c] - 1 - self.moved[c];
+            let other = self.order[back as usize];
+            let here = self.pos[t as usize];
+            self.order.swap(here as usize, back as usize);
+            self.pos[other as usize] = here;
+            self.pos[t as usize] = back;
+            self.moved[c] += 1;
+        }
+        while let Some(c) = self.touched.pop() {
+            let c = c as usize;
+            let m = self.moved[c];
+            self.moved[c] = 0;
+            let size = self.end[c] - self.start[c];
+            if m == size {
+                continue;
+            }
+            let id = self.start.len() as u32;
+            // The smaller part becomes the new class; only it is relabelled.
+            let (lo, hi) = if 2 * m <= size {
+                let lo = self.end[c] - m;
+                let hi = self.end[c];
+                self.end[c] = lo;
+                (lo, hi)
+            } else {
+                let lo = self.start[c];
+                let hi = self.end[c] - m;
+                self.start[c] = hi;
+                (lo, hi)
+            };
+            self.start.push(lo);
+            self.end.push(hi);
+            self.moved.push(0);
+            for &x in &self.order[lo as usize..hi as usize] {
+                self.class_of[x as usize] = id;
+            }
+            self.tasks.push((lo, hi));
+        }
+    }
+    /// Refine every class not containing `x` by `N(x)`.
+    fn split_by(&mut self, x: u32) {
+        let own = self.class_of[x as usize];
+        let mut marked = std::mem::take(&mut self.scratch);
+        marked.clear();
+        marked.extend(
+            self.view
+                .row(x as usize)
+                .iter()
+                .copied()
+                .filter(|&w| self.class_of[w as usize] != own),
+        );
+        self.refine_by(&marked);
+        self.scratch = marked;
+    }
+    fn run(&mut self) -> Result<()> {
+        let n = self.order.len();
+        while let Some((lo, hi)) = self.tasks.pop() {
+            checkpoint()?;
+            if self.start.len() == n {
+                // Every class is a single vertex: nothing left to split.
+                break;
+            }
+            self.epoch += 1;
+            let epoch = self.epoch;
+            for i in lo..hi {
+                let y = self.order[i as usize];
+                self.stamp[y as usize] = epoch;
+            }
+            // The part's vertices refine every class not containing them.
+            // Splitting inside the range only permutes it, so the snapshot
+            // is read from a copy of the range.
+            let mut part = std::mem::take(&mut self.part);
+            part.clear();
+            part.extend_from_slice(&self.order[lo as usize..hi as usize]);
+            for &y in &part {
+                self.split_by(y);
+            }
+            // Every outside vertex refines the classes inside the part.
+            let mut pairs = std::mem::take(&mut self.pairs);
+            pairs.clear();
+            for &y in &part {
+                for &x in self.view.row(y as usize) {
+                    if self.stamp[x as usize] != epoch {
+                        pairs.push((x, y));
+                    }
+                }
+            }
+            pairs.sort_unstable();
+            let mut marked = Vec::new();
+            let mut i = 0;
+            while i < pairs.len() {
+                let x = pairs[i].0;
+                marked.clear();
+                while i < pairs.len() && pairs[i].0 == x {
+                    marked.push(pairs[i].1);
+                    i += 1;
+                }
+                self.refine_by(&marked);
+            }
+            self.pairs = pairs;
+            self.part = part;
+        }
+        Ok(())
+    }
+    fn classes(&self) -> Vec<Vec<u32>> {
+        (0..self.start.len())
+            .filter(|&c| self.end[c] > self.start[c])
+            .map(|c| self.order[self.start[c] as usize..self.end[c] as usize].to_vec())
+            .collect()
+    }
+}
+
+/// Whether colour refinement (1-dimensional Weisfeiler–Leman, starting from
+/// the vertex colours) ends with every vertex in its own cell.
+///
+/// Then the automorphism group is trivial, and decomposing into modules
+/// cannot shorten the generic search, whose root refinement already makes
+/// the partition discrete; the caller skips the module search. Colours are
+/// ranks of (previous colour, hash of the neighbours' colour multiset)
+/// after sorting, so the outcome depends only on the graph up to
+/// isomorphism (and the structural code stays invariant). A hash collision
+/// can only merge cells, so "discrete" is never claimed wrongly.
+fn refinement_is_discrete(view: View<'_>) -> Result<bool> {
+    let n = view.n();
+    let mut colors: Vec<u32> = {
+        let mut values: Vec<u32> = view.colors.to_vec();
+        values.sort_unstable();
+        values.dedup();
+        view.colors
+            .iter()
+            .map(|c| values.binary_search(c).expect("present") as u32)
+            .collect()
+    };
+    let mut count = colors.iter().max().map_or(0, |&c| c as usize + 1);
+    let mut keys: Vec<(u32, u64, u32)> = Vec::with_capacity(n);
+    loop {
+        checkpoint()?;
+        if count == n {
+            return Ok(true);
+        }
+        keys.clear();
+        for v in 0..n {
+            let hash = view
+                .row(v)
+                .iter()
+                .map(|&w| super::mix(colors[w as usize]))
+                .fold(0u64, u64::wrapping_add);
+            keys.push((colors[v], hash, v as u32));
+        }
+        keys.sort_unstable();
+        let mut next = 0u32;
+        for i in 0..n {
+            if i > 0 && (keys[i].0, keys[i].1) != (keys[i - 1].0, keys[i - 1].1) {
+                next += 1;
+            }
+            colors[keys[i].2 as usize] = next;
+        }
+        let refined = next as usize + 1;
+        if refined == count {
+            return Ok(false);
+        }
+        count = refined;
+    }
+}
+
+/// Adjacency rows as bit masks, for views with at most 64 vertices.
+fn masks(view: View<'_>) -> Option<Vec<u64>> {
+    (view.n() <= 64).then(|| {
+        (0..view.n())
+            .map(|v| view.row(v).iter().fold(0u64, |m, &w| m | 1 << w))
+            .collect()
+    })
+}
+
+/// [`avoiding`] on bit masks: split any class `C` by any `x ∉ C` with
+/// `0 < |C ∩ N(x)| < |C|` until no split applies. Every split is forced (as
+/// in [`Refinement`]), so the fixed point is the same coarsest partition.
+fn avoiding_small(adj: &[u64], v: u32) -> (Vec<u32>, Vec<Vec<u32>>) {
+    let n = adj.len();
+    let all = if n == 64 { u64::MAX } else { (1u64 << n) - 1 };
+    let mut classes = vec![1u64 << v, all & !(1u64 << v)];
+    classes.retain(|&c| c != 0);
+    // A class that no outside vertex splits stays final: its outside set
+    // never changes. So each class is checked until stable, once, and the
+    // parts split off are appended and checked in turn: O(n^2) word steps.
+    let mut i = 0;
+    while i < classes.len() {
+        let mut c = classes[i];
+        let mut split = true;
+        while split && c.count_ones() > 1 {
+            split = false;
+            for (x, &row) in adj.iter().enumerate() {
+                if c >> x & 1 == 1 {
+                    continue;
+                }
+                let inside = c & row;
+                if inside != 0 && inside != c {
+                    classes.push(c & !inside);
+                    c = inside;
+                    split = true;
+                }
+            }
+        }
+        classes[i] = c;
+        i += 1;
+    }
+    let mut class_of = vec![0u32; n];
+    let mut lists = Vec::with_capacity(classes.len());
+    for (k, &c) in classes.iter().enumerate() {
+        let mut list = Vec::with_capacity(c.count_ones() as usize);
+        let mut rest = c;
+        while rest != 0 {
+            let x = rest.trailing_zeros();
+            rest &= rest - 1;
+            class_of[x as usize] = k as u32;
+            list.push(x);
+        }
+        lists.push(list);
+    }
+    (class_of, lists)
+}
+
+/// [`closure`] on bit masks.
+fn closure_small(adj: &[u64], seed: &[u32]) -> Vec<bool> {
+    let n = adj.len();
+    let mut m = seed.iter().fold(0u64, |m, &x| m | 1 << x);
+    loop {
+        let mut add = 0u64;
+        for (x, &row) in adj.iter().enumerate() {
+            if m >> x & 1 == 0 {
+                let inside = row & m;
+                if inside != 0 && inside != m {
+                    add |= 1 << x;
+                }
+            }
+        }
+        if add == 0 {
+            return (0..n).map(|x| m >> x & 1 == 1).collect();
+        }
+        m |= add;
+    }
+}
+
+/// The maximal modules not containing `v`, and `{v}`, as a partition.
+fn avoiding(view: View<'_>, v: u32) -> Result<(Vec<u32>, Vec<Vec<u32>>)> {
+    if let Some(adj) = masks(view) {
+        return Ok(avoiding_small(&adj, v));
+    }
+    let mut refinement = Refinement::new(view);
+    refinement.refine_by(&[v]);
+    refinement.run()?;
+    Ok((refinement.class_of.clone(), refinement.classes()))
+}
+
+/// The minimal module containing `seed`.
+fn closure(view: View<'_>, seed: &[u32]) -> Result<Vec<bool>> {
+    if let Some(adj) = masks(view) {
+        return Ok(closure_small(&adj, seed));
+    }
+    let n = view.n();
+    let mut inside = vec![false; n];
+    let mut count = vec![0u32; n];
+    let mut size = 0u32;
+    let mut queue: Vec<u32> = Vec::new();
+    for &x in seed {
+        if !inside[x as usize] {
+            inside[x as usize] = true;
+            queue.push(x);
+        }
+    }
+    loop {
+        while let Some(y) = queue.pop() {
+            size += 1;
+            for &w in view.row(y as usize) {
+                count[w as usize] += 1;
+            }
+        }
+        checkpoint()?;
+        // An outside vertex with some but not all of the set as neighbours
+        // splits it and must join. Repeat until none is left.
+        for x in 0..n {
+            if !inside[x] && count[x] > 0 && count[x] < size {
+                inside[x] = true;
+                queue.push(x as u32);
+            }
+        }
+        if queue.is_empty() {
+            return Ok(inside);
+        }
+    }
+}
+
+/// The maximal strong modules of `view` (local names), assuming the view and
+/// its complement are connected; `None` if every one is a single vertex
+/// (the view is prime).
+pub(super) fn maximal_strong_modules(view: View<'_>) -> Result<Option<Vec<Vec<u32>>>> {
+    let n = view.n();
+    if n < 4 {
+        // A connected and co-connected graph on two or three vertices does
+        // not exist; on fewer it is trivial.
+        return Ok(None);
+    }
+    if refinement_is_discrete(view)? {
+        return Ok(None);
+    }
+    let all = |set: &[bool]| set.iter().all(|&b| b);
+    let mut v = 0u32;
+    let (mut class_of, mut classes) = avoiding(view, v)?;
+    // Vertices known to lie in M_v.
+    let mut known: Vec<bool> = vec![false; n];
+    known[v as usize] = true;
+    if classes.len() == n {
+        // Every module avoiding v is trivial. Try a second vertex u.
+        let u = 1u32;
+        let (other_class_of, other) = avoiding(view, u)?;
+        if other.len() == n {
+            // Any nontrivial module contains both u and v.
+            let joint = closure(view, &[u, v])?;
+            if all(&joint) {
+                return Ok(None);
+            }
+            known = joint;
+        } else {
+            // A nontrivial module avoids u: continue from u.
+            v = u;
+            class_of = other_class_of;
+            classes = other;
+            known = vec![false; n];
+            known[v as usize] = true;
+        }
+    }
+    // Find M_v: try vertices of classes not yet known to lie inside it.
+    let module_v: Vec<u32> = loop {
+        checkpoint()?;
+        let candidate = classes
+            .iter()
+            .find(|class| !class.contains(&v) && !known[class[0] as usize])
+            .map(|class| class[0]);
+        let Some(u) = candidate else {
+            // Unreachable for a connected, co-connected view: at least three
+            // maximal strong modules lie outside M_v.
+            return Ok(None);
+        };
+        let (u_class_of, _) = avoiding(view, u)?;
+        let target = u_class_of[v as usize];
+        let y: Vec<u32> = (0..n as u32)
+            .filter(|&x| u_class_of[x as usize] == target)
+            .collect();
+        let mut seed = y.clone();
+        seed.push(u);
+        let joint = closure(view, &seed)?;
+        if all(&joint) {
+            break y;
+        }
+        // u lies in M_v, and so does the whole closure.
+        let mut grown: Vec<u32> = (0..n as u32)
+            .filter(|&x| joint[x as usize] || known[x as usize])
+            .collect();
+        grown.push(v);
+        known = closure(view, &grown)?;
+    };
+    let mut in_v = vec![false; n];
+    for &x in &module_v {
+        in_v[x as usize] = true;
+    }
+    let mut modules = vec![module_v];
+    let v_class = class_of[v as usize];
+    for class in classes {
+        let c = class_of[class[0] as usize];
+        if c != v_class && !in_v[class[0] as usize] {
+            modules.push(class);
+        }
+    }
+    if modules.len() == n {
+        return Ok(None);
+    }
+    debug_assert!(modules.len() >= 4);
+    debug_assert_eq!(modules.iter().map(Vec::len).sum::<usize>(), n);
+    Ok(Some(modules))
+}

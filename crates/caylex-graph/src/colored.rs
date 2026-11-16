@@ -114,6 +114,31 @@ impl ColoredDigraph {
     pub fn degree(&self) -> usize {
         self.colors.len()
     }
+    /// Vertex colours.
+    pub fn colors(&self) -> &[u32] {
+        &self.colors
+    }
+    /// Arcs leaving `v` as parallel slices `(targets, colours)`, sorted by
+    /// `(colour, target)`; loops included.
+    pub(crate) fn out_row(&self, v: usize) -> (&[u32], &[u32]) {
+        let range = self.outgoing.offsets[v]..self.outgoing.offsets[v + 1];
+        (
+            &self.outgoing.neighbors[range.clone()],
+            &self.outgoing.colors[range],
+        )
+    }
+    /// Arcs entering `v` as `(sources, colours)`, sorted by `(colour, source)`.
+    pub(crate) fn in_row(&self, v: usize) -> (&[u32], &[u32]) {
+        let range = self.incoming.offsets[v]..self.incoming.offsets[v + 1];
+        (
+            &self.incoming.neighbors[range.clone()],
+            &self.incoming.colors[range],
+        )
+    }
+    /// Number of arcs, loops included.
+    pub fn arc_count(&self) -> usize {
+        self.outgoing.neighbors.len()
+    }
     pub fn is_automorphism(&self, p: &Permutation) -> Result<bool> {
         if p.degree() != self.degree() {
             return Err(Error::DegreeMismatch {

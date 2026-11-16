@@ -74,6 +74,20 @@ def shuffled(case, rng, name):
     return dict(name=name, degree=n, edges=[[p[a], p[b]] for a, b in case['edges']], colors=colors)
 
 
+def substitute(quotient, modules):
+    """Substitute modules[i] (n, edges, colors) for vertex i of quotient."""
+    k, quotient_edges, _ = quotient
+    start = [0]
+    for n, _, _ in modules:
+        start.append(start[-1]+n)
+    edges, colors = [], []
+    for i, (n, inner, inner_colors) in enumerate(modules):
+        edges += [[a+start[i], b+start[i]] for a, b in inner]
+        colors += inner_colors
+    edges += [[x, y] for a, b in quotient_edges for x in range(start[a], start[a+1]) for y in range(start[b], start[b+1])]
+    return start[k], edges, colors
+
+
 def cases():
     rng = random.Random(20261110)
     petersen = [[i, (i+1) % 5] for i in range(5)]+[[i+5, (i+2) % 5+5] for i in range(5)]+[[i, i+5] for i in range(5)]
@@ -121,6 +135,22 @@ def cases():
             piece = plain(n, random_edges(n, 0.5, rng))
             parts += [piece]*rng.randrange(1, 3)
         named.append((f'random-union-{i}', union(parts)))
+    # Modules that are not twin classes, at prime nodes (0.6.6).
+    p4 = plain(4, [[0, 1], [1, 2], [2, 3]])
+    c5 = plain(5, cycle(5))
+    bull = plain(5, [[0, 1], [1, 2], [2, 0], [1, 3], [2, 4]])
+    named += [('P4[P4]', substitute(p4, [p4]*4)),
+              ('C5[P4]', substitute(c5, [p4]*5)),
+              ('Petersen[C5]', substitute(plain(10, petersen), [c5]*10)),
+              ('C5[P4[P4]]', substitute(c5, [substitute(p4, [p4]*4)]*5)),
+              ('bull[C5,P4,P4,K2,K1]', substitute(bull, [c5, p4, p4, plain(2, [[0, 1]]), plain(1, [])]))]
+    for i in range(10):
+        quotient = rng.choice([p4, c5, bull, plain(10, petersen)])
+        template = plain(rng.randrange(3, 6), [])
+        template = (template[0], random_edges(template[0], 0.5, rng), template[2])
+        modules = [template if i % 2 == 0 else (lambda n: plain(n, random_edges(n, 0.5, rng)))(rng.randrange(1, 6)) for _ in range(quotient[0])]
+        n, edges, colors = substitute(quotient, modules)
+        named.append((f'modules-{i}', (n, edges, [rng.randrange(2) for _ in range(n)] if i % 3 == 1 else colors)))
     graphs = [dict(name=name, degree=n, edges=edges, colors=colors) for name, (n, edges, colors) in named]
     # Input order must not matter: analyse a shuffled copy, never the tidy one.
     graphs = [shuffled(g, rng, g['name']) for g in graphs]
@@ -260,6 +290,8 @@ def main():
                   graphs_without_generic_search=sum(r['generic_searches'] == 0 for r in results),
                   union_nodes=sum(r['union_nodes'] for r in results), join_nodes=sum(r['join_nodes'] for r in results),
                   twin_nodes=sum(r['twin_nodes'] for r in results),
+                  module_nodes=sum(r['module_nodes'] for r in results),
+                  graphs_with_modules=sum(r['module_nodes'] > 0 for r in results),
                   isomorphism_pairs=len(isomorphisms), isomorphic_pairs=sum(1 for _, iso, _ in isomorphisms if iso),
                   largest_order=max((r['order'] for r in results), key=int),
                   dataset_sha256=digest(DATASET), example_executable_sha256=digest(binary),

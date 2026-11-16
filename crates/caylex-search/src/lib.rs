@@ -11,6 +11,9 @@ use caylex_core::{Error, Result, validate_degree};
 use caylex_graph::ColoredDigraph;
 use caylex_permutation::Permutation;
 
+mod extra;
+pub use extra::{ExtraVertexRefiner, Structure};
+
 fn validate_points(n: usize, points: &[u32]) -> Result<()> {
     for &point in points {
         if point as usize >= n {
@@ -1282,6 +1285,53 @@ pub fn tuple_transporter(
         .with_refiner(&a)?
         .with_refiner(&b)?
         .transporter(config)
+}
+
+/// `G_S` for a composite object `S` (nested sets, tuples, points and
+/// constants), searched with the extra-vertex refiner of [`ExtraVertexRefiner`].
+pub fn structure_stabilizer(
+    g: &PermutationGroup,
+    object: &Structure,
+    config: SearchConfig,
+) -> Result<SubgroupResult> {
+    let _scope = caylex_core::ResourceScope::enter(config.resource_limits())?;
+    let a = GroupRefiner::new(g);
+    let b = ExtraVertexRefiner::structure(g.degree(), object)?;
+    SearchProblem::new(g.degree())
+        .with_refiner(&a)?
+        .with_refiner(&b)?
+        .subgroup(config)
+}
+/// An element of `G` mapping the composite object `left` to `right`.
+pub fn structure_transporter(
+    g: &PermutationGroup,
+    left: &Structure,
+    right: &Structure,
+    config: SearchConfig,
+) -> Result<TransporterResult> {
+    let _scope = caylex_core::ResourceScope::enter(config.resource_limits())?;
+    let a = GroupRefiner::new(g);
+    let b = ExtraVertexRefiner::structure_transporter(g.degree(), left, right)?;
+    SearchProblem::new(g.degree())
+        .with_refiner(&a)?
+        .with_refiner(&b)?
+        .transporter(config)
+}
+/// The elements of `G` that extend to automorphisms of a coloured digraph on
+/// the points `0..n` and `colors.len() - n` extra vertices.
+pub fn extra_vertex_digraph_stabilizer(
+    g: &PermutationGroup,
+    colors: &[u32],
+    arcs: &[(u32, u32, u32)],
+    config: SearchConfig,
+) -> Result<SubgroupResult> {
+    let _scope = caylex_core::ResourceScope::enter(config.resource_limits())?;
+    let a = GroupRefiner::new(g);
+    let b = ExtraVertexRefiner::digraph(g.degree(), colors, arcs)?;
+    SearchProblem::new(g.degree())
+        .with_refiner(&a)?
+        .with_refiner(&b)?
+        .subgroup(config)
 }
 
 /// Version 2 orders leaves by exact refinement trace and then structural code.

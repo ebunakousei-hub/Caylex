@@ -7,8 +7,9 @@ use caylex_graph::{
 use caylex_permutation::Permutation;
 use caylex_realization as realization;
 use caylex_search::{
-    RELATIVE_CANONICAL_CODE_VERSION, Refiner, SetRefiner, TupleRefiner, canonical_in_group,
-    centralizer, intersection, normalizer, set_stabilizer, set_transporter, tuple_stabilizer,
+    RELATIVE_CANONICAL_CODE_VERSION, Refiner, SetRefiner, Structure, TupleRefiner,
+    canonical_in_group, centralizer, extra_vertex_digraph_stabilizer, intersection, normalizer,
+    set_stabilizer, set_transporter, structure_stabilizer, structure_transporter, tuple_stabilizer,
     tuple_transporter,
 };
 use clap::Parser;
@@ -236,12 +237,23 @@ fn graph_request(request: &Value, directed: bool) -> Result<Value> {
     }
     Ok(output)
 }
-/// `Graph::analyze_structural`: the same input as `graph`, with codes of the
-/// structural kind (never comparable with `graph` codes).
+/// `Graph::analyze_structural` on the input of `graph`, or with
+/// `"directed": true` `ColoredDigraph::analyze_structural` on the input of
+/// `digraph`. Codes are of the structural kind (never comparable with `graph`
+/// or `digraph` codes, nor between the undirected and directed kinds).
 fn structure(request: &Value) -> Result<Value> {
     let start = Instant::now();
-    let graph = graph_input(request)?;
-    let result = graph.analyze_structural(config(request)?)?;
+    let directed = match request.get("directed") {
+        Some(value) => value.as_bool().ok_or("directed must be boolean")?,
+        None => false,
+    };
+    let (degree, result) = if directed {
+        let graph = colored_input(request)?;
+        (graph.degree(), graph.analyze_structural(config(request)?)?)
+    } else {
+        let graph = graph_input(request)?;
+        (graph.degree(), graph.analyze_structural(config(request)?)?)
+    };
     result.automorphisms.verify()?;
     let s = &result.structure;
     let factorization: Vec<_> = result
@@ -250,7 +262,7 @@ fn structure(request: &Value) -> Result<Value> {
         .into_iter()
         .map(|(p, e)| json!([p, e]))
         .collect();
-    let mut output = json!({"degree":graph.degree(),
+    let mut output = json!({"degree":degree,"directed":directed,
         "automorphism_order":result.automorphisms.order().to_string(),
         "order_factorization":factorization,
         "generators":result.automorphisms.generators().map(|p|p.images()).collect::<Vec<_>>(),
@@ -260,6 +272,7 @@ fn structure(request: &Value) -> Result<Value> {
         "structure":{"decomposed":s.decomposed(),"union_nodes":s.union_nodes,"join_nodes":s.join_nodes,
             "twin_nodes":s.twin_nodes,"twin_vertices_contracted":s.twin_vertices_contracted,
             "isomorphic_copies":s.isomorphic_copies,"peeled_nodes":s.peeled_nodes,
+            "module_nodes":s.module_nodes,"module_vertices_contracted":s.module_vertices_contracted,
             "generic_searches":s.generic_searches,"generic_vertices":s.generic_vertices,
             "largest_generic_search":s.largest_generic_search,"depth_fallbacks":s.depth_fallbacks,
             "generic_ns":s.generic_ns,"group_ns":s.group_ns,"recognition_ns":s.recognition_ns},
@@ -440,6 +453,32 @@ fn search(request: &Value) -> Result<Value> {
                 _ => normalizer(&g, &h, config)?,
             }
         }
+        "structure_stabilizer" => {
+            structure_stabilizer(&g, &parse_structure(&request["object"])?, config)?
+        }
+        "structure_transporter" => {
+            let left = parse_structure(&request["left"])?;
+            let right = parse_structure(&request["right"])?;
+            let result = structure_transporter(&g, &left, &right, config)?;
+            return Ok(
+                json!({ "operation": operation,"permutation": result.permutation.as_ref().map(|p| p.images()),
+                "elapsed_ns": start.elapsed().as_nanos() as u64,"stats": { "nodes": result.stats.nodes,"trace_pruned": result.stats.trace_pruned,"peak_memory_bytes": result.stats.peak_memory_bytes } }),
+            );
+        }
+        "extra_vertex_stabilizer" => {
+            let colors = points(&request["vertex_colors"], "vertex_colors")?;
+            let arcs = array(&request["arcs"], "arcs")?
+                .iter()
+                .map(|e| {
+                    let a = points(e, "arc")?;
+                    if a.len() != 3 {
+                        return Err("each arc must be [source,target,color]".into());
+                    }
+                    Ok((a[0], a[1], a[2]))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            extra_vertex_digraph_stabilizer(&g, &colors, &arcs, config)?
+        }
         "set_stabilizer" => set_stabilizer(&g, &points(&request["points"], "points")?, config)?,
         "tuple_stabilizer" => tuple_stabilizer(&g, &points(&request["points"], "points")?, config)?,
         "set_transporter" | "tuple_transporter" => {
@@ -467,6 +506,40 @@ fn search(request: &Value) -> Result<Value> {
             "constraint_pruned":result.stats.constraint_pruned,"group_preparations":result.stats.group_preparations,
             "coset_returns":result.stats.coset_returns,"peak_memory_bytes":result.stats.peak_memory_bytes } }),
     )
+}
+
+/// A composite object: a number is a point, `{"set":[...]}` and
+/// `{"tuple":[...]}` nest, `{"const":k}` is fixed by every permutation.
+fn parse_structure(value: &Value) -> Result<Structure> {
+    if let Some(point) = value.as_u64() {
+        return Ok(Structure::Point(
+            u32::try_from(point).map_err(|_| "point does not fit u32")?,
+        ));
+    }
+    let object = value
+        .as_object()
+        .filter(|o| o.len() == 1)
+        .ok_or("a structure is a point, {\"set\":[...]}, {\"tuple\":[...]} or {\"const\":k}")?;
+    let (kind, inner) = object.iter().next().expect("one entry");
+    match kind.as_str() {
+        "const" => Ok(Structure::Constant(
+            inner.as_u64().ok_or("const must be a u64")?,
+        )),
+        "set" | "tuple" => {
+            let items = inner
+                .as_array()
+                .ok_or("set and tuple take arrays")?
+                .iter()
+                .map(parse_structure)
+                .collect::<Result<Vec<_>>>()?;
+            Ok(if kind == "set" {
+                Structure::Set(items)
+            } else {
+                Structure::Tuple(items)
+            })
+        }
+        _ => Err("unknown structure kind".into()),
+    }
 }
 
 fn perm(request: &Value) -> Result<Value> {

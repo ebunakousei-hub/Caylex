@@ -1825,3 +1825,447 @@ fn affine_normalizer_requires_every_hypothesis() {
     let result = normalizer(&symmetric, &h, SearchConfig::default()).unwrap();
     assert_eq!(result.group.order().to_u128(), Some(64));
 }
+
+#[test]
+fn sampled_audit_accepts_complete_chains_and_rejects_false_certificates() {
+    let mut rng = Rng(0xA0D1);
+    for n in 2..=9 {
+        for count in 1..=3 {
+            let generators: Vec<Permutation> = (0..count).map(|_| rng.permutation(n)).collect();
+            let group = PermutationGroup::new(n, generators).unwrap();
+            // Nothing to sample from a trivial group (no nonidentity input).
+            let expected = if group.is_trivial() { 0 } else { 24 };
+            assert_eq!(group.audit_sample(24, n as u64).unwrap(), expected);
+        }
+    }
+    let graph = Graph::new(vec![0; 40], &cycle_edges(40)).unwrap();
+    let structural = graph.analyze_structural(SearchConfig::default()).unwrap();
+    assert_eq!(structural.automorphisms.audit_sample(64, 7).unwrap(), 64);
+    // A false certificate: S4 claimed to have order 4. The direct chain on
+    // base [0, 1, 2] reaches 4 at once, so the bound is (wrongly) attained
+    // and the incomplete chain is accepted, exactly the contract violation
+    // the audit exists for. It accepts 4 of the 24 elements.
+    let s4 = vec![
+        Permutation::from_cycles(4, &[&[0, 1, 2, 3]]).unwrap(),
+        Permutation::from_cycles(4, &[&[0, 1]]).unwrap(),
+    ];
+    let wrong = PermutationGroup::with_base_and_order_bound(
+        4,
+        s4.clone(),
+        &[0, 1, 2],
+        &GroupOrder::from_u128(4),
+    )
+    .unwrap();
+    assert_eq!(wrong.order().to_u128(), Some(4));
+    assert!(matches!(
+        wrong.audit_sample(32, 1),
+        Err(Error::Verification(_))
+    ));
+    assert!(wrong.verify().is_err());
+    // The certified constructor audits in debug builds (and with the
+    // `audit-certificates` feature), so the same claim is an error there.
+    let exact = PermutationGroup::with_base_and_exact_order(
+        4,
+        s4,
+        &[0, 1, 2],
+        Some(&GroupOrder::from_u128(4)),
+    );
+    assert_eq!(exact.is_err(), PermutationGroup::CERTIFICATES_AUDITED);
+    // The facade feature forwards to the BSGS crate.
+    assert_eq!(
+        PermutationGroup::CERTIFICATES_AUDITED,
+        cfg!(any(debug_assertions, feature = "audit-certificates"))
+    );
+}
+
+fn relabel_digraph(arcs: &[(u32, u32, u32)], colors: &[u32], p: &Permutation) -> ColoredDigraph {
+    let mut new_colors = vec![0; colors.len()];
+    for (v, &c) in colors.iter().enumerate() {
+        new_colors[p.images()[v] as usize] = c;
+    }
+    let new_arcs: Vec<_> = arcs
+        .iter()
+        .map(|&(a, b, c)| (p.images()[a as usize], p.images()[b as usize], c))
+        .collect();
+    ColoredDigraph::new(new_colors, &new_arcs).unwrap()
+}
+
+/// Every claim of one digraph structural result, against the generic engine.
+fn check_digraph(arcs: &[(u32, u32, u32)], colors: &[u32], rng: &mut Rng) -> StructuralGraphResult {
+    let n = colors.len();
+    let digraph = ColoredDigraph::new(colors.to_vec(), arcs).unwrap();
+    let structural = digraph.analyze_structural(SearchConfig::default()).unwrap();
+    let generic = digraph.analyze(SearchConfig::default()).unwrap();
+    same_group(&structural.automorphisms, &generic.automorphisms);
+    for g in structural.automorphisms.generators() {
+        assert!(digraph.is_automorphism(g).unwrap());
+    }
+    structural.automorphisms.verify().unwrap();
+    let p = rng.permutation(n);
+    let moved = relabel_digraph(arcs, colors, &p);
+    let other = moved.analyze_structural(SearchConfig::default()).unwrap();
+    assert_eq!(other.canonical_code, structural.canonical_code);
+    // canonical_label(a) then inverse canonical_label(b) is an isomorphism a -> b.
+    let isomorphism = structural
+        .canonical_label
+        .compose(&other.canonical_label.inverse())
+        .unwrap();
+    assert!(
+        ColoredDigraphTransporter::new(&digraph, &moved)
+            .unwrap()
+            .is_satisfied(&isomorphism)
+    );
+    structural
+}
+
+#[test]
+fn digraph_structure_matches_exhaustive_enumeration_of_small_digraphs() {
+    let mut rng = Rng(0xD16A);
+    for n in 0..=4usize {
+        let all = permutations(n);
+        let pairs: Vec<(u32, u32)> = (0..n as u32)
+            .flat_map(|a| (0..n as u32).filter(move |&b| b != a).map(move |b| (a, b)))
+            .collect();
+        // n <= 3: every arc is absent, colour 0, colour 1 or both; n = 4: every
+        // third digraph with one arc colour. Some get loops and vertex colours.
+        let states = if n <= 3 { 4u64 } else { 2 };
+        let total = states.pow(pairs.len() as u32);
+        let step = if n == 4 { 3 } else { 1 };
+        let mut by_structure = std::collections::HashMap::new();
+        let mut by_search = std::collections::HashMap::new();
+        let mut index = 0u64;
+        while index < total {
+            let mut arcs = vec![];
+            let mut code = index;
+            for &(a, b) in &pairs {
+                let state = code % states;
+                code /= states;
+                if state & 1 == 1 {
+                    arcs.push((a, b, 0));
+                }
+                if state & 2 == 2 {
+                    arcs.push((a, b, 1));
+                }
+            }
+            let colors: Vec<u32> = if index % 5 == 4 {
+                (0..n).map(|_| rng.below(2) as u32).collect()
+            } else {
+                vec![0; n]
+            };
+            if index % 7 == 6 && n > 0 {
+                let v = rng.below(n) as u32;
+                arcs.push((v, v, 3));
+                if index % 2 == 0 {
+                    arcs.push((0, 0, 2));
+                }
+                arcs.sort_unstable();
+                arcs.dedup();
+            }
+            let digraph = ColoredDigraph::new(colors.clone(), &arcs).unwrap();
+            let result = digraph.analyze_structural(SearchConfig::default()).unwrap();
+            let expected: HashSet<_> = all
+                .iter()
+                .filter(|p| digraph.is_automorphism(p).unwrap())
+                .cloned()
+                .collect();
+            assert_certified(
+                &result.automorphisms,
+                &expected,
+                &format!("n={n} index={index}"),
+            );
+            if index % 37 == 0 {
+                check_digraph(&arcs, &colors, &mut rng);
+            }
+            let generic = digraph.analyze(SearchConfig::default()).unwrap();
+            let class = by_structure.len();
+            let s = *by_structure
+                .entry(result.canonical_code.clone())
+                .or_insert(class);
+            let class = by_search.len();
+            let g = *by_search.entry(generic.canonical_code).or_insert(class);
+            // The two canonical forms induce the same isomorphism classes.
+            assert_eq!(s, g, "n={n} index={index}");
+            index += step;
+        }
+        assert_eq!(by_structure.len(), by_search.len());
+    }
+}
+
+#[test]
+fn digraph_unions_and_twins_agree_with_the_generic_search() {
+    let mut rng = Rng(0xD1C7);
+    let directed_cycle = |k: u32, color: u32| -> Vec<(u32, u32, u32)> {
+        (0..k).map(|v| (v, (v + 1) % k, color)).collect()
+    };
+    // Disjoint unions of directed cycles, some isomorphic, some coloured.
+    let mut arcs = vec![];
+    let mut colors = vec![];
+    for (copy, &(k, color)) in [(5, 0), (5, 0), (5, 1), (3, 0), (5, 0), (4, 2)]
+        .iter()
+        .enumerate()
+    {
+        let offset = colors.len() as u32;
+        arcs.extend(
+            directed_cycle(k, color)
+                .into_iter()
+                .map(|(a, b, c)| (a + offset, b + offset, c)),
+        );
+        colors.extend(std::iter::repeat_n(u32::from(copy == 3), k as usize));
+    }
+    let result = check_digraph(&arcs, &colors, &mut rng);
+    assert_eq!(result.structure.union_nodes, 1);
+    assert!(result.structure.isomorphic_copies >= 2);
+    // Blow-ups: substitute classes for the vertices of a random digraph.
+    // Each class is independent or carries one symmetric colour inside, and
+    // arcs between classes are uniform, so class members are twins.
+    for trial in 0..24 {
+        let k = 2 + rng.below(5);
+        let mut quotient = vec![];
+        for a in 0..k as u32 {
+            for b in 0..k as u32 {
+                if a != b && rng.below(100) < 40 {
+                    quotient.push((a, b, rng.below(2) as u32));
+                }
+            }
+        }
+        let sizes: Vec<usize> = (0..k).map(|_| 1 + rng.below(3)).collect();
+        let inside: Vec<Option<u32>> = (0..k)
+            .map(|_| {
+                if rng.below(2) == 0 {
+                    None
+                } else {
+                    Some(rng.below(2) as u32)
+                }
+            })
+            .collect();
+        let mut start = vec![0u32; k + 1];
+        for v in 0..k {
+            start[v + 1] = start[v] + sizes[v] as u32;
+        }
+        let mut arcs = vec![];
+        for &(a, b, c) in &quotient {
+            for x in start[a as usize]..start[a as usize + 1] {
+                for y in start[b as usize]..start[b as usize + 1] {
+                    arcs.push((x, y, c));
+                }
+            }
+        }
+        for v in 0..k {
+            if let Some(c) = inside[v] {
+                for x in start[v]..start[v + 1] {
+                    for y in start[v]..start[v + 1] {
+                        if x != y {
+                            arcs.push((x, y, c));
+                        }
+                    }
+                }
+            }
+        }
+        let n = start[k] as usize;
+        let colors: Vec<u32> = (0..n)
+            .map(|v| u32::from(trial % 3 == 0 && v % 4 == 0))
+            .collect();
+        let result = check_digraph(&arcs, &colors, &mut rng);
+        if sizes.iter().any(|&s| s > 1) && trial % 3 != 0 {
+            // An isolated independent class splits into singleton
+            // components first; otherwise the twin rule must fire.
+            let s = &result.structure;
+            assert!(s.twin_nodes + s.isomorphic_copies >= 1, "trial {trial}");
+        }
+    }
+    // The Paley tournament on 7 vertices is indecomposable: one generic search.
+    let n = 7u32;
+    let arcs: Vec<_> = (0..n)
+        .flat_map(|a| [1, 2, 4].map(|d| (a, (a + d) % n, 0)))
+        .collect();
+    let result = check_digraph(&arcs, &vec![0; n as usize], &mut rng);
+    assert_eq!(result.structure.generic_searches, 1);
+    assert_eq!(result.automorphisms.order().to_u128(), Some(21));
+}
+
+#[test]
+fn digraph_twin_rule_handles_adjacent_and_one_way_arcs() {
+    let mut rng = Rng(0xD1C8);
+    // Complete symmetric digraph with two arc colours inside: one adjacent
+    // twin class, no generic search, Sym(5).
+    let arcs: Vec<_> = (0..5u32)
+        .flat_map(|a| {
+            (0..5u32)
+                .filter(move |&b| b != a)
+                .flat_map(move |b| [(a, b, 1), (a, b, 4)])
+        })
+        .collect();
+    let result = check_digraph(&arcs, &[7; 5], &mut rng);
+    assert_eq!(result.structure.twin_nodes, 1);
+    assert_eq!(result.structure.generic_searches, 0);
+    assert_eq!(result.automorphisms.order().to_u128(), Some(120));
+    // One-way arcs between two vertices are not twins (swapping reverses
+    // the arc); a transitive tournament is rigid.
+    let tournament: Vec<_> = (0..6u32)
+        .flat_map(|a| (a + 1..6).map(move |b| (a, b, 0)))
+        .collect();
+    let result = check_digraph(&tournament, &[0; 6], &mut rng);
+    assert_eq!(result.automorphisms.order().to_u128(), Some(1));
+    assert_eq!(result.structure.twin_nodes, 0);
+    // An out-star: the leaves are non-adjacent twins of the centre's arcs.
+    let star: Vec<_> = (1..9u32).map(|v| (0, v, 2)).collect();
+    let result = check_digraph(&star, &[0; 9], &mut rng);
+    assert_eq!(result.structure.twin_nodes, 1);
+    assert_eq!(result.automorphisms.order().to_u128(), Some(40320));
+}
+
+/// Substitute `modules[i]` for vertex `i` of `quotient`.
+fn substitute(quotient: &Piece, modules: &[Piece]) -> Piece {
+    let (k, quotient_edges, _) = quotient;
+    assert_eq!(*k, modules.len());
+    let mut start = vec![0u32; k + 1];
+    for (i, m) in modules.iter().enumerate() {
+        start[i + 1] = start[i] + m.0 as u32;
+    }
+    let mut edges = vec![];
+    let mut colors = vec![];
+    for (i, (_, inner, inner_colors)) in modules.iter().enumerate() {
+        edges.extend(inner.iter().map(|&(a, b)| (a + start[i], b + start[i])));
+        colors.extend_from_slice(inner_colors);
+    }
+    for &(a, b) in quotient_edges {
+        for x in start[a as usize]..start[a as usize + 1] {
+            for y in start[b as usize]..start[b as usize + 1] {
+                edges.push((x, y));
+            }
+        }
+    }
+    (start[*k] as usize, edges, colors)
+}
+
+#[test]
+fn substituted_modules_agree_with_the_generic_search() {
+    let mut rng = Rng(0x30D5);
+    let petersen = part(
+        10,
+        vec![
+            (0, 1),
+            (1, 2),
+            (2, 3),
+            (3, 4),
+            (4, 0),
+            (5, 7),
+            (7, 9),
+            (9, 6),
+            (6, 8),
+            (8, 5),
+            (0, 5),
+            (1, 6),
+            (2, 7),
+            (3, 8),
+            (4, 9),
+        ],
+    );
+    let p4 = part(4, vec![(0, 1), (1, 2), (2, 3)]);
+    let bull = part(5, vec![(0, 1), (1, 2), (2, 0), (1, 3), (2, 4)]);
+    let c5 = part(5, cycle_edges(5));
+    // Prime quotients, each with random modules: copies of one module, or
+    // different modules, with colours, and modules that are themselves
+    // decomposable (so the recursion continues inside them).
+    for (index, quotient) in [p4.clone(), c5.clone(), bull.clone(), petersen.clone()]
+        .iter()
+        .enumerate()
+    {
+        for trial in 0..10 {
+            let same = trial % 2 == 0;
+            let template = part(3 + rng.below(3), random_edges(5, 50, &mut rng));
+            let template = (
+                template.0,
+                template
+                    .1
+                    .into_iter()
+                    .filter(|&(a, b)| (a as usize) < template.0 && (b as usize) < template.0)
+                    .collect::<Vec<_>>(),
+                vec![0; template.0],
+            );
+            let modules: Vec<Piece> = (0..quotient.0)
+                .map(|_| {
+                    let m = if same {
+                        template.clone()
+                    } else {
+                        let size = 1 + rng.below(5);
+                        part(size, random_edges(size, 50, &mut rng))
+                    };
+                    let colors = if trial % 3 == 0 {
+                        (0..m.0).map(|_| rng.below(2) as u32).collect()
+                    } else {
+                        vec![0; m.0]
+                    };
+                    (m.0, m.1, colors)
+                })
+                .collect();
+            let (n, edges, colors) = substitute(quotient, &modules);
+            let result = check_structural(n, &edges, &colors, &mut rng);
+            let s = &result.structure;
+            // Identical modules on a quotient with a nontrivial automorphism
+            // keep colour refinement from becoming discrete, so the module
+            // rule is tried; an asymmetric substitution may be left to the
+            // search whole (Aut is then trivial).
+            if same && template.0 > 1 {
+                assert!(
+                    s.module_nodes + s.twin_nodes >= 1,
+                    "quotient {index} trial {trial}"
+                );
+            }
+        }
+    }
+    // A module rule that twins cannot replace: P4 substituted by P4s (no
+    // two vertices are twins), and a nested substitution.
+    let (n, edges, colors) = substitute(&p4, &vec![p4.clone(); 4]);
+    let result = check_structural(n, &edges, &colors, &mut rng);
+    assert_eq!(result.structure.twin_nodes, 0);
+    assert_eq!(result.structure.module_nodes, 1);
+    // Four module searches (one per copy) and one quotient search.
+    assert_eq!(result.structure.generic_searches, 5);
+    // Aut(P4[P4]) = Aut(P4) x| Aut(P4)^4: 2 * 2^4.
+    assert_eq!(result.automorphisms.order().to_u128(), Some(32));
+    let inner = substitute(&c5, &vec![p4.clone(); 5]);
+    let (n, edges, colors) = substitute(&petersen, &vec![inner; 10]);
+    let result = check_structural(n, &edges, &colors, &mut rng);
+    assert_eq!(result.structure.module_nodes, 11);
+    // |Aut| = 120 * (10 * 2^5)^10.
+    let mut expected = GroupOrder::from_u128(120);
+    for _ in 0..10 {
+        expected.multiply_u128(10 * 32);
+    }
+    assert_eq!(result.automorphisms.order(), expected);
+    // Prime graphs are left to the search whole.
+    let prime = Graph::new(vec![0; 10], &petersen.1).unwrap();
+    let result = prime.analyze_structural(SearchConfig::default()).unwrap();
+    assert_eq!(result.structure.module_nodes, 0);
+    assert_eq!(result.structure.generic_searches, 1);
+}
+
+#[test]
+fn structural_codes_of_all_six_vertex_graphs_match_the_generic_classes() {
+    // Every third graph on six labelled vertices, against the generic engine:
+    // same group, and the same partition into isomorphism classes.
+    let mut by_structure = std::collections::HashMap::new();
+    let mut by_search = std::collections::HashMap::new();
+    for mask in (0..1u32 << 15).step_by(3) {
+        let (graph, _) = graph_from_mask(6, mask, vec![0; 6]);
+        let structural = graph.analyze_structural(SearchConfig::default()).unwrap();
+        let generic = graph.analyze(SearchConfig::default()).unwrap();
+        assert_eq!(
+            structural.automorphisms.order(),
+            generic.automorphisms.order(),
+            "mask={mask}"
+        );
+        for g in structural.automorphisms.generators() {
+            assert!(graph.is_automorphism(g).unwrap(), "mask={mask}");
+        }
+        let class = by_structure.len();
+        let s = *by_structure
+            .entry(structural.canonical_code)
+            .or_insert(class);
+        let class = by_search.len();
+        let g = *by_search.entry(generic.canonical_code).or_insert(class);
+        assert_eq!(s, g, "mask={mask}");
+    }
+    assert_eq!(by_structure.len(), by_search.len());
+}

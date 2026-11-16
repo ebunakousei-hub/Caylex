@@ -44,7 +44,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "generators":structural.automorphisms.generators().map(|p|p.images().to_vec()).collect::<Vec<_>>(),
             "canonical_label":structural.canonical_label.images(),
             "decomposed":s.decomposed(),"union_nodes":s.union_nodes,"join_nodes":s.join_nodes,
-            "twin_nodes":s.twin_nodes,"generic_searches":s.generic_searches,
+            "twin_nodes":s.twin_nodes,"module_nodes":s.module_nodes,"generic_searches":s.generic_searches,
             "largest_generic_search":s.largest_generic_search,"depth_fallbacks":s.depth_fallbacks,
             "certified":structural.automorphisms.stats().known_order_early_exits}));
         results.push((structural, generic));

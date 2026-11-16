@@ -27,7 +27,7 @@ def main():
             cases.append(dict(degree=n,generators=generators,other_generators=other,operation=operation,
                               points=[0,n-1],left=[0,1],right=[1,n-1] if trial%2 else [1]))
     actual=caylex(args.caylex,"search",cases)
-    script=['Print("@@META ",[GAPInfo.Version],"\\n");;']
+    script=['if LoadPackage("digraphs")=fail then Error("Digraphs required"); fi;;','Print("@@META ",[GAPInfo.Version],"\\n");;']
     for i,(case,result) in enumerate(zip(cases,actual)):
         n=case["degree"]; op=case["operation"]
         script += [f'G:={gap_group(case["generators"])};;',f'H:={gap_group(case["other_generators"])};;']
@@ -49,7 +49,42 @@ def main():
         digraphs.append(dict(degree=n,colors=[rng.randrange(2) for _ in range(n)],
                              edges=[[a,b,c] for a in range(n) for b in range(n) for c in range(2) if rng.random()<0.16]))
     actual_graphs=caylex(args.caylex,"digraph",digraphs)
+    # Structural analysis of coloured digraphs (0.6.6): the random digraphs
+    # above, and unions of copies and blow-ups whose classes are twins.
+    structured=[]
+    for trial in range(20):
+        k=2+trial%3
+        quotient=[[a,b,rng.randrange(2)] for a in range(k) for b in range(k) if a!=b and rng.random()<0.45]
+        sizes=[1+rng.randrange(3) for _ in range(k)]
+        inside=[rng.choice([None,0,1]) for _ in range(k)]
+        start=[sum(sizes[:v]) for v in range(k+1)]
+        edges=[[x,y,c] for a,b,c in quotient for x in range(start[a],start[a+1]) for y in range(start[b],start[b+1])]
+        edges+=[[x,y,inside[v]] for v in range(k) if inside[v] is not None for x in range(start[v],start[v+1]) for y in range(start[v],start[v+1]) if x!=y]
+        n=start[k]
+        copies=1+trial%2
+        edges=[[a+copy*n,b+copy*n,c] for copy in range(copies) for a,b,c in edges]
+        structured.append(dict(degree=n*copies,colors=[int(trial%4==0 and v%3==0) for v in range(n*copies)],edges=edges))
+    structural_inputs=[dict(case,directed=True) for case in digraphs+structured]
+    actual_structural=caylex(args.caylex,"structure",structural_inputs)
     script += ['OnColoredArcSets:=function(arcs,p) return Set(arcs,e->[e[1]^p,e[2]^p,e[3]]); end;;']
+    # Independent of the orbit-based stabilizer below (too slow beyond n ~ 8):
+    # subdivide every coloured arc a -> b by a midpoint coloured by the arc
+    # colour, take Digraphs' AutomorphismGroup of the coloured gadget, and
+    # restrict it to the original vertices. Midpoints and originals carry
+    # disjoint colours, and a midpoint determines its arc, so the restriction
+    # is exactly the group of colour-preserving automorphisms.
+    for i,(case,result) in enumerate(zip(structural_inputs,actual_structural)):
+        n=case["degree"]
+        vertex_palette={c:k+1 for k,c in enumerate(sorted(set(case["colors"])))}
+        arc_palette={c:len(vertex_palette)+k+1 for k,c in enumerate(sorted({c for _,_,c in case["edges"]}))}
+        neighbors=[[] for _ in range(n)]
+        colors=[vertex_palette[c] for c in case["colors"]]
+        for a,b,c in case["edges"]:
+            neighbors[a].append(len(neighbors)+1)
+            neighbors.append([b+1])
+            colors.append(arc_palette[c])
+        script += [f'D:=Digraph({json.dumps(neighbors)});;A:=AutomorphismGroup(D,{json.dumps(colors)});;R:=Action(A,[1..{n}]);;',
+                   f'Print("@@SDIGRAPH [{i},",Size(R),",",R={gap_group(result["generators"])},"]\\n");;']
     for i,(case,result) in enumerate(zip(digraphs,actual_graphs)):
         edges=[[a+1,b+1,c] for a,b,c in case["edges"]]
         script += [f'R:=Stabilizer(SymmetricGroup({case["degree"]}),Set({json.dumps(edges)}),OnColoredArcSets);;']
@@ -59,16 +94,21 @@ def main():
         script += [f'Print("@@DIGRAPH [{i},",Size(R),",",R={gap_group(result["generators"])},"]\\n");;']
     output=run_gap(find_gap(args.gap),"\n".join(script))
     groups=records(output,"@@SEARCH "); transporters=records(output,"@@TRANSPORT "); graphs=records(output,"@@DIGRAPH ")
-    require(len(groups)==60 and len(transporters)==24 and len(graphs)==20,"missing GAP records")
+    structural_graphs=records(output,"@@SDIGRAPH ")
+    require(len(groups)==60 and len(transporters)==24 and len(graphs)==20 and len(structural_graphs)==40,"missing GAP records")
     for i,order,equal in groups:
         require(str(order)==actual[i]["order"] and equal,f'{i}: {cases[i]["operation"]}')
     for i,exists,valid in transporters:
         require(exists==(actual[i]["permutation"] is not None) and valid,f'{i}: {cases[i]["operation"]}')
     for i,order,equal in graphs:
         require(str(order)==actual_graphs[i]["automorphism_order"] and equal,f'{i}: colored digraph')
+    for i,order,equal in structural_graphs:
+        result=actual_structural[i]
+        require(str(order)==result["automorphism_order"] and equal and result["canonical_code_kind"]=="structural",f'{i}: structural colored digraph')
     report=dict(passed=True,timestamp_utc=datetime.now(timezone.utc).isoformat(),seed=args.seed,
                 gap_version=records(output,"@@META ")[0][0],subgroup_equalities=len(groups),transporter_cases=len(transporters),
-                colored_digraph_equalities=len(graphs),engine_executable_sha256=hashlib.sha256(args.caylex.read_bytes()).hexdigest())
+                colored_digraph_equalities=len(graphs),structural_colored_digraph_equalities=len(structural_graphs),
+                structural_digraphs_decomposed=sum(r["structure"]["decomposed"] for r in actual_structural),engine_executable_sha256=hashlib.sha256(args.caylex.read_bytes()).hexdigest())
     args.output.parent.mkdir(parents=True,exist_ok=True)
     args.output.write_text(json.dumps(report,indent=2)+"\n",encoding="utf-8")
     print(json.dumps(report,indent=2))
