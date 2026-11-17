@@ -3,6 +3,7 @@
 //! Random elements and the giant test (`random`) shorten construction when
 //! the order is known or provable, without weakening the certificate.
 mod random;
+mod rebase;
 mod slp;
 use caylex_core::resources::checkpoint;
 use caylex_core::{Error, GroupOrder, Result, validate_degree};
@@ -105,6 +106,10 @@ impl GeneratorArena {
         expression
     }
 }
+
+/// Base changes that would move a point through at least this many levels
+/// conjugate the tail instead of swapping.
+const CONJUGATION_DISTANCE: usize = 4;
 
 /// Seed of the product-replacement walk (constructions are deterministic).
 const RANDOM_SEED: u64 = 0x5EED_C4A7_1E00_0001;
@@ -674,6 +679,8 @@ pub struct BuildStats {
     pub random_insertions: u64,
     /// Orders proved by the giant test (`Alt(n) <= G`).
     pub giant_certificates: u64,
+    /// Base changes done by conjugating the tail of the chain.
+    pub conjugated_tails: u64,
 }
 #[derive(Clone, Debug, Default)]
 pub struct MembershipWorkspace {
@@ -1839,11 +1846,35 @@ impl PermutationGroup {
     /// levels outside each exchanged pair. No full-chain SGS resift is needed.
     pub fn rebased(&self, prefix: &[u32]) -> Result<Self> {
         let mut group = self.rebased_raw(prefix)?;
+        group.compact_arena()?;
         group.refresh_caches_where(true);
         group.finish_storage()?;
         Ok(group)
     }
+    /// [`Self::rebased`] in place, for a caller that replaces its group
+    /// anyway (as a search does at every new prefix): nothing is cloned, and
+    /// the dense transversal caches of the changed levels are not rebuilt
+    /// (sifting walks their trees) until [`Self::refresh_transversal_caches`].
+    /// Every step keeps the chain complete, so after an error (a resource
+    /// limit) the group is still a complete chain of the same group whose
+    /// base may start with only part of `prefix`.
+    pub fn rebase(&mut self, prefix: &[u32]) -> Result<()> {
+        self.rebase_raw(prefix)?;
+        self.compact_arena()?;
+        self.finish_storage()
+    }
+    /// Rebuild the dense transversal caches of levels not shared with other
+    /// groups, within the construction budget (see [`BuildOptions`]).
+    pub fn refresh_transversal_caches(&mut self) -> Result<()> {
+        self.refresh_caches_where(true);
+        self.finish_storage()
+    }
     fn rebased_raw(&self, prefix: &[u32]) -> Result<Self> {
+        let mut group = self.clone();
+        group.rebase_raw(prefix)?;
+        Ok(group)
+    }
+    fn rebase_raw(&mut self, prefix: &[u32]) -> Result<()> {
         let mut used = vec![false; self.degree];
         for &point in prefix {
             if point as usize >= self.degree {
@@ -1863,17 +1894,37 @@ impl PermutationGroup {
             .take_while(|(a, b)| a == b)
             .count();
         if common == prefix.len() {
-            return Ok(self.clone());
+            return Ok(());
         }
-        let mut group = self.clone();
+        let group = self;
+        let degree = group.degree;
         for (position, &point) in prefix.iter().enumerate().skip(common) {
+            // A point of the basic orbit that would travel through several
+            // levels is brought to `position` by one conjugation of the tail
+            // (see `rebase`). Short moves keep swaps, which leave the deeper
+            // levels (and their sharing) untouched.
+            let distance = group
+                .base
+                .iter()
+                .position(|&p| p == point)
+                .unwrap_or(group.base.len())
+                .saturating_sub(position);
+            if distance >= CONJUGATION_DISTANCE
+                && group
+                    .levels
+                    .get(position)
+                    .is_some_and(|l| l.contains(point))
+            {
+                group.conjugate_tail(position, point)?;
+                continue;
+            }
             let mut current = if let Some(i) = group.base.iter().position(|&p| p == point) {
                 i
             } else {
                 // The terminal stabilizer is trivial, so appending a fixed
                 // point preserves completeness before it is bubbled upward.
                 group.base.push(point);
-                group.levels.push(Arc::new(Level::new(self.degree, point)));
+                group.levels.push(Arc::new(Level::new(degree, point)));
                 group.stats.level_allocations += 1;
                 group.base.len() - 1
             };
@@ -1882,7 +1933,7 @@ impl PermutationGroup {
                 current -= 1;
             }
         }
-        Ok(group)
+        Ok(())
     }
     pub fn point_stabilizer(&self, point: u32) -> Result<Self> {
         self.pointwise_stabilizer(&[point])

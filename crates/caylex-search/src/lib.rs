@@ -224,10 +224,12 @@ impl RefinerSession for GroupSession<'_> {
     ) -> Result<bool> {
         let depth = prefix.len();
         if side == Side::Left {
+            // The aligned copy is rebased in place at every new prefix; its
+            // transversal caches are rebuilt once, in `prepare`.
             let aligned = match &mut self.aligned {
                 Some(g) => {
                     if !g.base().starts_with(prefix) {
-                        *g = g.rebased(prefix)?;
+                        g.rebase(prefix)?;
                     }
                     g
                 }
@@ -250,8 +252,11 @@ impl RefinerSession for GroupSession<'_> {
     }
     fn prepare(&mut self, rbase: &RBase) -> Result<u64> {
         let aligned = match self.aligned.take() {
-            Some(g) if g.base().starts_with(&rbase.points) => g,
-            Some(g) => g.rebased(&rbase.points)?,
+            Some(mut g) => {
+                g.rebase(&rbase.points)?;
+                g.refresh_transversal_caches()?;
+                g
+            }
             None => self.group.rebased(&rbase.points)?,
         };
         self.sifter = Some(PrefixSifter::new(aligned));

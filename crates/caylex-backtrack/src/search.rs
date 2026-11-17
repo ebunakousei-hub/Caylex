@@ -148,6 +148,13 @@ fn check_sessions(sessions: &mut [Box<dyn RefinerSession + '_>], p: &Permutation
 #[derive(Clone, Copy, Debug)]
 pub struct SearchConfig {
     pub node_limit: u64,
+    /// Largest number of branch points on a path. A search never branches
+    /// deeper than the degree (each level individualises a point of a
+    /// non-singleton cell), so the default `usize::MAX` imposes nothing;
+    /// memory grows with the depth by about one orbit partition of the
+    /// degree per level. Until 0.6.6 the default was 256, which rejected
+    /// ordinary inputs of larger degree (the edgeless graph on 300 vertices,
+    /// set stabilizers in `Sym(260)`).
     pub depth_limit: usize,
     pub time_limit_ms: Option<u64>,
     pub memory_limit_bytes: Option<usize>,
@@ -168,7 +175,7 @@ impl Default for SearchConfig {
     fn default() -> Self {
         Self {
             node_limit: 1_000_000,
-            depth_limit: 256,
+            depth_limit: usize::MAX,
             time_limit_ms: None,
             memory_limit_bytes: None,
             orbit_pruning: true,

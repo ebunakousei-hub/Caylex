@@ -774,7 +774,7 @@ fn search_outcome(result: caylex::SubgroupResult) -> Outcome {
         ..Outcome::default()
     }
 }
-const GROUP_CASES: [&str; 17] = [
+const GROUP_CASES: [&str; 21] = [
     "intersect-nested",
     "intersect-crossing",
     "normalizer-normal",
@@ -795,6 +795,13 @@ const GROUP_CASES: [&str; 17] = [
     "build-random2-fixed2-200",
     "build-S4wrS25",
     "build-S4wrS25-order",
+    // Deep searches and base changes (0.6.6): set stabilizers of half the
+    // points in large symmetric groups, base changes one point at a time,
+    // and a normalizer of a wreath product.
+    "setstab-S300-half",
+    "setstab-S500-half",
+    "rebase-S300",
+    "normalizer-S96-S6wrS16",
 ];
 /// Two pseudo-random permutations of degree `n` moving only `0..n - fixed`.
 fn random_pair(n: usize, fixed: usize, seed: u64) -> Vec<Permutation> {
@@ -955,6 +962,35 @@ fn group_operation(name: &str) -> Operation {
                 };
                 build_outcome(&group.unwrap())
             })
+        }
+        "setstab-S300-half" | "setstab-S500-half" => {
+            let n = if name == "setstab-S300-half" {
+                300
+            } else {
+                500
+            };
+            let g = symmetric(n);
+            let half: Vec<u32> = (0..n as u32 / 2).collect();
+            Box::new(move || search_outcome(caylex::set_stabilizer(&g, &half, config()).unwrap()))
+        }
+        "rebase-S300" => {
+            let n = 300;
+            let g = symmetric(n);
+            let order: Vec<u32> = (0..n as u32).map(|i| (i * 7 + 3) % n as u32).collect();
+            Box::new(move || {
+                let mut aligned = g.clone();
+                for d in 1..n / 2 {
+                    if !aligned.base().starts_with(&order[..d]) {
+                        aligned = aligned.rebased(&order[..d]).unwrap();
+                    }
+                }
+                build_outcome(&aligned)
+            })
+        }
+        "normalizer-S96-S6wrS16" => {
+            let g = symmetric(96);
+            let h = PermutationGroup::new(96, wreath_generators(6, 16)).unwrap();
+            Box::new(move || search_outcome(caylex::normalizer(&g, &h, config()).unwrap()))
         }
         "factor-S200" => {
             let g = symmetric(200);

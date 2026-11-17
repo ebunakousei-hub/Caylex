@@ -454,6 +454,58 @@ fn search_limits_never_return_partial_exact_answers() {
 }
 
 #[test]
+fn deep_searches_complete_under_the_default_limits() {
+    // Depth 260: the former default depth limit of 256 rejected it. Each of
+    // the 260 edges has its own colour, so the group is C2^260 (cheap to
+    // audit in debug builds, which verify every certified chain).
+    let n = 520;
+    let colors: Vec<u32> = (0..n as u32).map(|v| v / 2).collect();
+    let edges: Vec<(u32, u32)> = (0..260).map(|i| (2 * i, 2 * i + 1)).collect();
+    let graph = Graph::new(colors, &edges).unwrap();
+    let result = graph.analyze(SearchConfig::default()).unwrap();
+    let mut expected = caylex::GroupOrder::one();
+    for _ in 0..260 {
+        expected.multiply(2);
+    }
+    assert_eq!(result.automorphisms.order(), expected);
+    assert!(result.rbase.points.len() > 256);
+    // An explicit limit is still honoured.
+    assert!(matches!(
+        graph.analyze(SearchConfig {
+            depth_limit: 256,
+            ..SearchConfig::default()
+        }),
+        Err(Error::DepthLimit { .. })
+    ));
+    // A set stabilizer in Sym(260) of half the points (depth 257); too slow
+    // for the audited debug build, which verifies the 260-point chains.
+    if !cfg!(debug_assertions) {
+        let factorial = |k: u32| {
+            let mut order = caylex::GroupOrder::one();
+            for i in 2..=k {
+                order.multiply(i);
+            }
+            order
+        };
+        let all: Vec<u32> = (0..260).collect();
+        let symmetric = PermutationGroup::new(
+            260,
+            vec![
+                Permutation::from_cycles(260, &[&[0, 1]]).unwrap(),
+                Permutation::from_cycles(260, &[&all]).unwrap(),
+            ],
+        )
+        .unwrap();
+        let half: Vec<u32> = (0..130).collect();
+        let stabilizer =
+            caylex::set_stabilizer(&symmetric, &half, SearchConfig::default()).unwrap();
+        let mut expected = factorial(130);
+        expected.multiply_order(&factorial(130));
+        assert_eq!(stabilizer.group.order(), expected);
+    }
+}
+
+#[test]
 fn discovered_group_orbits_prune_symmetric_graph_search() {
     let graph = Graph::new(vec![0; 8], &[]).unwrap();
     let result = graph.analyze(SearchConfig::default()).unwrap();
