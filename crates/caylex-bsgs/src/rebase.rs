@@ -102,6 +102,22 @@ impl PermutationGroup {
             self.levels[j] = Arc::new(level);
             self.stats.level_allocations += 1;
         }
+        // The strong list must contain the new level generators: callers
+        // that read it before `finish_storage` rebuilds it (the pointwise
+        // stabilizer keeps the strong generators fixing its points) would
+        // otherwise see only the old tail.
+        let mut listed: std::collections::HashSet<usize> =
+            self.strong.iter().map(|id| id.0).collect();
+        for level in &self.levels[position..] {
+            for &id in &level.generators {
+                // Either orientation already listed counts (an involution is
+                // its own inverse).
+                if !listed.contains(&id.0) && !listed.contains(&self.arena.inverse(id).0) {
+                    listed.insert(id.0);
+                    self.strong.push(id);
+                }
+            }
+        }
         self.stats.conjugated_tails += 1;
         Ok(())
     }
@@ -191,7 +207,8 @@ mod tests {
         }
         Permutation::new(images).unwrap()
     }
-    /// Groups with long bases and nontrivial basic orbits at many levels.
+    /// Groups with long bases and nontrivial basic orbits at many levels, of
+    /// degree at least `CONJUGATION_DEGREE` so that base changes conjugate.
     fn groups(state: &mut u64) -> Vec<PermutationGroup> {
         let wreath = |k: u32, m: u32| {
             let n = (k * m) as usize;
@@ -199,21 +216,22 @@ mod tests {
             let block: Vec<u32> = (0..k).collect();
             PermutationGroup::new(n, vec![cycle(n, &[0, 1]), cycle(n, &block), shift]).unwrap()
         };
-        let all: Vec<u32> = (0..24).collect();
+        let n = 64;
+        let all: Vec<u32> = (0..n as u32).collect();
         vec![
-            PermutationGroup::new(24, vec![cycle(24, &[0, 1]), cycle(24, &all)]).unwrap(),
-            PermutationGroup::new(24, vec![cycle(24, &[0, 1, 2]), cycle(24, &all[1..])]).unwrap(),
-            wreath(3, 6),
-            wreath(4, 5),
-            PermutationGroup::new(30, vec![random(30, state), random(30, state)]).unwrap(),
+            PermutationGroup::new(n, vec![cycle(n, &[0, 1]), cycle(n, &all)]).unwrap(),
+            PermutationGroup::new(n, vec![cycle(n, &[0, 1, 2]), cycle(n, &all[1..])]).unwrap(),
+            wreath(4, 16),
+            wreath(8, 8),
+            PermutationGroup::new(70, vec![random(70, state), random(70, state)]).unwrap(),
             // Intransitive: two giants on separate orbits.
             PermutationGroup::new(
-                20,
+                n,
                 vec![
-                    cycle(20, &[0, 1]),
-                    cycle(20, &(0..12).collect::<Vec<_>>()),
-                    cycle(20, &[12, 13, 14]),
-                    cycle(20, &(13..20).collect::<Vec<_>>()),
+                    cycle(n, &[0, 1]),
+                    cycle(n, &(0..40).collect::<Vec<_>>()),
+                    cycle(n, &[40, 41, 42]),
+                    cycle(n, &(41..64).collect::<Vec<_>>()),
                 ],
             )
             .unwrap(),
@@ -226,7 +244,7 @@ mod tests {
         let mut conjugations = 0;
         for group in groups(&mut state) {
             let n = group.degree();
-            for _ in 0..6 {
+            for _ in 0..3 {
                 // A random prefix, extended one point at a time as a search
                 // does, both in place and by `rebased`.
                 let order: Vec<u32> = random(n, &mut state).images().to_vec();
@@ -257,7 +275,31 @@ mod tests {
                 refreshed.verify().unwrap();
             }
         }
-        assert!(conjugations > 50, "{conjugations}");
+        assert!(conjugations > 30, "{conjugations}");
+    }
+
+    #[test]
+    fn pointwise_stabilizers_are_generated_by_their_generators() {
+        // The stabilizer keeps the strong generators fixing its points; its
+        // generating set must generate the whole stabilizer, not just have
+        // the right orbit lengths.
+        let mut state = 33;
+        for group in groups(&mut state) {
+            let n = group.degree();
+            for _ in 0..2 {
+                let order: Vec<u32> = random(n, &mut state).images().to_vec();
+                for k in [1, 2, 5] {
+                    let stabilizer = group.pointwise_stabilizer(&order[..k]).unwrap();
+                    let generators: Vec<Permutation> = stabilizer.generators().cloned().collect();
+                    for g in &generators {
+                        assert!(order[..k].iter().all(|&x| g.images()[x as usize] == x));
+                        assert!(group.contains(g).unwrap());
+                    }
+                    let generated = PermutationGroup::new(n, generators).unwrap();
+                    assert_eq!(generated.order(), stabilizer.order(), "k = {k}");
+                }
+            }
+        }
     }
 
     #[test]

@@ -110,6 +110,10 @@ impl GeneratorArena {
 /// Base changes that would move a point through at least this many levels
 /// conjugate the tail instead of swapping.
 const CONJUGATION_DISTANCE: usize = 4;
+/// Below this degree a conjugation's new generators (allocated in the
+/// arena) cost more than the few swaps of a short base (measured on the
+/// realization of `K8.8.8`, degree 24).
+const CONJUGATION_DEGREE: usize = 64;
 
 /// Seed of the product-replacement walk (constructions are deterministic).
 const RANDOM_SEED: u64 = 0x5EED_C4A7_1E00_0001;
@@ -1853,12 +1857,16 @@ impl PermutationGroup {
     }
     /// [`Self::rebased`] in place, for a caller that replaces its group
     /// anyway (as a search does at every new prefix): nothing is cloned, and
-    /// the dense transversal caches of the changed levels are not rebuilt
-    /// (sifting walks their trees) until [`Self::refresh_transversal_caches`].
+    /// the dense transversal tables of the changed levels are not rebuilt
+    /// (sifting walks their trees) unless [`Self::refresh_transversal_caches`]
+    /// is called, which pays off before many membership tests.
     /// Every step keeps the chain complete, so after an error (a resource
     /// limit) the group is still a complete chain of the same group whose
     /// base may start with only part of `prefix`.
     pub fn rebase(&mut self, prefix: &[u32]) -> Result<()> {
+        if self.base.starts_with(prefix) {
+            return Ok(());
+        }
         self.rebase_raw(prefix)?;
         self.compact_arena()?;
         self.finish_storage()
@@ -1901,8 +1909,8 @@ impl PermutationGroup {
         for (position, &point) in prefix.iter().enumerate().skip(common) {
             // A point of the basic orbit that would travel through several
             // levels is brought to `position` by one conjugation of the tail
-            // (see `rebase`). Short moves keep swaps, which leave the deeper
-            // levels (and their sharing) untouched.
+            // (see `rebase`). Short moves, and small degrees, keep swaps,
+            // which leave the deeper levels (and their sharing) untouched.
             let distance = group
                 .base
                 .iter()
@@ -1910,6 +1918,7 @@ impl PermutationGroup {
                 .unwrap_or(group.base.len())
                 .saturating_sub(position);
             if distance >= CONJUGATION_DISTANCE
+                && degree >= CONJUGATION_DEGREE
                 && group
                     .levels
                     .get(position)

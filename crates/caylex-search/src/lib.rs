@@ -224,8 +224,10 @@ impl RefinerSession for GroupSession<'_> {
     ) -> Result<bool> {
         let depth = prefix.len();
         if side == Side::Left {
-            // The aligned copy is rebased in place at every new prefix; its
-            // transversal caches are rebuilt once, in `prepare`.
+            // The aligned copy is rebased in place at every new prefix. Its
+            // changed levels keep no dense transversal tables: the prefix
+            // sifter builds representatives from the trees in any case (a
+            // completed chain keeps only inverse rows, used for membership).
             let aligned = match &mut self.aligned {
                 Some(g) => {
                     if !g.base().starts_with(prefix) {
@@ -254,7 +256,6 @@ impl RefinerSession for GroupSession<'_> {
         let aligned = match self.aligned.take() {
             Some(mut g) => {
                 g.rebase(&rbase.points)?;
-                g.refresh_transversal_caches()?;
                 g
             }
             None => self.group.rebased(&rbase.points)?,
