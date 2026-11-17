@@ -28,6 +28,12 @@
 //!      as for undirected graphs.
 //! 4. Otherwise the generic canonical search runs on the piece.
 //!
+//! Before these, chains of *universal* vertices (one label towards every
+//! other vertex) are peeled iteratively (version 5, see `Engine::peel`):
+//! the nodes are those the rules above build, without copying the rest of
+//! the piece at every level, and the steps do not count towards the depth
+//! bound.
+//!
 //! Codes are built by the shared [`super::assemble`] and
 //! [`super::lift_twins`] and follow `STRUCTURAL_CANONICAL_CODE_VERSION`;
 //! they are comparable only with codes of coloured digraphs.
@@ -44,7 +50,7 @@ use std::time::Instant;
 
 #[path = "digraph_modules.rs"]
 mod modules;
-use modules::Root;
+use modules::{LevelKind, Root};
 
 /// Arcs of each vertex without loops, sorted by `(neighbour, colour)`, and
 /// the sorted loop colours.
@@ -281,6 +287,9 @@ struct Engine {
     config: SearchConfig,
     stats: SearchStats,
     structure: StructureStats,
+    /// Peel chains of universal vertices iteratively (off only in tests,
+    /// to compare with the plain recursion).
+    peel: bool,
 }
 impl Engine {
     fn vertex(piece: &Piece<'_>, v: usize, id: u32) -> Canon {
@@ -316,6 +325,12 @@ impl Engine {
         }
         if n == 1 {
             return Ok(Self::vertex(&piece, 0, ids[0]));
+        }
+        // Peeling is iterative and needs no stack, so it runs at any depth.
+        if self.peel {
+            if let Some(canon) = self.peel(&piece, ids, depth)? {
+                return Ok(canon);
+            }
         }
         if depth >= MAX_DEPTH {
             self.structure.depth_fallbacks += 1;
@@ -362,6 +377,198 @@ impl Engine {
             }
             None => self.search(&piece, ids),
         }
+    }
+
+    /// Rule 0: chains of universal vertices, removed without copying the
+    /// rest at every level.
+    ///
+    /// A vertex is *universal* in a piece when its label towards every
+    /// other vertex is one label `L` (`digraph_modules::universal_levels`
+    /// lists the steps `D_0, D_1, …` and the pieces `P_0 ⊃ P_1 ⊃ …` they
+    /// leave, the last one `P_k` without universal vertices). On `P_i` the
+    /// recursion builds a union node (`L` empty), a complete node (`L`
+    /// symmetric) or a linear node (`L` and its reverse; consecutive steps
+    /// with the same pair form one node) whose children are the removed
+    /// vertices and `P_{i+1}`, provided `P_{i+1}` is one child and the rules
+    /// before the modules do not apply:
+    ///
+    /// * `P_{i+1}` is one child when the next step exists (with a label
+    ///   other than `L`, which it always has, and, for a linear node, other
+    ///   than `L` and its reverse, which ends the node): its universal
+    ///   vertex joins all of `P_{i+1}` by a label the node does not split
+    ///   on. So the last node is never peeled; the recursion builds it.
+    /// * Twins of `P_i` are twins inside one `D_j` (`j >= i`; for union and
+    ///   complete steps, two removed vertices with one colour and one set of
+    ///   loop colours) or twins of `P_k`: removed vertices see all later
+    ///   vertices alike, and a twin of a universal vertex is universal.
+    /// * Colour refinement of `P_i` restricted to `P_{i+1}` is that of
+    ///   `P_{i+1}` (a universal vertex adds the same arc to every vertex),
+    ///   and a universal vertex is split off in the first round (a vertex
+    ///   with its arc colours towards all others is universal too). So it
+    ///   is discrete on `P_i` exactly when it is on `P_k` and no `D_j`
+    ///   (`j >= i`) holds twins.
+    /// * The underlying graph of a piece with a universal vertex and three
+    ///   or more vertices is neither a long cycle nor a tree without two
+    ///   leaves of one label at a vertex (a star has them).
+    ///
+    /// Peeling stops at the first step where a rule before the modules
+    /// would apply; the recursion continues from that piece. The nodes,
+    /// their children and their assembly are those of the recursion, so the
+    /// code is the recursion's, except that peeled steps do not count
+    /// towards the depth limit. Returns `None` when nothing is peeled.
+    fn peel(&mut self, piece: &Piece<'_>, ids: &[u32], depth: usize) -> Result<Option<Canon>> {
+        let Some((labels, levels, alive)) = modules::universal_levels(&piece.adj)? else {
+            return Ok(None);
+        };
+        // Segments: one step each, except runs of linear steps on one pair.
+        let pair = |level: &modules::Level| {
+            let k = level.removed[0].1;
+            let r = labels.reverse(k);
+            (k.min(r), k.max(r))
+        };
+        let mut segments: Vec<(usize, usize)> = Vec::new();
+        let mut i = 0;
+        while i < levels.len() {
+            let mut j = i + 1;
+            if levels[i].kind == LevelKind::Linear {
+                while j < levels.len()
+                    && levels[j].kind == LevelKind::Linear
+                    && pair(&levels[j]) == pair(&levels[i])
+                {
+                    j += 1;
+                }
+            }
+            segments.push((i, j));
+            i = j;
+        }
+        // Twins and colour refinement of the final piece P_k.
+        let final_label: Vec<u32> = alive.iter().map(|&a| u32::from(!a)).collect();
+        let (last_piece, last_ids) = induced(piece, &final_label, 1, ids)
+            .pop()
+            .expect("one part");
+        drop(final_label);
+        let (final_twins, final_discrete) = if last_piece.n() <= 1 {
+            (false, true)
+        } else {
+            (
+                twin_classes(&last_piece.colors, &last_piece.adj)?.is_some(),
+                modules::refinement_is_discrete(&last_piece.adj, &last_piece.colors)?,
+            )
+        };
+        // twins_below[i]: some D_j (j >= i) or P_k holds twins.
+        let mut twins_below = vec![final_twins; levels.len() + 1];
+        for (i, level) in levels.iter().enumerate().rev() {
+            let mut kinds: Vec<(u32, &[u32])> = level
+                .removed
+                .iter()
+                .map(|&(v, _)| {
+                    (
+                        piece.colors[v as usize],
+                        piece.adj.loops[v as usize].as_slice(),
+                    )
+                })
+                .collect();
+            kinds.sort_unstable();
+            let twins = level.kind != LevelKind::Linear && kinds.windows(2).any(|w| w[0] == w[1]);
+            twins_below[i] = twins || twins_below[i + 1];
+        }
+        let mut peeled = 0;
+        while peeled < segments.len() {
+            let level = &levels[segments[peeled].0];
+            if level.kind != LevelKind::Union && (final_discrete || twins_below[segments[peeled].0])
+            {
+                break;
+            }
+            // The last segment has no next step to make P_k one child: test
+            // it on P_k. A piece of two vertices that is not a union goes to
+            // the generic search (its underlying graph is a tree).
+            if peeled + 1 == segments.len()
+                && !((level.kind == LevelKind::Union || level.size >= 3)
+                    && modules::single_child(&labels, &alive, level.kind, level.removed[0].1))
+            {
+                break;
+            }
+            peeled += 1;
+        }
+        if peeled == 0 {
+            return Ok(None);
+        }
+        // The recursion continues on the piece left before the first
+        // segment that is not peeled (P_k when all are).
+        let (rest, rest_ids) = if peeled == segments.len() {
+            (last_piece, last_ids)
+        } else {
+            drop(last_piece);
+            let mut label = vec![0u32; piece.n()];
+            for level in &levels[..segments[peeled].0] {
+                for &(v, _) in &level.removed {
+                    label[v as usize] = 1;
+                }
+            }
+            induced(piece, &label, 1, ids).pop().expect("one part")
+        };
+        let mut current = if rest.n() == 0 {
+            None
+        } else {
+            Some(self.canon(rest, &rest_ids, depth + 1, false)?)
+        };
+        for &(start, end) in segments[..peeled].iter().rev() {
+            checkpoint()?;
+            let level = &levels[start];
+            let size = level.size;
+            let single = |v: u32| Self::vertex(piece, v as usize, ids[v as usize]);
+            current = Some(match level.kind {
+                LevelKind::Union => {
+                    self.structure.union_nodes += 1;
+                    let mut children: Vec<Canon> =
+                        level.removed.iter().map(|&(v, _)| single(v)).collect();
+                    children.extend(current.take());
+                    assemble(&mut self.structure, children, TAG_UNION, size)?
+                }
+                LevelKind::Complete => {
+                    self.structure.join_nodes += 1;
+                    let mut prefix = vec![TAG_COMPLETE];
+                    push_label(&mut prefix, labels.encoding(level.removed[0].1));
+                    let mut children: Vec<Canon> =
+                        level.removed.iter().map(|&(v, _)| single(v)).collect();
+                    children.extend(current.take());
+                    let mut canon = assemble(&mut self.structure, children, TAG_COMPLETE, size)?;
+                    canon.code.splice(..1, prefix);
+                    canon
+                }
+                LevelKind::Linear => {
+                    self.structure.linear_nodes += 1;
+                    // As in `decompose`: the orientation with the smaller
+                    // encoding; its vertices come first in removal order,
+                    // the reverse ones last in reverse removal order.
+                    let k = level.removed[0].1;
+                    let reverse = labels.reverse(k);
+                    let r = if labels.encoding(k) <= labels.encoding(reverse) {
+                        k
+                    } else {
+                        reverse
+                    };
+                    let mut code = vec![TAG_LINEAR];
+                    push_label(&mut code, labels.encoding(r));
+                    let mut first = Vec::new();
+                    let mut last = Vec::new();
+                    for step in &levels[start..end] {
+                        for &(v, l) in &step.removed {
+                            if l == r {
+                                first.push(single(v));
+                            } else {
+                                last.push(single(v));
+                            }
+                        }
+                    }
+                    first.extend(current.take());
+                    first.extend(last.into_iter().rev());
+                    linear(first, code, size)
+                }
+            });
+            self.structure.peeled_nodes += 1;
+        }
+        Ok(current)
     }
 
     /// Canonical data of the induced pieces on `parts`, in that order.
@@ -601,9 +808,9 @@ fn weak_components(adj: &Adjacency) -> (usize, Vec<u32>) {
     (count as usize, label)
 }
 
-/// Induced pieces on the classes of `label`, with local names increasing
-/// in the parent's names (so every row stays sorted) and the parent's ids
-/// carried along.
+/// Induced pieces on the classes `0..count` of `label` (vertices with a
+/// larger label are left out), with local names increasing in the parent's
+/// names (so every row stays sorted) and the parent's ids carried along.
 fn induced(
     piece: &Piece<'_>,
     label: &[u32],
@@ -615,8 +822,10 @@ fn induced(
     let mut local = vec![0u32; n];
     let mut sizes = vec![0usize; count];
     for v in 0..n {
-        local[v] = sizes[label[v] as usize] as u32;
-        sizes[label[v] as usize] += 1;
+        if let Some(size) = sizes.get_mut(label[v] as usize) {
+            local[v] = *size as u32;
+            *size += 1;
+        }
     }
     let mut parts: Vec<(Piece<'static>, Vec<u32>)> = sizes
         .iter()
@@ -643,7 +852,9 @@ fn induced(
     };
     for v in 0..n {
         let c = label[v];
-        let (part, part_ids) = &mut parts[c as usize];
+        let Some((part, part_ids)) = parts.get_mut(c as usize) else {
+            continue;
+        };
         part.colors.push(piece.colors[v]);
         part.adj.out.push(inside(&adj.out[v], c));
         part.adj.inn.push(inside(&adj.inn[v], c));
@@ -669,6 +880,14 @@ impl ColoredDigraph {
     /// equal, and these codes are not comparable with those of `analyze` or
     /// with structural codes of undirected graphs.
     pub fn analyze_structural(&self, config: SearchConfig) -> Result<StructuralGraphResult> {
+        self.analyze_structural_with(config, true)
+    }
+
+    fn analyze_structural_with(
+        &self,
+        config: SearchConfig,
+        peel: bool,
+    ) -> Result<StructuralGraphResult> {
         let scope = caylex_core::ResourceScope::enter(config.resource_limits())?;
         let n = self.degree();
         let ids: Vec<u32> = (0..n as u32).collect();
@@ -676,6 +895,7 @@ impl ColoredDigraph {
             config,
             stats: SearchStats::default(),
             structure: StructureStats::default(),
+            peel,
         };
         let piece = Piece {
             colors: self.colors().to_vec(),
@@ -740,5 +960,215 @@ impl ColoredDigraph {
             stats,
             structure,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Rng(u64);
+    impl Rng {
+        fn below(&mut self, n: usize) -> usize {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            ((self.0 >> 33) % n as u64) as usize
+        }
+    }
+
+    /// A small random core, then steps that each add one or two vertices
+    /// joined to everything before by one label (none, symmetric, one way,
+    /// or a pair of opposite ways), with random vertex colours and loops,
+    /// sometimes with a random arc to break the pattern.
+    fn add(
+        rng: &mut Rng,
+        colors: &mut Vec<u32>,
+        arcs: &mut Vec<(u32, u32, u32)>,
+        how: usize,
+        color: u32,
+    ) {
+        let v = colors.len() as u32;
+        colors.push(u32::from(rng.below(4) == 0));
+        if rng.below(6) == 0 {
+            arcs.push((v, v, 7));
+        }
+        for w in 0..v {
+            match how {
+                1 => arcs.extend([(v, w, color), (w, v, color)]),
+                2 => arcs.push((v, w, color + 2)),
+                3 => arcs.push((w, v, color + 2)),
+                _ => {}
+            }
+        }
+    }
+
+    fn chain(rng: &mut Rng) -> (Vec<u32>, Vec<(u32, u32, u32)>) {
+        // The core: random, a directed cycle (symmetric, so colour
+        // refinement is not discrete), or nothing.
+        let core = rng.below(6);
+        let mut colors: Vec<u32> = vec![0; core];
+        let mut arcs = vec![];
+        let shape = rng.below(4);
+        if shape == 0 {
+            arcs.extend((0..core as u32).map(|v| (v, (v + 1) % core as u32, 4)));
+        } else if shape == 1 {
+            // Two directed triangles, apart or with every arc of one colour
+            // from the first to the second, so the core can be several
+            // children of the last chain node.
+            colors = vec![0; 6];
+            for base in [0, 3] {
+                arcs.extend((0..3).map(|v| (base + v, base + (v + 1) % 3, 4)));
+            }
+            let joined = rng.below(3);
+            for a in 0..3 {
+                for b in 3..6 {
+                    match joined {
+                        1 => arcs.push((a, b, 2)),
+                        2 => arcs.extend([(a, b, 0), (b, a, 0)]),
+                        _ => {}
+                    }
+                }
+            }
+        } else {
+            for (a, color) in colors.iter_mut().enumerate() {
+                *color = rng.below(2) as u32;
+                for b in 0..core {
+                    if a != b && rng.below(3) == 0 {
+                        arcs.push((a as u32, b as u32, rng.below(2) as u32));
+                    }
+                }
+            }
+        }
+        for _ in 0..2 + rng.below(14) {
+            let kind = rng.below(5);
+            let color = rng.below(2) as u32;
+            match kind {
+                4 => {
+                    add(rng, &mut colors, &mut arcs, 2, color);
+                    add(rng, &mut colors, &mut arcs, 3, color);
+                }
+                k => {
+                    for _ in 0..1 + rng.below(2) {
+                        add(rng, &mut colors, &mut arcs, k, color);
+                    }
+                }
+            }
+            if rng.below(8) == 0 && colors.len() >= 2 {
+                let n = colors.len() as u32;
+                arcs.push((
+                    rng.below(n as usize) as u32,
+                    rng.below(n as usize) as u32,
+                    5,
+                ));
+            }
+        }
+        if colors.is_empty() {
+            colors.push(0);
+        }
+        arcs.sort_unstable();
+        arcs.dedup();
+        (colors, arcs)
+    }
+
+    fn relabel(colors: &[u32], arcs: &[(u32, u32, u32)], rng: &mut Rng) -> ColoredDigraph {
+        let n = colors.len();
+        let mut map: Vec<u32> = (0..n as u32).collect();
+        for i in (1..n).rev() {
+            map.swap(i, rng.below(i + 1));
+        }
+        let mut mapped = vec![0; n];
+        for (v, &c) in colors.iter().enumerate() {
+            mapped[map[v] as usize] = c;
+        }
+        let arcs: Vec<_> = arcs
+            .iter()
+            .map(|&(a, b, c)| (map[a as usize], map[b as usize], c))
+            .collect();
+        ColoredDigraph::new(mapped, &arcs).unwrap()
+    }
+
+    #[test]
+    fn peeling_builds_the_nodes_of_the_recursion() {
+        let mut rng = Rng(0x9EE1);
+        // Trials where steps were peeled, where the recursion built some of
+        // the chain's nodes (peeling stopped early), and where a twin node
+        // followed peeling.
+        let (mut peeled, mut partial, mut twins) = (0, 0, 0);
+        for _ in 0..4000 {
+            let (colors, arcs) = chain(&mut rng);
+            let g = relabel(&colors, &arcs, &mut rng);
+            let config = SearchConfig::default();
+            let with = g.analyze_structural_with(config, true).unwrap();
+            let without = g.analyze_structural_with(config, false).unwrap();
+            assert_eq!(with.canonical_code, without.canonical_code);
+            assert_eq!(with.automorphisms.order(), without.automorphisms.order());
+            assert_eq!(
+                with.automorphisms.order(),
+                g.analyze(config).unwrap().automorphisms.order()
+            );
+            let (a, b) = (&with.structure, &without.structure);
+            assert_eq!(
+                (
+                    a.union_nodes,
+                    a.join_nodes,
+                    a.linear_nodes,
+                    a.twin_nodes,
+                    a.module_nodes
+                ),
+                (
+                    b.union_nodes,
+                    b.join_nodes,
+                    b.linear_nodes,
+                    b.twin_nodes,
+                    b.module_nodes
+                )
+            );
+            assert_eq!(b.peeled_nodes, 0);
+            let chain_nodes = a.union_nodes + a.join_nodes + a.linear_nodes;
+            peeled += usize::from(a.peeled_nodes > 0);
+            partial += usize::from(a.peeled_nodes > 0 && a.peeled_nodes < chain_nodes);
+            twins += usize::from(a.peeled_nodes > 0 && a.twin_nodes > 0);
+            let other = relabel(&colors, &arcs, &mut rng)
+                .analyze_structural(config)
+                .unwrap();
+            assert_eq!(other.canonical_code, with.canonical_code);
+        }
+        println!("peeled {peeled}, partial {partial}, twins {twins}");
+        assert!(
+            peeled > 1400 && partial > 400 && twins > 600,
+            "{peeled} {partial} {twins}"
+        );
+    }
+
+    #[test]
+    fn long_chains_are_peeled_without_depth_fallback() {
+        // A directed 5-cycle under 600 vertices that alternate between
+        // isolated, symmetric, outgoing and incoming joins.
+        let (mut colors, mut arcs) = (vec![0u32; 5], vec![]);
+        arcs.extend((0..5).map(|v| (v, (v + 1) % 5, 2)));
+        for i in 0..600 {
+            let v = colors.len() as u32;
+            colors.push(0);
+            for w in 0..v {
+                match i % 4 {
+                    1 => arcs.extend([(v, w, 0), (w, v, 0)]),
+                    2 => arcs.push((v, w, 1)),
+                    3 => arcs.push((w, v, 1)),
+                    _ => {}
+                }
+            }
+        }
+        let mut rng = Rng(3);
+        let g = relabel(&colors, &arcs, &mut rng);
+        let result = g.analyze_structural(SearchConfig::default()).unwrap();
+        let s = &result.structure;
+        assert_eq!(s.depth_fallbacks, 0);
+        assert!(s.peeled_nodes >= 440, "{s:?}");
+        assert_eq!(s.generic_vertices, 5);
+        assert_eq!(result.automorphisms.order().to_string(), "5");
+        let other = relabel(&colors, &arcs, &mut rng).analyze_structural(SearchConfig::default());
+        assert_eq!(other.unwrap().canonical_code, result.canonical_code);
     }
 }

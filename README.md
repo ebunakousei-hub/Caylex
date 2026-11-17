@@ -16,7 +16,7 @@ CSR列は64頂点以下の専用経路を無効にした0.6.6です。専用経�
 
 その後の追加測定では、非自明なモジュールのない木・サイクルで探索を省くことで、`tree64` が48.75→35.43 µs、`tree128` が162.02→101.90 µs、`cycle96` が167.07→120.76 µsに短縮しました。56グラフの変更前後で構造的正準コードと群位数が一致しました。 [追加測定と正当性の根拠](docs/followup-2026-11-16.md#9-木とサイクルのモジュール探索を省く)
 
-0.6.6の最終検証ではDebug／Release各241テストと、認証機能を有効にしたReleaseの37テストが成功しました。GAP 4.16.1と無向グラフ280件、同型判定185組、複合安定化群51件、Transporter100件、追加頂点の射影11件を照合しました。構造的正準コードは版4です（有向グラフのモジュラー分解を追加。無向グラフのコードは版3と同一）。 [検証とハッシュ](docs/validation/checks-digraph-recognition-2026-11-16.json)
+0.6.6の最終検証ではDebug／Release各243テストと、認証機能を有効にしたReleaseの37テストが成功しました。GAP 4.16.1と無向グラフ280件、同型判定185組、複合安定化群51件、Transporter100件、追加頂点の射影11件を照合しました。構造的正準コードは版5です（有向グラフのモジュラー分解と普遍頂点の剥離を追加。無向グラフのコードは版3と同一）。 [検証とハッシュ](docs/validation/checks-digraph-peeling-2026-11-17.json)
 
 ## すぐに実行
 
@@ -147,7 +147,7 @@ let result = graph.analyze_structural(SearchConfig::default())?;
 assert_eq!(result.automorphisms.order().to_string(), "720000000");
 assert_eq!(result.structure.union_nodes, 1);
 assert_eq!(result.structure.largest_generic_search, 5);
-assert_eq!(STRUCTURAL_CANONICAL_CODE_VERSION, 4);
+assert_eq!(STRUCTURAL_CANONICAL_CODE_VERSION, 5);
 ```
 
 `Graph::analyze_structural` は、連結成分・補グラフの成分・双子頂点の類で再帰的に分解し、分解できない部分にだけ汎用探索を使います。同型な成分はwreath積、双子の類は対称群として組み立て、生成元は元の頂点上の置換として返します。各生成元が自己同型であることを検査し、BSGSは積公式の位数で認証します。どの規則が使われたかは `structure`（`StructureStats`）に入ります。構造認識で分解できなかった片は、全体を汎用探索します。`node_limit` は全ての汎用探索の合計に対する上限です。
@@ -158,7 +158,7 @@ assert_eq!(STRUCTURAL_CANONICAL_CODE_VERSION, 4);
 
 `ColoredDigraph::analyze_structural` は頂点・弧に色のある有向グラフ（ループと異なる色の並行弧を含む）を弱連結成分と双子類（両向きの弧の色の集合が等しく、他の全ての頂点との弧の色が等しい頂点の組）で再帰的に分解し、さらに極大強モジュール（両向きの弧の色の組を「ラベル」として、外の各頂点が全体に同じラベルを持つ頂点集合）で分解します。根が完全（子の間が一つの対称なラベル）なら成分と同じく同型な子の花輪積、線形（子が一列に並び、前から後ろへ一つの非対称なラベル）なら子の群の直積、素なら商を子のコードで色付けして探索します（`StructureStats::join_nodes`・`linear_nodes`・`module_nodes`）。コードは同じ版番号の下で有向グラフ同士でだけ比較できます。
 
-**構造的正準コードの互換性:** `analyze_structural` の `canonical_code` は `STRUCTURAL_CANONICAL_CODE_VERSION = 4` に従います。版3との違いは有向グラフ（`ColoredDigraph`）だけで、版4の解析で `module_nodes`・`linear_nodes`・`join_nodes` のいずれかが正になる有向グラフのコードが変わります。無向グラフのコードは版3と同一です。版2と版3の違いは、版3の解析で `module_nodes > 0` となるグラフだけで、それ以外のグラフのコードは版2と同一です。版1と版2の違いは、版1の解析で `depth_fallbacks > 0` だったグラフ（深さ160を超える入れ子）だけです。`analyze` の `CANONICAL_CODE_VERSION = 5` のコードとは代表元の選び方が異なり、互いに比較できません。同じAPIのコード同士では、等しいことと同型であることが同値です。`analyze` のコードと正準ラベルの規則は0.6.3から変わっていません。
+**構造的正準コードの互換性:** `analyze_structural` の `canonical_code` は `STRUCTURAL_CANONICAL_CODE_VERSION = 5` に従います。版4との違いは有向グラフの普遍頂点の連鎖を反復で剥がすこと（剥離は深さの上限に数えない）で、版4の解析で `depth_fallbacks > 0` だった有向グラフだけのコードが変わります。無向グラフのコードは版4と同一です。版3と版4の違いは有向グラフ（`ColoredDigraph`）だけで、版4の解析で `module_nodes`・`linear_nodes`・`join_nodes` のいずれかが正になる有向グラフのコードが変わります。無向グラフのコードは版3と同一です。版2と版3の違いは、版3の解析で `module_nodes > 0` となるグラフだけで、それ以外のグラフのコードは版2と同一です。版1と版2の違いは、版1の解析で `depth_fallbacks > 0` だったグラフ（深さ160を超える入れ子）だけです。`analyze` の `CANONICAL_CODE_VERSION = 5` のコードとは代表元の選び方が異なり、互いに比較できません。同じAPIのコード同士では、等しいことと同型であることが同値です。`analyze` のコードと正準ラベルの規則は0.6.3から変わっていません。
 
 `Graph::isomorphism_to` は、節点数を `2n+64` に制限した直接のTransporter探索を先に行い、制限内に同型を見つけるか探索木を尽くせばそれを答えとします。制限に達した場合だけ両方の構造的正準形を比べます。返る写像は従来と異なる（同じく正しい）同型になることがあります。
 

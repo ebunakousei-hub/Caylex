@@ -1,0 +1,26 @@
+{
+  "passed": true,
+  "timestamp_utc": "2026-11-17T03:10:58.233422+00:00",
+  "seed": 20261108,
+  "gap_version": "4.16.1",
+  "subgroup_equalities": 60,
+  "transporter_cases": 24,
+  "colored_digraph_equalities": 20,
+  "structural_colored_digraph_equalities": 120,
+  "structural_digraphs_decomposed": 102,
+  "nested_module_digraphs": 40,
+  "nested_module_totals": {
+    "module_nodes": 12,
+    "linear_nodes": 16,
+    "join_nodes": 52
+  },
+  "chain_digraphs": 40,
+  "chain_totals": {
+    "peeled_nodes": 190,
+    "union_nodes": 40,
+    "join_nodes": 42,
+    "linear_nodes": 114,
+    "twin_nodes": 24
+  },
+  "engine_executable_sha256": "ea29cfd0019b6a5dc081489451dc418aad73a5f5d81d176f91a063957d80526a"
+}

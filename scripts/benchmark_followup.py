@@ -175,8 +175,18 @@ def main():
                                 for label in ('final', 'before')}
             digraph_payloads = {label: subprocess.check_output(command)
                                 for label, command in digraph_commands.items()}
-            assert digraph_payloads['final'] == digraph_payloads['before'], 'digraph codes or orders changed'
+            # Lines are `name,n,order,depth fallbacks,code`. Orders must agree
+            # everywhere; codes wherever the before tree had no depth
+            # fallback (peeling, version 5, changes only those).
+            rows = {label: [line.split(b',', 4) for line in payload.splitlines()]
+                    for label, payload in digraph_payloads.items()}
+            assert [r[:3] for r in rows['final']] == [r[:3] for r in rows['before']], 'digraph orders changed'
+            changed = [b[0].decode() for f, b in zip(rows['final'], rows['before']) if f[4] != b[4]]
+            unexpected = [b[0].decode() for f, b in zip(rows['final'], rows['before'])
+                          if f[4] != b[4] and b[3] == b'0']
+            assert not unexpected, ('digraph codes changed without a depth fallback', unexpected)
             code_check['digraph'] = dict(
+                codes_changed_after_depth_fallback=changed,
                 cases=len(digraph_payloads['final'].splitlines()), relabelings_per_case=2,
                 output_sha256=hashlib.sha256(digraph_payloads['final']).hexdigest(),
                 commands=digraph_commands)

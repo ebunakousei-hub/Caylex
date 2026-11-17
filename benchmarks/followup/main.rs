@@ -4,9 +4,9 @@
 //! `digraph-generic` (`ColoredDigraph::analyze`, every tree) and
 //! `digraph-structural` (`ColoredDigraph::analyze_structural`, only with the
 //! `digraph-api` feature). With that feature, `--digraph-codes` prints the
-//! structural code and group order of every digraph case and of 60 random
-//! nested substitutions, each checked under two relabellings, so two trees
-//! can be compared byte for byte. The 0.6.5 description follows.
+//! structural code, group order and depth fallbacks of every digraph case
+//! and of 60 random nested substitutions, each checked under two
+//! relabellings, so two trees can be compared byte for byte. The 0.6.5 description follows.
 //!
 //! Direct strong-generating-set chains and peeled threshold chains (0.6.5),
 //! measured on workloads identical for every source tree. This is the
@@ -997,6 +997,26 @@ fn digraph_order(k: u32, color: u32, both: bool) -> Digraph {
     }
     (k as usize, arcs, vec![0; k as usize])
 }
+/// A directed 5-cycle, then `n` vertices, the `i`-th joined to every earlier
+/// vertex by the label `kinds[i % kinds.len()]`: 0 none, 1 colour 0 both
+/// ways, 2 colour 1 outwards, 3 colour 1 inwards (chains of universal
+/// vertices, peeled in version 5).
+fn digraph_chain(n: usize, kinds: &[u32]) -> Digraph {
+    let (mut size, mut arcs, _) = directed_cycles(&[(1, 5, 2)]);
+    for i in 0..n {
+        let v = size as u32;
+        for w in 0..v {
+            match kinds[i % kinds.len()] {
+                1 => arcs.extend([(v, w, 0), (w, v, 0)]),
+                2 => arcs.push((v, w, 1)),
+                3 => arcs.push((w, v, 1)),
+                _ => {}
+            }
+        }
+        size += 1;
+    }
+    (size, arcs, vec![0; size])
+}
 fn digraph_cases() -> Vec<(&'static str, Digraph)> {
     vec![
         ("d-16xC5", directed_cycles(&[(16, 5, 0)])),
@@ -1037,6 +1057,11 @@ fn digraph_cases() -> Vec<(&'static str, Digraph)> {
             }
             digraph_substitute(&(24, quotient, vec![0; 24]), &vec![cycle; 24])
         }),
+        // Chains of universal vertices around a directed 5-cycle.
+        ("d-chain400-isodom", digraph_chain(400, &[0, 1])),
+        ("d-chain800-isodom", digraph_chain(800, &[0, 1])),
+        ("d-chain400-outin", digraph_chain(400, &[2, 3])),
+        ("d-chain400-mixed", digraph_chain(400, &[0, 1, 2, 3])),
     ]
 }
 /// Random nested substitutions (depth up to three) of directed cycles,
@@ -1201,10 +1226,12 @@ fn main() {
             .chain(nested_digraphs());
         for (name, digraph) in named {
             let mut expected = None;
+            let mut fallbacks = 0;
             for seed in [0xC0FFEE, 0xA11CE] {
                 let result = relabelled(&digraph, seed)
                     .analyze_structural(config())
                     .unwrap();
+                fallbacks = result.structure.depth_fallbacks;
                 let answer = (result.canonical_code, result.automorphisms.order());
                 if let Some(previous) = &expected {
                     assert_eq!(previous, &answer, "relabelled {name}");
@@ -1213,7 +1240,7 @@ fn main() {
                 }
             }
             let (code, order) = expected.unwrap();
-            println!("{name},{},{order},{code:?}", digraph.0);
+            println!("{name},{},{order},{fallbacks},{code:?}", digraph.0);
         }
         return;
     }

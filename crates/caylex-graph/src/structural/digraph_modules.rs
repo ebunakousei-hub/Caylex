@@ -258,6 +258,10 @@ impl Labels {
     pub(super) fn encoding(&self, k: u32) -> &[u32] {
         &self.encodings[k as usize]
     }
+    /// The label of `(y, x)` when `(x, y)` has label `k`.
+    pub(super) fn reverse(&self, k: u32) -> u32 {
+        self.inverse[k as usize]
+    }
 }
 
 /// Partition refinement by labels (see the undirected `modules::Refinement`
@@ -453,7 +457,7 @@ impl<'a> Refinement<'a> {
 /// every vertex in its own cell (then the group is trivial and the generic
 /// search's root refinement is discrete as well; see the undirected
 /// `modules::refinement_is_discrete`). Isomorphism invariant.
-fn refinement_is_discrete(adj: &Adjacency, colors: &[u32]) -> Result<bool> {
+pub(super) fn refinement_is_discrete(adj: &Adjacency, colors: &[u32]) -> Result<bool> {
     let n = adj.out.len();
     let mut start: Vec<(u32, &[u32], u32)> = (0..n)
         .map(|v| (colors[v], adj.loops[v].as_slice(), v as u32))
@@ -643,6 +647,255 @@ fn linear_children(labels: &Labels, label: u32) -> Vec<Vec<u32>> {
         }
     }
     parts
+}
+
+/// What one peeling step removes (see [`universal_levels`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum LevelKind {
+    /// Isolated vertices (the empty label).
+    Union,
+    /// Vertices with one symmetric label towards all others.
+    Complete,
+    /// Vertices with one label `r`, or its reverse, towards all others
+    /// (at most one of each).
+    Linear,
+}
+
+/// One peeling step: the vertices of the current piece whose label towards
+/// every other vertex of the piece is one and the same.
+pub(super) struct Level {
+    pub(super) kind: LevelKind,
+    /// The removed vertices with their label towards the rest.
+    pub(super) removed: Vec<(u32, u32)>,
+    /// Size of the piece they were removed from.
+    pub(super) size: usize,
+}
+
+/// The labels of a piece, its peeling steps, and which vertices remain.
+pub(super) type Peeling = (Labels, Vec<Level>, Vec<bool>);
+
+/// Repeatedly remove every vertex whose label towards all other remaining
+/// vertices is one label, while there is one and two or more vertices
+/// remain. Two such vertices with labels `L` and `L'` have `L' = reverse(L)`
+/// (look at the pair between them), so a step removes isolated vertices
+/// (taken first), or vertices of one symmetric label, or at most one vertex
+/// of a label `r != reverse(r)` and one of its reverse.
+///
+/// Each vertex keeps the counts of its labels towards the remaining
+/// vertices, so a step costs the size of the piece plus the arcs of the
+/// removed vertices: `O(n^2 + m log n)` in all. Returns `None` (after
+/// `O(n)` work when no vertex can qualify) if the first step removes
+/// nothing; otherwise the labels, the steps, and which vertices remain.
+pub(super) fn universal_levels(adj: &Adjacency) -> Result<Option<Peeling>> {
+    let n = adj.out.len();
+    if n < 2 {
+        return Ok(None);
+    }
+    let possible = (0..n).any(|v| {
+        let (out, inn) = (adj.out[v].len(), adj.inn[v].len());
+        out + inn == 0 || out >= n - 1 || inn >= n - 1
+    });
+    if !possible {
+        return Ok(None);
+    }
+    let labels = Labels::new(adj);
+    // Per vertex, its distinct labels with their counts (sorted by label).
+    let mut offsets = Vec::with_capacity(n + 1);
+    offsets.push(0);
+    let mut table: Vec<(u32, u32)> = Vec::new();
+    let mut scratch: Vec<u32> = Vec::new();
+    let mut degree: Vec<u32> = Vec::with_capacity(n);
+    let mut distinct: Vec<u32> = Vec::with_capacity(n);
+    for x in 0..n {
+        let keys = labels.row(x).1;
+        scratch.clear();
+        scratch.extend_from_slice(keys);
+        scratch.sort_unstable();
+        let before = table.len();
+        for &k in &scratch {
+            if table.len() > before && table[table.len() - 1].0 == k {
+                table.last_mut().expect("nonempty").1 += 1;
+            } else {
+                table.push((k, 1));
+            }
+        }
+        offsets.push(table.len());
+        degree.push(keys.len() as u32);
+        distinct.push((table.len() - before) as u32);
+    }
+    let mut alive = vec![true; n];
+    let mut members: Vec<u32> = (0..n as u32).collect();
+    let mut levels: Vec<Level> = Vec::new();
+    while members.len() >= 2 {
+        checkpoint()?;
+        let size = members.len();
+        let mut removed: Vec<(u32, u32)> = members
+            .iter()
+            .filter(|&&v| degree[v as usize] == 0)
+            .map(|&v| (v, 0))
+            .collect();
+        let kind = if !removed.is_empty() {
+            LevelKind::Union
+        } else {
+            for &v in &members {
+                let x = v as usize;
+                if degree[x] as usize == size - 1 && distinct[x] == 1 {
+                    let label = table[offsets[x]..offsets[x + 1]]
+                        .iter()
+                        .find(|&&(_, c)| c > 0)
+                        .expect("one label left")
+                        .0;
+                    removed.push((v, label));
+                }
+            }
+            let Some(&(_, label)) = removed.first() else {
+                break;
+            };
+            if labels.reverse(label) == label {
+                LevelKind::Complete
+            } else {
+                LevelKind::Linear
+            }
+        };
+        for &(v, _) in &removed {
+            alive[v as usize] = false;
+        }
+        for &(y, _) in &removed {
+            let (row, keys) = labels.row(y as usize);
+            for (&w, &k) in row.iter().zip(keys) {
+                let w = w as usize;
+                if !alive[w] {
+                    continue;
+                }
+                let back = labels.reverse(k);
+                let entries = &mut table[offsets[w]..offsets[w + 1]];
+                let i = entries
+                    .binary_search_by_key(&back, |&(key, _)| key)
+                    .expect("label counted");
+                entries[i].1 -= 1;
+                if entries[i].1 == 0 {
+                    distinct[w] -= 1;
+                }
+                degree[w] -= 1;
+            }
+        }
+        members.retain(|&v| alive[v as usize]);
+        levels.push(Level {
+            kind,
+            removed,
+            size,
+        });
+    }
+    if levels.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some((labels, levels, alive)))
+}
+
+/// Whether the vertices marked `alive` form at most one child of a node
+/// of `kind` whose removed vertices have the label `label`: one weakly
+/// connected part (union), one part connected by the pairs whose label is
+/// not `label` (complete), or no split into an earlier and a later part with
+/// `label` or its reverse on every pair between them (linear).
+pub(super) fn single_child(labels: &Labels, alive: &[bool], kind: LevelKind, label: u32) -> bool {
+    let members: Vec<u32> = (0..alive.len() as u32)
+        .filter(|&v| alive[v as usize])
+        .collect();
+    let m = members.len();
+    if m <= 1 {
+        return true;
+    }
+    match kind {
+        LevelKind::Union => {
+            let mut seen = vec![false; alive.len()];
+            let mut stack = vec![members[0]];
+            seen[members[0] as usize] = true;
+            let mut reached = 1;
+            while let Some(x) = stack.pop() {
+                for &w in labels.row(x as usize).0 {
+                    if alive[w as usize] && !seen[w as usize] {
+                        seen[w as usize] = true;
+                        reached += 1;
+                        stack.push(w);
+                    }
+                }
+            }
+            reached == m
+        }
+        LevelKind::Complete => {
+            // As `components_avoiding`, on the alive vertices only.
+            let mut unvisited: Vec<u32> = members[1..].to_vec();
+            let mut blocked = vec![false; alive.len()];
+            let mut queue = vec![members[0]];
+            let mut kept = Vec::new();
+            while let Some(x) = queue.pop() {
+                let (row, keys) = labels.row(x as usize);
+                for (&w, &k) in row.iter().zip(keys) {
+                    if k == label {
+                        blocked[w as usize] = true;
+                    }
+                }
+                kept.clear();
+                for &u in &unvisited {
+                    if blocked[u as usize] {
+                        kept.push(u);
+                    } else {
+                        queue.push(u);
+                    }
+                }
+                for (&w, &k) in row.iter().zip(keys) {
+                    if k == label {
+                        blocked[w as usize] = false;
+                    }
+                }
+                std::mem::swap(&mut unvisited, &mut kept);
+            }
+            unvisited.is_empty()
+        }
+        LevelKind::Linear => {
+            // As `linear_children`, on the alive vertices only: a split
+            // exists iff some proper prefix of the order by the number of
+            // `label` pairs has `label` on all pairs towards the rest.
+            let reverse = labels.reverse(label);
+            let count = |v: u32| {
+                let (row, keys) = labels.row(v as usize);
+                row.iter()
+                    .zip(keys)
+                    .filter(|&(&w, &k)| alive[w as usize] && k == label)
+                    .count()
+            };
+            let mut sorted: Vec<(std::cmp::Reverse<usize>, u32)> = members
+                .iter()
+                .map(|&v| (std::cmp::Reverse(count(v)), v))
+                .collect();
+            sorted.sort_unstable();
+            let mut pos = vec![u32::MAX; alive.len()];
+            for (i, &(_, v)) in sorted.iter().enumerate() {
+                pos[v as usize] = i as u32;
+            }
+            let mut cross: u64 = 0;
+            for (i, &(_, z)) in sorted[..m - 1].iter().enumerate() {
+                let (row, keys) = labels.row(z as usize);
+                let here = pos[z as usize];
+                for (&w, &k) in row.iter().zip(keys) {
+                    let there = pos[w as usize];
+                    if there == u32::MAX {
+                        continue;
+                    }
+                    if k == label && there > here {
+                        cross += 1;
+                    } else if k == reverse && there < here {
+                        cross -= 1;
+                    }
+                }
+                let p = (i + 1) as u64;
+                if cross == p * (m as u64 - p) {
+                    return false;
+                }
+            }
+            true
+        }
+    }
 }
 
 /// The decomposition of a weakly connected, twin-free digraph's root, or

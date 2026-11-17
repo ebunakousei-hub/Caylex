@@ -120,7 +120,36 @@ def main():
             moved_colors[p[v]]=c
         nested.append(dict(degree=n,colors=colors,edges=[list(e) for e in edges]))
         nested.append(dict(degree=n,colors=moved_colors,edges=sorted([p[a],p[b],c] for a,b,c in edges)))
-    structural_inputs=[dict(case,directed=True) for case in digraphs+structured+nested]
+    # Chains of universal vertices (peeled in version 5): a small core (a
+    # directed cycle, two triangles, or nothing), then vertices joined to
+    # everything before by one label (none, symmetric, one way, or both
+    # ways in a pair), each also relabelled at random.
+    chains=[]
+    while len(chains)<40:
+        core=rng.choice([0,3,4,5,6])
+        n=core;edges=[];colors=[0]*core
+        if core==6:
+            edges+=[[base+v,base+(v+1)%3,4] for base in (0,3) for v in range(3)]
+        else:
+            edges+=[[v,(v+1)%core,4] for v in range(core)]
+        for _ in range(rng.randrange(4,16)):
+            kind=rng.randrange(5);color=rng.randrange(2)
+            for how in ([2,3] if kind==4 else [kind]*rng.choice([1,1,2])):
+                v=n;n+=1;colors.append(int(rng.randrange(4)==0))
+                for w in range(v):
+                    if how==1: edges+=[[v,w,color],[w,v,color]]
+                    elif how==2: edges.append([v,w,color+2])
+                    elif how==3: edges.append([w,v,color+2])
+        if n<4 or n>60:
+            continue
+        edges=sorted({tuple(e) for e in edges})
+        p=rng.sample(range(n),n)
+        moved_colors=[0]*n
+        for v,c in enumerate(colors):
+            moved_colors[p[v]]=c
+        chains.append(dict(degree=n,colors=colors,edges=[list(e) for e in edges]))
+        chains.append(dict(degree=n,colors=moved_colors,edges=sorted([p[a],p[b],c] for a,b,c in edges)))
+    structural_inputs=[dict(case,directed=True) for case in digraphs+structured+nested+chains]
     actual_structural=caylex(args.caylex,"structure",structural_inputs)
     script += ['OnColoredArcSets:=function(arcs,p) return Set(arcs,e->[e[1]^p,e[2]^p,e[3]]); end;;']
     # Independent of the orbit-based stabilizer below (too slow beyond n ~ 8):
@@ -151,7 +180,7 @@ def main():
     output=run_gap(find_gap(args.gap),"\n".join(script))
     groups=records(output,"@@SEARCH "); transporters=records(output,"@@TRANSPORT "); graphs=records(output,"@@DIGRAPH ")
     structural_graphs=records(output,"@@SDIGRAPH ")
-    require(len(groups)==60 and len(transporters)==24 and len(graphs)==20 and len(structural_graphs)==80,"missing GAP records")
+    require(len(groups)==60 and len(transporters)==24 and len(graphs)==20 and len(structural_graphs)==120,"missing GAP records")
     for i,order,equal in groups:
         require(str(order)==actual[i]["order"] and equal,f'{i}: {cases[i]["operation"]}')
     for i,exists,valid in transporters:
@@ -164,13 +193,16 @@ def main():
     first=len(digraphs)+len(structured)
     for i in range(first,len(structural_inputs),2):
         require(actual_structural[i]["canonical_code"]==actual_structural[i+1]["canonical_code"],f'{i}: relabelled structural code')
-    module_totals={key:sum(r["structure"][key] for r in actual_structural[first:]) for key in ("module_nodes","linear_nodes","join_nodes")}
+    module_totals={key:sum(r["structure"][key] for r in actual_structural[first:first+len(nested)]) for key in ("module_nodes","linear_nodes","join_nodes")}
     require(all(v>0 for v in module_totals.values()),f'module rules not exercised: {module_totals}')
+    chain_totals={key:sum(r["structure"][key] for r in actual_structural[first+len(nested):]) for key in ("peeled_nodes","union_nodes","join_nodes","linear_nodes","twin_nodes")}
+    require(all(v>0 for v in chain_totals.values()),f'peeling not exercised: {chain_totals}')
     report=dict(passed=True,timestamp_utc=datetime.now(timezone.utc).isoformat(),seed=args.seed,
                 gap_version=records(output,"@@META ")[0][0],subgroup_equalities=len(groups),transporter_cases=len(transporters),
                 colored_digraph_equalities=len(graphs),structural_colored_digraph_equalities=len(structural_graphs),
                 structural_digraphs_decomposed=sum(r["structure"]["decomposed"] for r in actual_structural),
-                nested_module_digraphs=len(nested),nested_module_totals=module_totals,engine_executable_sha256=hashlib.sha256(args.caylex.read_bytes()).hexdigest())
+                nested_module_digraphs=len(nested),nested_module_totals=module_totals,
+                chain_digraphs=len(chains),chain_totals=chain_totals,engine_executable_sha256=hashlib.sha256(args.caylex.read_bytes()).hexdigest())
     args.output.parent.mkdir(parents=True,exist_ok=True)
     args.output.write_text(json.dumps(report,indent=2)+"\n",encoding="utf-8")
     print(json.dumps(report,indent=2))

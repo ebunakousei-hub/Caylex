@@ -76,7 +76,13 @@ use std::time::Instant;
 /// versions unless its version-4 analysis reports `module_nodes`,
 /// `linear_nodes` or `join_nodes` above zero (digraphs had no join rule
 /// before).
-pub const STRUCTURAL_CANONICAL_CODE_VERSION: u32 = 4;
+///
+/// Version 5 (0.6.6) peels chains of universal vertices of coloured
+/// digraphs iteratively, so, as for graphs in version 2, they no longer
+/// count towards the depth bound. Codes of undirected graphs are the same
+/// as in version 4, and a coloured digraph has the same code in both
+/// versions unless its version-4 analysis reported `depth_fallbacks > 0`.
+pub const STRUCTURAL_CANONICAL_CODE_VERSION: u32 = 5;
 
 /// Nested decompositions beyond this depth are handed to the generic search,
 /// keeping the recursion within a small, fixed amount of stack. Peeled chains
