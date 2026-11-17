@@ -1,0 +1,17 @@
+{
+  "passed": true,
+  "timestamp_utc": "2026-11-17T05:42:00.171295+00:00",
+  "gap_version": "4.16.1",
+  "composite_stabilizers": 51,
+  "composite_transporters": 100,
+  "transporter_witnesses": 50,
+  "projected_digraph_stabilizers": 11,
+  "actions": [
+    "OnSetsSets",
+    "OnSetsTuples",
+    "OnTagged",
+    "OnTuplesSets"
+  ],
+  "fixture_sha256": "4e9f5136bddbdea667663d9b3cc239ab4ab583206c4ba958bdd9c887f8166cfe",
+  "engine_executable_sha256": "19f496195898be15b2c913e145d2b6cd65957cfce8b1cba69d78ed0941d4626b"
+}

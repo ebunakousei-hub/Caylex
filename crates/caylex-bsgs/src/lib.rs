@@ -1,5 +1,8 @@
 //! Incremental deterministic Schreier–Sims. Trees and checked relations survive
 //! insertion; inverse edges are used for BFS, not duplicated in the SGS.
+//! Random elements and the giant test (`random`) shorten construction when
+//! the order is known or provable, without weakening the certificate.
+mod random;
 mod slp;
 use caylex_core::resources::checkpoint;
 use caylex_core::{Error, GroupOrder, Result, validate_degree};
@@ -103,6 +106,9 @@ impl GeneratorArena {
     }
 }
 
+/// Seed of the product-replacement walk (constructions are deterministic).
+const RANDOM_SEED: u64 = 0x5EED_C4A7_1E00_0001;
+
 /// Up to this many generators, the direct chain scans every level generator
 /// at each orbit point instead of building a point-to-generator table.
 const DIRECT_SCAN_GENERATORS: usize = 4;
@@ -190,8 +196,24 @@ impl Level {
         }
     }
     fn add_generator(&mut self, id: GeneratorId, arena: &GeneratorArena) -> Result<bool> {
+        self.add_generator_within(id, arena, usize::MAX)
+    }
+    /// `add_generator` for a generator whose orbit through the base cannot
+    /// exceed `limit` points: when the orbit already has `limit` points the
+    /// search over it would find nothing new, so it is skipped.
+    fn add_generator_within(
+        &mut self,
+        id: GeneratorId,
+        arena: &GeneratorArena,
+        limit: usize,
+    ) -> Result<bool> {
         if self.generators.contains(&id) || self.generators.contains(&arena.inverse(id)) {
             return Ok(false);
+        }
+        if self.orbit.len() >= limit {
+            self.generators.push(id);
+            self.checked.push(0);
+            return Ok(true);
         }
         let old_len = self.orbit.len();
         self.generators.push(id);
@@ -646,6 +668,12 @@ pub struct BuildStats {
     /// Chains entered directly from a strong generating set by one
     /// breadth-first search per level, with no sifting (certified by order).
     pub direct_strong_chains: u64,
+    /// Random elements sifted by the randomized phase (0.6.6).
+    pub random_elements: u64,
+    /// Residues of random elements inserted into the chain.
+    pub random_insertions: u64,
+    /// Orders proved by the giant test (`Alt(n) <= G`).
+    pub giant_certificates: u64,
 }
 #[derive(Clone, Debug, Default)]
 pub struct MembershipWorkspace {
@@ -867,10 +895,11 @@ impl PermutationGroup {
                     return Ok(group);
                 }
                 DirectChain::Partial => {
-                    // The levels are a valid partial chain; Schreier–Sims
-                    // continues from them instead of sifting every input again.
+                    // The levels are a valid partial chain; random elements,
+                    // then Schreier–Sims, continue from them instead of
+                    // sifting every input again.
                     group.refresh_caches();
-                    group.close(Some(bound))?;
+                    group.complete_with_order(bound, None)?;
                     if &group.order() > bound {
                         return Err(Error::Verification(
                             "group order exceeds the supplied upper bound".into(),
@@ -923,12 +952,27 @@ impl PermutationGroup {
                 .levels
                 .first()
                 .is_some_and(|l| l.orbit.len() == degree);
+        let mut proved_giant = false;
         if symmetric || regular_cycle {
             group.certify_complete();
         } else {
-            // `close` certifies and returns as soon as the partial chain
-            // reaches a supplied bound, including before the first relation.
-            group.close(order_upper_bound)?;
+            // A known order (the caller's bound, or the giant test's) lets
+            // random elements complete the chain; `close` certifies and
+            // returns as soon as the partial chain reaches it, and otherwise
+            // checks every Schreier relation.
+            let mut walk = None;
+            let mut giant = None;
+            if order_upper_bound.is_none() {
+                walk = random::ProductReplacement::new(&mut group, RANDOM_SEED);
+                if let Some(walk) = walk.as_mut() {
+                    giant = group.giant_order(walk)?;
+                    proved_giant = giant.is_some();
+                }
+            }
+            match order_upper_bound.or(giant.as_ref()) {
+                Some(order) => group.complete_with_order(order, walk.as_mut())?,
+                None => group.close(None)?,
+            }
         }
         if order_upper_bound.is_some_and(|bound| &group.order() > bound) {
             return Err(Error::Verification(
@@ -954,6 +998,9 @@ impl PermutationGroup {
             group.refresh_caches_where(true);
         }
         group.finish_storage()?;
+        if proved_giant && Self::CERTIFICATES_AUDITED {
+            group.verify()?;
+        }
         Ok(group)
     }
     /// Enter the generators as a strong generating set for the base, without
@@ -1252,7 +1299,9 @@ impl PermutationGroup {
         for i in first..=depth {
             let level = Arc::make_mut(&mut self.levels[i]);
             let old_len = level.orbit.len();
-            level.add_generator(id, &self.arena)?;
+            // The residue fixes base[..i], so the orbit stays within the
+            // other n - i points; a level holding all of them cannot grow.
+            level.add_generator_within(id, &self.arena, self.degree - i)?;
             if level.orbit.len() != old_len {
                 self.stats.orbit_extensions += 1;
             }
@@ -1336,6 +1385,43 @@ impl PermutationGroup {
         self.stats.peak_transversal_cache_bytes = self.stats.peak_transversal_cache_bytes.max(used);
     }
     fn close(&mut self, known_order: Option<&GroupOrder>) -> Result<()> {
+        self.close_limited(known_order, u64::MAX).map(|_| ())
+    }
+    /// Complete a partial chain of a group of order at most `order`, which
+    /// certifies it as soon as the orbit product reaches `order`. Schreier
+    /// relations are checked first, up to `4n + 64` candidates (enough when
+    /// they are sparse, as for a transposition and a long cycle); then
+    /// random elements are sifted (dense generators make deterministic
+    /// relations insert many dense residues); and if they do not reach
+    /// `order`, every remaining relation is checked.
+    fn complete_with_order(
+        &mut self,
+        order: &GroupOrder,
+        walk: Option<&mut random::ProductReplacement>,
+    ) -> Result<()> {
+        let budget = 4 * self.degree as u64 + 64;
+        if self.close_limited(Some(order), budget)? {
+            return Ok(());
+        }
+        let mut fresh;
+        let walk = match walk {
+            Some(walk) => Some(walk),
+            None => {
+                fresh = random::ProductReplacement::new(self, RANDOM_SEED);
+                fresh.as_mut()
+            }
+        };
+        if let Some(walk) = walk {
+            if self.random_phase(walk, order)? {
+                self.certify_complete();
+                return self.reduce_random_levels();
+            }
+        }
+        self.close(Some(order))
+    }
+    /// `close`, stopping (with `false`) after `limit` Schreier candidates.
+    fn close_limited(&mut self, known_order: Option<&GroupOrder>, limit: u64) -> Result<bool> {
+        let mut candidates = 0u64;
         let mut transversal = Vec::with_capacity(self.degree);
         let mut path = Vec::new();
         let mut residue = Vec::with_capacity(self.degree);
@@ -1350,7 +1436,7 @@ impl PermutationGroup {
                     checked_extensions = Some(self.stats.orbit_extensions);
                     if &self.order() == order {
                         self.certify_complete();
-                        return Ok(());
+                        return Ok(true);
                     }
                 }
             }
@@ -1363,8 +1449,11 @@ impl PermutationGroup {
             let pending =
                 pending_level.map(|i| (i, Arc::make_mut(&mut self.levels[i]).pending().unwrap()));
             let Some((i, (point, id, generator_index))) = pending else {
-                return Ok(());
+                return Ok(true);
             };
+            if candidates >= limit {
+                return Ok(false);
+            }
             let level = &self.levels[i];
             if point != level.base && self.arena.get(id).images()[level.base as usize] == level.base
             {
@@ -1410,6 +1499,7 @@ impl PermutationGroup {
                 continue;
             }
             self.stats.schreier_candidates += 1;
+            candidates += 1;
             level.transversal(point, &self.arena, &mut transversal, &mut path);
             residue.clear();
             residue.extend_from_slice(&transversal);

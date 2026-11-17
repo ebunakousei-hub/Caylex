@@ -774,7 +774,7 @@ fn search_outcome(result: caylex::SubgroupResult) -> Outcome {
         ..Outcome::default()
     }
 }
-const GROUP_CASES: [&str; 10] = [
+const GROUP_CASES: [&str; 17] = [
     "intersect-nested",
     "intersect-crossing",
     "normalizer-normal",
@@ -785,7 +785,60 @@ const GROUP_CASES: [&str; 10] = [
     "blocks-S4wrS8",
     "blocks-C60",
     "factor-S200",
+    // Construction of large groups (randomized Schreier–Sims and the giant
+    // test, 0.6.6): natural and random generators of giants, a giant on all
+    // but two points, a non-giant, and a non-giant with its order supplied.
+    "build-S200",
+    "build-A200",
+    "build-random2-100",
+    "build-random2-200",
+    "build-random2-fixed2-200",
+    "build-S4wrS25",
+    "build-S4wrS25-order",
 ];
+/// Two pseudo-random permutations of degree `n` moving only `0..n - fixed`.
+fn random_pair(n: usize, fixed: usize, seed: u64) -> Vec<Permutation> {
+    let mut rng = Rng(seed);
+    (0..2)
+        .map(|_| {
+            let mut images: Vec<u32> = (0..n as u32).collect();
+            for i in (1..n - fixed).rev() {
+                images.swap(i, rng.below(i + 1));
+            }
+            Permutation::new(images).unwrap()
+        })
+        .collect()
+}
+/// `S_k wr S_m` on `k * m` points: a transposition and a `k`-cycle in the
+/// first block, a cyclic shift and a transposition of the blocks.
+fn wreath_generators(k: usize, m: usize) -> Vec<Permutation> {
+    let n = k * m;
+    let mut shift = vec![0u32; n];
+    let mut swap = vec![0u32; n];
+    for b in 0..m {
+        for i in 0..k {
+            shift[b * k + i] = (((b + 1) % m) * k + i) as u32;
+            let c = match b {
+                0 => 1,
+                1 => 0,
+                _ => b,
+            };
+            swap[b * k + i] = (c * k + i) as u32;
+        }
+    }
+    vec![
+        perm(n, &[vec![0, 1]]),
+        perm(n, &[(0..k as u32).collect()]),
+        Permutation::new(shift).unwrap(),
+        Permutation::new(swap).unwrap(),
+    ]
+}
+fn build_outcome(group: &PermutationGroup) -> Outcome {
+    Outcome {
+        answer: group.order().to_string(),
+        ..Outcome::default()
+    }
+}
 fn group_operation(name: &str) -> Operation {
     match name {
         "intersect-nested" => {
@@ -855,6 +908,52 @@ fn group_operation(name: &str) -> Operation {
             Box::new(move || Outcome {
                 answer: format!("{} systems", g.minimal_block_systems().unwrap().len()),
                 ..Outcome::default()
+            })
+        }
+        "build-S200" | "build-A200" => {
+            let n = 200;
+            let generators = if name == "build-S200" {
+                vec![perm(n, &[vec![0, 1]]), perm(n, &[(0..n as u32).collect()])]
+            } else {
+                vec![
+                    perm(n, &[vec![0, 1, 2]]),
+                    perm(n, &[(1..n as u32).collect()]),
+                ]
+            };
+            Box::new(move || build_outcome(&PermutationGroup::new(n, generators.clone()).unwrap()))
+        }
+        "build-random2-100" | "build-random2-200" | "build-random2-fixed2-200" => {
+            let (n, fixed) = match name {
+                "build-random2-100" => (100, 0),
+                "build-random2-200" => (200, 0),
+                _ => (200, 2),
+            };
+            let generators = random_pair(n, fixed, 0xB51D ^ n as u64);
+            Box::new(move || build_outcome(&PermutationGroup::new(n, generators.clone()).unwrap()))
+        }
+        "build-S4wrS25" | "build-S4wrS25-order" => {
+            let generators = wreath_generators(4, 25);
+            // |S4 wr S25| = 24^25 * 25!
+            let mut order = caylex::GroupOrder::one();
+            for _ in 0..25 {
+                order.multiply(24);
+            }
+            for k in 2..=25 {
+                order.multiply(k);
+            }
+            let supplied = name == "build-S4wrS25-order";
+            Box::new(move || {
+                let group = if supplied {
+                    PermutationGroup::with_base_and_exact_order(
+                        100,
+                        generators.clone(),
+                        &[],
+                        Some(&order),
+                    )
+                } else {
+                    PermutationGroup::new(100, generators.clone())
+                };
+                build_outcome(&group.unwrap())
             })
         }
         "factor-S200" => {
