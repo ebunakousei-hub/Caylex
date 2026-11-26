@@ -164,6 +164,8 @@ assert_eq!(STRUCTURAL_CANONICAL_CODE_VERSION, 6);
 
 探索結果のBSGSは、探索が参照パス上で数えた正確な群位数で完全性を証明します（`PermutationGroup::with_base_and_exact_order`）。呼び出し側が証明した上界を使う `with_base_and_order_bound` も公開しています。上界は推定ではなく定理でなければなりません。デバッグビルドでは認証した鎖を完全なSchreier検査にかけます。0.6.5から、この二つはまず生成元を与えられた基底の強生成系とみなし、各段に「それより前の基底点を固定する生成元」を入れて一回ずつ木探索します（点ごとの「その点を動かす生成元」の表で探索するので、疎な生成元では軌道×動かす生成元数で済みます）。軌道長の積が位数に達すれば鎖は完全で、篩もSchreier生成元の検査も行いません（`BuildStats::direct_strong_chains`）。達しなければ従来の構築に戻ります。完成後に残す逆代表元表（深さ2以上の経路）は親の行からの一回の引き写しで直接作り、前向きの表と圧縮は経由しません。
 
+`verify` は鎖の作り方に依存しない厳密な検査です。鎖の位数が生成元の軌道のYoung部分群 `∏Sym(Ω_j)`（全生成元が偶置換ならその偶置換部分）の位数と一致するときは、各代表元がその部分群に属することを確かめるだけで、受理集合がその部分群そのものであることが数え上げから従います。このときSchreier関係を一つも篩わず（`VerificationMethod::YoungOvergroup`）、Sym(128)で379→14 ms、debugのワークスペース全テストが15分から2分30秒になりました。それ以外の群は従来どおりSchreier閉包で検査します（`SchreierClosure`）。証明・反例テスト・測定は [docs/fast-verification-2026-11-26.md](docs/fast-verification-2026-11-26.md) にあります。
+
 位数による認証はRefinerの同変性を前提にします。契約を破るユーザー定義Refinerに備えて、Cargoの機能 `audit-certificates`（`caylex` または `caylex-bsgs`）を有効にすると、リリースビルドでも認証した全ての鎖に完全なSchreier検査を行います（`PermutationGroup::CERTIFICATES_AUDITED`）。安価な確率的検査として `PermutationGroup::audit_sample(標本数, 種)` は生成された群の乱元（product replacement）を篩い、不完全な鎖を高い確率で検出します（証明ではありません）。
 
 `intersection` は一方が他方を含むとき、`normalizer` は `G` が `H` を正規化するとき、`centralizer` は両者の生成元が全て可換なとき、探索せずに答えを返します（`stats.early_exits == 1`、`nodes == 0`、`group_rebuilds == 0`）。`NormalizerRefiner` は正則初等可換群（階数2以上）に対し `PermutationGroup::regular_elementary_abelian_normalizer` で `AGL(d,p)` を構成します。`PermutationGroup::order_factorization` は各段の軌道長を分解して群位数の素因数分解を返し、`minimal_block_systems` は点安定化群の軌道ごとに一点だけを調べます。

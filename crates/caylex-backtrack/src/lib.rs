@@ -1,5 +1,6 @@
 //! Reusable partition/refiner search. This crate has NO dependency on BSGS:
 //! search-time pruning uses only discovered permutations and orbit arrays.
+mod generators;
 mod orbits;
 mod search;
 mod trace;

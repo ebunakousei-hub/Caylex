@@ -1,5 +1,6 @@
 use crate::{
     Partition, SparseSet,
+    generators::GeneratorList,
     orbits::OrbitPartition,
     trace::{RBase, TraceEvent, TraceMark, Tracer},
 };
@@ -648,7 +649,7 @@ struct Search<'a> {
     stats: SearchStats,
     prefix: Vec<u32>,
     rbase: Option<RBase>,
-    generators: Vec<Permutation>,
+    generators: GeneratorList,
     representative: Option<Permutation>,
     best: Option<(Vec<u64>, Vec<u32>)>,
     frames: Vec<Option<Frame>>,
@@ -706,7 +707,7 @@ impl<'a> Search<'a> {
             stats: SearchStats::default(),
             prefix: vec![],
             rbase: None,
-            generators: vec![],
+            generators: GeneratorList::default(),
             representative: None,
             best: None,
             frames: vec![],
@@ -752,7 +753,7 @@ impl<'a> Search<'a> {
             }
         };
         let trace_bytes = (self.tracer.current.capacity() + shared_trace) * size_of::<TraceEvent>();
-        let gen_bytes = self.generators.len() * self.degree * size_of::<u32>();
+        let gen_bytes = self.generators.memory_bytes(self.degree);
         let ref_part_bytes: usize = self
             .reference_partitions
             .iter()
@@ -1236,9 +1237,7 @@ impl<'a> Search<'a> {
                             .inverse()
                             .compose(&p)?
                     };
-                    if !g.is_identity() && !self.generators.contains(&g) {
-                        self.generators.push(g);
-                    }
+                    self.generators.insert(g);
                 }
             } else {
                 self.stats.rejected_leaves += 1;
@@ -1279,7 +1278,7 @@ impl<'a> Search<'a> {
                             && check_sessions(&mut self.sessions, &p)?
                             && !self.generators.contains(&p)
                         {
-                            self.generators.push(p);
+                            self.generators.insert(p);
                         }
                     }
                 }
@@ -1300,7 +1299,7 @@ impl<'a> Search<'a> {
         self.rbase.as_mut().expect("RBase built").trace = self.tracer.take_symmetry_trace();
         RawSearchResult {
             order: (!self.single).then_some(self.order),
-            generators: self.generators,
+            generators: self.generators.into_vec(),
             representative: self.representative,
             canonical_order,
             canonical_code,
@@ -1352,9 +1351,7 @@ pub fn canonical_search_with_generators(
                 "invalid known automorphism generator".into(),
             ));
         }
-        if !generator.is_identity() && !s.generators.contains(generator) {
-            s.generators.push(generator.clone());
-        }
+        s.generators.insert_ref(generator);
     }
     s.visit()?;
     s.check_resource_limits()?;
