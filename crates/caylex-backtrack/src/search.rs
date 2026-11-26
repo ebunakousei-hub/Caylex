@@ -72,6 +72,17 @@ pub trait Refiner: Send + Sync {
     fn memory_bytes(&self) -> usize {
         0
     }
+    /// Whether this refiner's equivariance is established independently of
+    /// any input: true for the engine's built-in refiners, which are audited
+    /// and differentially tested. An order counted by a search whose refiners
+    /// are all certified is trusted as a completeness certificate; otherwise
+    /// the resulting chain is sampled (`caylex_bsgs::OrderCertificate`), so
+    /// a refiner that breaks equivariance yields an error, not a wrong group.
+    /// Return true only for a refiner whose equivariance is proved: a wrong
+    /// claim lets such a refiner return a proper subgroup silently.
+    fn certified_equivariant(&self) -> bool {
+        false
+    }
 }
 pub struct BranchContext<'a> {
     pub left_prefix: &'a [u32],

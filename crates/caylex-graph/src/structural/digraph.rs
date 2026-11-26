@@ -45,7 +45,7 @@ use super::{
 };
 use crate::{ColoredDigraph, SearchConfig, SearchStats};
 use caylex_backtrack::{Refiner, Side, canonical_search};
-use caylex_bsgs::PermutationGroup;
+use caylex_bsgs::{OrderCertificate, PermutationGroup};
 use caylex_core::{Error, GroupOrder, Result, resources::checkpoint};
 use caylex_permutation::Permutation;
 use std::time::Instant;
@@ -1103,11 +1103,13 @@ impl ColoredDigraph {
                 }
             }
         }
-        let automorphisms = PermutationGroup::with_base_and_exact_order(
+        // The order is the product formula of the decomposition.
+        let automorphisms = PermutationGroup::with_base_and_exact_order_from(
             n,
             generators,
             &canon.base,
             Some(&canon.group_order),
+            OrderCertificate::Trusted,
         )?;
         let mut label = images;
         for (position, &v) in canon.order.iter().enumerate() {

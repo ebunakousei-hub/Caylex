@@ -118,10 +118,27 @@ const CONJUGATION_DEGREE: usize = 64;
 /// Seed of the product-replacement walk (constructions are deterministic).
 const RANDOM_SEED: u64 = 0x5EED_C4A7_1E00_0001;
 
-/// Random elements sifted through every chain certified by a caller's order
-/// bound (see [`PermutationGroup::with_base_and_order_bound`]). If the bound
-/// was false, a uniform sample escapes with probability at most `1/2` each.
+/// Random elements sifted through every chain certified by an untrusted order
+/// bound (see [`OrderCertificate`]). If the bound was false, a uniform sample
+/// escapes with probability at most `1/2` each.
 pub const CERTIFIED_AUDIT_SAMPLES: usize = 12;
+
+/// Where an order used as a completeness certificate comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum OrderCertificate {
+    /// Code whose correctness is established independently of the input:
+    /// the engine's structural formulas and searches whose refiners are all
+    /// certified equivariant (audited and differentially tested). The chain
+    /// is trusted without sampling; debug builds still `verify` it.
+    Trusted,
+    /// Anything else, for example a search with a user-defined refiner. A
+    /// chain the bound certified is sampled with [`CERTIFIED_AUDIT_SAMPLES`]
+    /// elements, so a false bound is an error instead of a wrong group.
+    /// Sampling costs `O(n)` per element, several times the cost of a direct
+    /// chain on long bases (measured: 3.6 us to 80 us at degree 2000).
+    Untrusted,
+}
 const CERTIFIED_AUDIT_SEED: u64 = 0xA0D1_7CE7_5EED_0001;
 
 /// Up to this many generators, the direct chain scans every level generator
@@ -813,9 +830,10 @@ impl PermutationGroup {
     /// closure. A closure that finishes above the bound is reported as an
     /// error. A bound below the true order is a contract violation (a search
     /// whose refiner breaks equivariance can undercount); it cannot always be
-    /// detected exactly without [`PermutationGroup::verify`]. Whenever the
-    /// bound certified the chain, [`CERTIFIED_AUDIT_SAMPLES`] random elements
-    /// of `<generators>` are sifted through it ([`PermutationGroup::audit_sample`]):
+    /// detected exactly without [`PermutationGroup::verify`]. The bound is
+    /// [`OrderCertificate::Untrusted`]: whenever it certified the chain,
+    /// [`CERTIFIED_AUDIT_SAMPLES`] random elements of `<generators>` are
+    /// sifted through it ([`PermutationGroup::audit_sample`]):
     /// a chain certified by a false bound accepts a set of at most half the
     /// group, so each sample exposes it with probability about `1/2` or more,
     /// and the build fails with `Error::Verification` instead of returning a
@@ -834,6 +852,21 @@ impl PermutationGroup {
         prefix: &[u32],
         order_upper_bound: &GroupOrder,
     ) -> Result<Self> {
+        Self::bounded(
+            degree,
+            generators,
+            prefix,
+            order_upper_bound,
+            OrderCertificate::Untrusted,
+        )
+    }
+    fn bounded(
+        degree: usize,
+        generators: Vec<Permutation>,
+        prefix: &[u32],
+        order_upper_bound: &GroupOrder,
+        source: OrderCertificate,
+    ) -> Result<Self> {
         let group = Self::build(
             degree,
             generators,
@@ -841,8 +874,8 @@ impl PermutationGroup {
             BuildOptions::default(),
             Some(order_upper_bound),
         )?;
-        // Only a chain whose closure the bound cut short trusts the bound.
-        if group.stats.known_order_early_exits > 0 {
+        // Only a chain whose closure the bound cut short relies on it.
+        if source == OrderCertificate::Untrusted && group.stats.known_order_early_exits > 0 {
             group.audit_sample(CERTIFIED_AUDIT_SAMPLES, CERTIFIED_AUDIT_SEED)?;
         }
         Ok(group)
@@ -856,17 +889,37 @@ impl PermutationGroup {
     /// different group. With `order = None` this is `with_base`. Debug builds,
     /// and release builds with the `audit-certificates` feature, additionally
     /// audit every certified chain with the full Schreier check
-    /// ([`PermutationGroup::CERTIFICATES_AUDITED`]).
+    /// ([`PermutationGroup::CERTIFICATES_AUDITED`]). The order is
+    /// [`OrderCertificate::Untrusted`]; see
+    /// [`PermutationGroup::with_base_and_exact_order_from`].
     pub fn with_base_and_exact_order(
         degree: usize,
         generators: Vec<Permutation>,
         prefix: &[u32],
         order: Option<&GroupOrder>,
     ) -> Result<Self> {
+        Self::with_base_and_exact_order_from(
+            degree,
+            generators,
+            prefix,
+            order,
+            OrderCertificate::Untrusted,
+        )
+    }
+    /// [`PermutationGroup::with_base_and_exact_order`] with the origin of the
+    /// order stated: an [`OrderCertificate::Trusted`] order skips the sampled
+    /// audit of the certified chain.
+    pub fn with_base_and_exact_order_from(
+        degree: usize,
+        generators: Vec<Permutation>,
+        prefix: &[u32],
+        order: Option<&GroupOrder>,
+        source: OrderCertificate,
+    ) -> Result<Self> {
         let Some(order) = order else {
             return Self::with_base(degree, generators, prefix);
         };
-        let group = Self::with_base_and_order_bound(degree, generators, prefix, order)?;
+        let group = Self::bounded(degree, generators, prefix, order, source)?;
         if &group.order() != order {
             return Err(Error::Verification(format!(
                 "generated group has order {}, but order {order} was certified",
@@ -2093,13 +2146,15 @@ impl PermutationGroup {
         }
         // `<generators()> ⊆ A_0` is shown; the orbit product of a chain of
         // `<generators()>` reaches `|A_0|` only if the two groups are equal.
-        // (A bound is passed, so this construction never calls `verify`.)
+        // The bound `|A_0|` is proved above, so it needs no sampling. (A bound
+        // is passed, so this construction never calls `verify`.)
         let order = self.order();
-        let generated = Self::with_base_and_order_bound(
+        let generated = Self::bounded(
             self.degree,
             self.generators().cloned().collect(),
             &self.base,
             &order,
+            OrderCertificate::Trusted,
         )?;
         if generated.order() != order {
             return Err(Error::Verification(format!(
@@ -2548,11 +2603,13 @@ impl PermutationGroup {
         }
         let mut base = vec![0u32];
         base.extend(powers.iter().map(|&q| point_of[q as usize]));
-        Ok(Some(Self::with_base_and_exact_order(
+        // |AGL(d, p)| is a theorem, not a count.
+        Ok(Some(Self::with_base_and_exact_order_from(
             n,
             generators,
             &base,
             Some(&order),
+            OrderCertificate::Trusted,
         )?))
     }
     /// Orbits of the pointwise stabilizer at `depth` as a union-find forest

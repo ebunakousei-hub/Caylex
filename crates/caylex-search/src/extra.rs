@@ -626,6 +626,9 @@ impl Refiner for ExtraVertexRefiner {
     fn degree(&self) -> usize {
         self.degree
     }
+    fn certified_equivariant(&self) -> bool {
+        true
+    }
     fn reaches_fixpoint(&self) -> bool {
         true
     }

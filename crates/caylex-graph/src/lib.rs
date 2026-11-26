@@ -6,7 +6,7 @@ pub use structural::{STRUCTURAL_CANONICAL_CODE_VERSION, StructuralGraphResult, S
 pub const CANONICAL_CODE_VERSION: u32 = 5;
 use caylex_backtrack::{Partition, RefinementContext, Refiner, Side};
 pub use caylex_backtrack::{RBase, SearchConfig, SearchStats};
-use caylex_bsgs::PermutationGroup;
+use caylex_bsgs::{OrderCertificate, PermutationGroup};
 use caylex_core::{Error, Result, validate_degree};
 use caylex_permutation::Permutation;
 
@@ -376,6 +376,9 @@ impl Refiner for Graph {
     fn degree(&self) -> usize {
         self.degree()
     }
+    fn certified_equivariant(&self) -> bool {
+        true
+    }
     fn memory_bytes(&self) -> usize {
         self.storage_bytes_lower_bound()
     }
@@ -416,6 +419,9 @@ impl Refiner for GraphTransporter<'_> {
     }
     fn degree(&self) -> usize {
         self.left.degree()
+    }
+    fn certified_equivariant(&self) -> bool {
+        true
     }
     fn memory_bytes(&self) -> usize {
         self.left.storage_bytes_lower_bound() + self.right.storage_bytes_lower_bound()
@@ -471,11 +477,17 @@ fn analyze_seeded(
     // One BSGS construction, after the search. The first branch supplies its
     // base, and the search's exact order certifies the chain without
     // examining the remaining Schreier relations.
-    let automorphisms = PermutationGroup::with_base_and_exact_order(
+    let source = if refiner.certified_equivariant() {
+        OrderCertificate::Trusted
+    } else {
+        OrderCertificate::Untrusted
+    };
+    let automorphisms = PermutationGroup::with_base_and_exact_order_from(
         degree,
         raw.generators,
         &raw.rbase.points,
         raw.order.as_ref(),
+        source,
     )?;
     let mut images = vec![0; degree];
     for (i, &v) in raw.canonical_order.iter().enumerate() {

@@ -6,7 +6,7 @@ pub use caylex_backtrack::{
     RefinerSession, SearchConfig, SearchStats, Side,
 };
 use caylex_backtrack::{canonical_search, subgroup_search, transporter_search};
-use caylex_bsgs::{MembershipWorkspace, PermutationGroup, PrefixSifter};
+use caylex_bsgs::{MembershipWorkspace, OrderCertificate, PermutationGroup, PrefixSifter};
 use caylex_core::{Error, Result, validate_degree};
 use caylex_graph::ColoredDigraph;
 use caylex_permutation::Permutation;
@@ -85,6 +85,9 @@ impl Refiner for GroupRefiner<'_> {
     }
     fn degree(&self) -> usize {
         self.group.degree()
+    }
+    fn certified_equivariant(&self) -> bool {
+        true
     }
     fn memory_bytes(&self) -> usize {
         self.group.storage_bytes_lower_bound() + self.colors.len() * std::mem::size_of::<u32>()
@@ -334,6 +337,9 @@ impl Refiner for SetRefiner {
     fn degree(&self) -> usize {
         self.left.len()
     }
+    fn certified_equivariant(&self) -> bool {
+        true
+    }
     fn refine(&self, p: &mut Partition, side: Side, ctx: &mut RefinementContext<'_>) -> bool {
         (side == Side::Left || self.same_size)
             && (!ctx.is_root()
@@ -422,6 +428,9 @@ impl Refiner for TupleRefiner {
     }
     fn degree(&self) -> usize {
         self.degree
+    }
+    fn certified_equivariant(&self) -> bool {
+        true
     }
     fn refine(&self, p: &mut Partition, side: Side, ctx: &mut RefinementContext<'_>) -> bool {
         (side == Side::Left || self.same_pattern)
@@ -517,6 +526,9 @@ impl Refiner for CentralizerRefiner {
     fn degree(&self) -> usize {
         self.relation.degree()
     }
+    fn certified_equivariant(&self) -> bool {
+        true
+    }
     fn refine(&self, p: &mut Partition, side: Side, ctx: &mut RefinementContext<'_>) -> bool {
         self.relation.refine(p, side, ctx)
     }
@@ -591,6 +603,9 @@ impl Refiner for NormalizerRefiner<'_> {
     }
     fn degree(&self) -> usize {
         self.group.degree()
+    }
+    fn certified_equivariant(&self) -> bool {
+        true
     }
     fn refine(&self, p: &mut Partition, _side: Side, ctx: &mut RefinementContext<'_>) -> bool {
         !ctx.is_root() || ctx.split_by_labels(p, &self.colors, 0)
@@ -1073,6 +1088,15 @@ pub struct TransporterResult {
     pub stats: SearchStats,
     pub rbase: RBase,
 }
+/// The order a search counted is trusted only if every refiner is certified
+/// equivariant (see `Refiner::certified_equivariant`).
+fn certificate(refiners: &[&dyn Refiner]) -> OrderCertificate {
+    if refiners.iter().all(|r| r.certified_equivariant()) {
+        OrderCertificate::Trusted
+    } else {
+        OrderCertificate::Untrusted
+    }
+}
 pub struct SearchProblem<'a> {
     degree: usize,
     refiners: Vec<&'a dyn Refiner>,
@@ -1098,11 +1122,12 @@ impl<'a> SearchProblem<'a> {
     pub fn subgroup(&self, config: SearchConfig) -> Result<SubgroupResult> {
         let scope = caylex_core::ResourceScope::enter(config.resource_limits())?;
         let raw = subgroup_search(self.degree, &self.refiners, config)?;
-        let group = PermutationGroup::with_base_and_exact_order(
+        let group = PermutationGroup::with_base_and_exact_order_from(
             self.degree,
             raw.generators,
             &raw.rbase.points,
             raw.order.as_ref(),
+            certificate(&self.refiners),
         )?;
         let mut stats = raw.stats;
         stats.group_rebuilds = 1;
@@ -1386,11 +1411,12 @@ pub fn canonical_in_group(
     }
     let in_group = GroupRefiner::new(g);
     let raw = canonical_search(n, &[&in_group, refiner], config)?;
-    let stabilizer = PermutationGroup::with_base_and_exact_order(
+    let stabilizer = PermutationGroup::with_base_and_exact_order_from(
         n,
         raw.generators,
         &raw.rbase.points,
         raw.order.as_ref(),
+        certificate(&[&in_group, refiner]),
     )?;
     let mut stats = raw.stats;
     stats.group_rebuilds += 1;
