@@ -1958,9 +1958,11 @@ fn sampled_audit_accepts_complete_chains_and_rejects_false_certificates() {
     let structural = graph.analyze_structural(SearchConfig::default()).unwrap();
     assert_eq!(structural.automorphisms.audit_sample(64, 7).unwrap(), 64);
     // A false certificate: S4 claimed to have order 4. The direct chain on
-    // base [0, 1, 2] reaches 4 at once, so the bound is (wrongly) attained
-    // and the incomplete chain is accepted, exactly the contract violation
-    // the audit exists for. It accepts 4 of the 24 elements.
+    // base [0, 1, 2] reaches 4 at once, so the bound is (wrongly) attained;
+    // the incomplete chain accepts only 4 of the 24 elements. Since
+    // 2026-11-26 every chain certified by a caller's bound is sampled
+    // (`CERTIFIED_AUDIT_SAMPLES`), so the claim is an error in every build
+    // instead of a returned chain that is not a group.
     let s4 = vec![
         Permutation::from_cycles(4, &[&[0, 1, 2, 3]]).unwrap(),
         Permutation::from_cycles(4, &[&[0, 1]]).unwrap(),
@@ -1970,23 +1972,15 @@ fn sampled_audit_accepts_complete_chains_and_rejects_false_certificates() {
         s4.clone(),
         &[0, 1, 2],
         &GroupOrder::from_u128(4),
-    )
-    .unwrap();
-    assert_eq!(wrong.order().to_u128(), Some(4));
-    assert!(matches!(
-        wrong.audit_sample(32, 1),
-        Err(Error::Verification(_))
-    ));
-    assert!(wrong.verify().is_err());
-    // The certified constructor audits in debug builds (and with the
-    // `audit-certificates` feature), so the same claim is an error there.
+    );
+    assert!(matches!(wrong, Err(Error::Verification(_))));
     let exact = PermutationGroup::with_base_and_exact_order(
         4,
         s4,
         &[0, 1, 2],
         Some(&GroupOrder::from_u128(4)),
     );
-    assert_eq!(exact.is_err(), PermutationGroup::CERTIFICATES_AUDITED);
+    assert!(matches!(exact, Err(Error::Verification(_))));
     // The facade feature forwards to the BSGS crate.
     assert_eq!(
         PermutationGroup::CERTIFICATES_AUDITED,

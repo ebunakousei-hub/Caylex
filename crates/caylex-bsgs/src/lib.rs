@@ -118,6 +118,12 @@ const CONJUGATION_DEGREE: usize = 64;
 /// Seed of the product-replacement walk (constructions are deterministic).
 const RANDOM_SEED: u64 = 0x5EED_C4A7_1E00_0001;
 
+/// Random elements sifted through every chain certified by a caller's order
+/// bound (see [`PermutationGroup::with_base_and_order_bound`]). If the bound
+/// was false, a uniform sample escapes with probability at most `1/2` each.
+pub const CERTIFIED_AUDIT_SAMPLES: usize = 12;
+const CERTIFIED_AUDIT_SEED: u64 = 0xA0D1_7CE7_5EED_0001;
+
 /// Up to this many generators, the direct chain scans every level generator
 /// at each orbit point instead of building a point-to-generator table.
 const DIRECT_SCAN_GENERATORS: usize = 4;
@@ -387,22 +393,25 @@ impl Level {
             multiply_images(out, arena.get(id));
         }
     }
-    fn inverse_image(&self, mut point: u32, mut target: u32, arena: &GeneratorArena) -> u32 {
+    /// The cached inverse transversal row of an orbit point, if any: row
+    /// `index` of the dense table during construction, or the row the
+    /// compacted layout maps it to.
+    fn inverse_row(&self, point: u32) -> Option<&[u32]> {
         let n = self.parent.len();
         let index = self.index_at(point);
         let row = if self.cache.inverse_rows.is_empty() {
-            Some(index * n)
+            index
         } else {
-            let r = self
-                .cache
-                .inverse_rows
-                .get(index)
-                .copied()
-                .unwrap_or(u32::MAX);
-            (r != u32::MAX).then_some(r as usize * n)
+            match self.cache.inverse_rows.get(index) {
+                Some(&r) if r != u32::MAX => r as usize,
+                _ => return None,
+            }
         };
-        if let Some(row) = row.filter(|&r| r + n <= self.cache.inverse.len()) {
-            return self.cache.inverse[row + target as usize];
+        self.cache.inverse.get(row * n..(row + 1) * n)
+    }
+    fn inverse_image(&self, mut point: u32, mut target: u32, arena: &GeneratorArena) -> u32 {
+        if let Some(row) = self.inverse_row(point) {
+            return row[target as usize];
         }
         while point != self.base {
             let id = self.edge_at(point);
@@ -429,32 +438,17 @@ impl Level {
                 arena.get(arena.inverse(self.edge_at(point))).images(),
             );
         }
-        let n = self.parent.len();
-        let index = self.index_at(point);
-        let row = if self.cache.inverse_rows.is_empty() {
-            Some(index * n)
-        } else {
-            let r = self
-                .cache
-                .inverse_rows
-                .get(index)
-                .copied()
-                .unwrap_or(u32::MAX);
-            (r != u32::MAX).then_some(r as usize * n)
-        };
-        if let Some(row) = row.filter(|&r| r + n <= self.cache.inverse.len()) {
-            let inverse = &self.cache.inverse[row..row + n];
+        if let Some(inverse) = self.inverse_row(point) {
             return strip_images::<CHECK_IDENTITY>(images, inverse);
-        } else {
-            while point != self.base {
-                let id = self.edge_at(point);
-                point = self.parent[point as usize];
-                let inverse = arena.get(arena.inverse(id));
-                if point == self.base {
-                    return strip_images::<CHECK_IDENTITY>(images, inverse.images());
-                }
-                multiply_images(images, inverse);
+        }
+        while point != self.base {
+            let id = self.edge_at(point);
+            point = self.parent[point as usize];
+            let inverse = arena.get(arena.inverse(id));
+            if point == self.base {
+                return strip_images::<CHECK_IDENTITY>(images, inverse.images());
             }
+            multiply_images(images, inverse);
         }
         false
     }
@@ -594,6 +588,14 @@ fn strip_images<const CHECK_IDENTITY: bool>(images: &mut [u32], inverse: &[u32])
         }
     }
     CHECK_IDENTITY && diff == 0
+}
+/// Union-find root with path halving.
+fn find_root(parent: &mut [usize], mut x: usize) -> usize {
+    while parent[x] != x {
+        parent[x] = parent[parent[x]];
+        x = parent[x];
+    }
+    x
 }
 fn is_identity(images: &[u32]) -> bool {
     images.iter().enumerate().all(|(i, &x)| i == x as usize)
@@ -809,8 +811,15 @@ impl PermutationGroup {
     ///
     /// A bound that is merely not tight costs nothing but the ordinary
     /// closure. A closure that finishes above the bound is reported as an
-    /// error. A bound below the true order is a contract violation that cannot
-    /// always be detected; use [`PermutationGroup::verify`] to audit a result.
+    /// error. A bound below the true order is a contract violation (a search
+    /// whose refiner breaks equivariance can undercount); it cannot always be
+    /// detected exactly without [`PermutationGroup::verify`]. Whenever the
+    /// bound certified the chain, [`CERTIFIED_AUDIT_SAMPLES`] random elements
+    /// of `<generators>` are sifted through it ([`PermutationGroup::audit_sample`]):
+    /// a chain certified by a false bound accepts a set of at most half the
+    /// group, so each sample exposes it with probability about `1/2` or more,
+    /// and the build fails with `Error::Verification` instead of returning a
+    /// wrong group. A correct chain accepts every sample.
     ///
     /// With a nonempty `prefix`, the generators are first tried as a strong
     /// generating set for it (extended by first moved points where needed):
@@ -825,13 +834,18 @@ impl PermutationGroup {
         prefix: &[u32],
         order_upper_bound: &GroupOrder,
     ) -> Result<Self> {
-        Self::build(
+        let group = Self::build(
             degree,
             generators,
             prefix,
             BuildOptions::default(),
             Some(order_upper_bound),
-        )
+        )?;
+        // Only a chain whose closure the bound cut short trusts the bound.
+        if group.stats.known_order_early_exits > 0 {
+            group.audit_sample(CERTIFIED_AUDIT_SAMPLES, CERTIFIED_AUDIT_SEED)?;
+        }
+        Ok(group)
     }
     /// Build the group generated by `generators` whose order a search or a
     /// structural theorem has established to be exactly `order`.
@@ -1549,14 +1563,23 @@ impl PermutationGroup {
     /// A resource-limit error restores the original complete group.
     pub fn adjoin_generator(&mut self, p: Permutation) -> Result<bool> {
         checkpoint()?;
-        let backup = caylex_core::resources::budget_active().then(|| self.clone());
+        // The arena is append-only and ids are stable, so the old chain stays
+        // valid over the grown arena: the backup leaves it out. Sharing it
+        // would make the insertion below deep-copy every stored permutation.
+        let backup = caylex_core::resources::budget_active().then(|| Self {
+            arena: Arc::default(),
+            ..self.clone()
+        });
         let result = self.adjoin_in_place(p).and_then(|grew| {
             checkpoint()?;
             Ok(grew)
         });
         if result.is_err() {
             if let Some(backup) = backup {
-                *self = backup;
+                *self = Self {
+                    arena: std::mem::take(&mut self.arena),
+                    ..backup
+                };
             }
         }
         result
@@ -1960,23 +1983,53 @@ impl PermutationGroup {
         g.finish_storage()?;
         Ok(g)
     }
+    /// Exact audit of the chain, independent of how it was built.
+    ///
+    /// Let `S_i` be the generators of level `i`, `U_i = S_i ∪ S_{i+1} ∪ …`,
+    /// `T_i` its transversal and `A_i = A_{i+1} T_i` (`A_k = {1}`) the set the
+    /// levels `i..` accept. Level `i` is checked against all of `U_i`, deepest
+    /// level first: every `u ∈ U_i` fixes `base[..i]`; the orbit of `base[i]`
+    /// under `<U_i>` is the level's orbit; every tree edge lies in `U_i`; and
+    /// every Schreier element `t_x u t_{x^u}^-1` is accepted by `A_{i+1}`. If
+    /// `A_{i+1} = <U_{i+1}>`, the last condition gives `A_i u ⊆ A_i` for every
+    /// generator `u`, so `A_i ⊇ <U_i>`; the tree words give `A_i ⊆ <U_i>`.
+    /// Hence `A_0 = <U_0>` is a group and the order is `∏ |orbit_i|`.
+    /// Checking only `u ∈ S_i` would not do: with `S_0 = {(0 1)}` and
+    /// `S_1 = {(1 2)}` on base `(0, 1)` the accepted set has 4 elements and is
+    /// not a group. Finally `generators()` must lie in `A_0` and, conversely,
+    /// generate a group of the same order (one construction certified by
+    /// that order), so the chain describes exactly `<generators()>`.
     pub fn verify(&self) -> Result<VerificationReport> {
         checkpoint()?;
+        if self.levels.len() != self.base.len() {
+            return Err(Error::Verification("base mismatch".into()));
+        }
         let mut relations = 0;
         let mut transversal = Vec::new();
         let mut path = Vec::new();
-        for (i, l) in self.levels.iter().enumerate() {
+        let mut r = Vec::with_capacity(self.degree);
+        // U_i, one orientation per generator, and membership of both.
+        let mut union: Vec<GeneratorId> = Vec::new();
+        let mut in_union = vec![false; self.arena.permutations.len()];
+        for (i, l) in self.levels.iter().enumerate().rev() {
             checkpoint()?;
             if l.base != self.base[i] {
                 return Err(Error::Verification("base mismatch".into()));
             }
-            let mut rebuilt = Level::new(self.degree, l.base);
             for &id in &l.generators {
                 if !fixes(self.arena.get(id), &self.base[..i]) {
                     return Err(Error::Verification(
                         "generator moves an earlier base point".into(),
                     ));
                 }
+                if !in_union[id.0] {
+                    in_union[id.0] = true;
+                    in_union[self.arena.inverse(id).0] = true;
+                    union.push(id);
+                }
+            }
+            let mut rebuilt = Level::new(self.degree, l.base);
+            for &id in &union {
                 rebuilt.add_generator(id, &self.arena)?;
             }
             // Incremental tree paths need not equal a fresh BFS's paths. Audit
@@ -1987,8 +2040,10 @@ impl PermutationGroup {
             for &point in &l.orbit {
                 if point != l.base {
                     let parent = l.parent[point as usize];
+                    let edge = l.edge_at(point);
                     if l.index_at(parent) >= l.index_at(point)
-                        || self.arena.get(l.edge_at(point)).images()[parent as usize] != point
+                        || !in_union[edge.0]
+                        || self.arena.get(edge).images()[parent as usize] != point
                     {
                         return Err(Error::Verification("invalid Schreier tree edge".into()));
                     }
@@ -1997,13 +2052,15 @@ impl PermutationGroup {
                 if transversal[l.base as usize] != point {
                     return Err(Error::Verification("invalid transversal".into()));
                 }
-                let mut identity = transversal.clone();
-                l.strip::<false>(&mut identity, point, &self.arena);
-                if !is_identity(&identity) {
+                r.clone_from(&transversal);
+                l.strip::<false>(&mut r, point, &self.arena);
+                if !is_identity(&r) {
                     return Err(Error::Verification("inverse cache mismatch".into()));
                 }
-                for &id in &l.generators {
-                    let mut r = transversal.clone();
+                // A finite set closed under right multiplication by `u` is
+                // closed under `u^-1`, so one orientation suffices.
+                for &id in &union {
+                    r.clone_from(&transversal);
                     let image = self.arena.get(id).images()[point as usize];
                     multiply_images(&mut r, self.arena.get(id));
                     l.strip::<false>(&mut r, image, &self.arena);
@@ -2017,8 +2074,13 @@ impl PermutationGroup {
                 }
             }
         }
+        // Sift directly: `contains` may answer from the cyclic coordinates,
+        // which this audit does not cover.
         for p in self.generators().chain(self.strong_generators()) {
-            if !self.contains(p)? {
+            transversal.clear();
+            transversal.extend_from_slice(p.images());
+            let end = sift::<false>(&mut transversal, &self.levels, &self.arena, 0);
+            if end != self.levels.len() || !is_identity(&transversal) {
                 return Err(Error::Verification("generator rejected".into()));
             }
         }
@@ -2029,10 +2091,26 @@ impl PermutationGroup {
         {
             return Err(Error::Verification("nontrivial final stabilizer".into()));
         }
+        // `<generators()> ⊆ A_0` is shown; the orbit product of a chain of
+        // `<generators()>` reaches `|A_0|` only if the two groups are equal.
+        // (A bound is passed, so this construction never calls `verify`.)
+        let order = self.order();
+        let generated = Self::with_base_and_order_bound(
+            self.degree,
+            self.generators().cloned().collect(),
+            &self.base,
+            &order,
+        )?;
+        if generated.order() != order {
+            return Err(Error::Verification(format!(
+                "the generators generate a group of order {}, not the chain's {order}",
+                generated.order()
+            )));
+        }
         Ok(VerificationReport {
             levels: self.levels.len(),
             schreier_relations: relations,
-            order: self.order(),
+            order,
         })
     }
     /// Whether every order-certified chain is audited by [`Self::verify`] when
@@ -2477,26 +2555,22 @@ impl PermutationGroup {
             Some(&order),
         )?))
     }
-    pub fn stabilizer_orbit_labels(&self, depth: usize) -> Result<Vec<u32>> {
+    /// Orbits of the pointwise stabilizer at `depth` as a union-find forest
+    /// over the points (`find` gives a root), with the size of each root's
+    /// orbit. One union per generator image: `O(|S| n α(n))`.
+    fn stabilizer_orbit_forest(&self, depth: usize) -> Result<(Vec<usize>, Vec<usize>)> {
         if depth > self.levels.len() {
             return Err(Error::InvalidConstraint(
                 "stabilizer depth exceeds base".into(),
             ));
         }
-        fn root(p: &mut [usize], mut x: usize) -> usize {
-            while p[x] != x {
-                p[x] = p[p[x]];
-                x = p[x];
-            }
-            x
-        }
         let mut parent: Vec<_> = (0..self.degree).collect();
-        let mut sizes = vec![1; self.degree];
+        let mut sizes = vec![1usize; self.degree];
         if let Some(level) = self.levels.get(depth) {
             for &id in &level.generators {
                 for (a, &b) in self.arena.get(id).images().iter().enumerate() {
-                    let mut x = root(&mut parent, a);
-                    let mut y = root(&mut parent, b as usize);
+                    let mut x = find_root(&mut parent, a);
+                    let mut y = find_root(&mut parent, b as usize);
                     if x == y {
                         continue;
                     }
@@ -2508,11 +2582,17 @@ impl PermutationGroup {
                 }
             }
         }
+        Ok((parent, sizes))
+    }
+
+    /// Orbit labels of the pointwise stabilizer at `depth`, numbered by least point.
+    pub fn stabilizer_orbit_labels(&self, depth: usize) -> Result<Vec<u32>> {
+        let (mut parent, _) = self.stabilizer_orbit_forest(depth)?;
         let mut labels = vec![u32::MAX; self.degree];
         let mut next = 0;
         Ok((0..self.degree)
             .map(|v| {
-                let r = root(&mut parent, v);
+                let r = find_root(&mut parent, v);
                 if labels[r] == u32::MAX {
                     labels[r] = next;
                     next += 1;
@@ -2524,38 +2604,9 @@ impl PermutationGroup {
 
     /// Exact orbit sizes for each point under the pointwise stabilizer at `depth`.
     pub fn stabilizer_orbit_sizes(&self, depth: usize) -> Result<Vec<u32>> {
-        if depth > self.levels.len() {
-            return Err(Error::InvalidConstraint(
-                "stabilizer depth exceeds base".into(),
-            ));
-        }
-        fn root(p: &mut [usize], mut x: usize) -> usize {
-            while p[x] != x {
-                p[x] = p[p[x]];
-                x = p[x];
-            }
-            x
-        }
-        let mut parent: Vec<_> = (0..self.degree).collect();
-        let mut sizes = vec![1usize; self.degree];
-        if let Some(level) = self.levels.get(depth) {
-            for &id in &level.generators {
-                for (a, &b) in self.arena.get(id).images().iter().enumerate() {
-                    let mut x = root(&mut parent, a);
-                    let mut y = root(&mut parent, b as usize);
-                    if x == y {
-                        continue;
-                    }
-                    if sizes[x] < sizes[y] {
-                        std::mem::swap(&mut x, &mut y);
-                    }
-                    parent[y] = x;
-                    sizes[x] += sizes[y];
-                }
-            }
-        }
+        let (mut parent, sizes) = self.stabilizer_orbit_forest(depth)?;
         Ok((0..self.degree)
-            .map(|v| sizes[root(&mut parent, v)] as u32)
+            .map(|v| sizes[find_root(&mut parent, v)] as u32)
             .collect())
     }
 
@@ -2758,7 +2809,7 @@ impl PermutationGroup {
             fixed_prefix.push(min_pt);
             canonical.push(min_pt);
             if idx + 1 < tuple.len() {
-                current = current.rebased(&fixed_prefix)?;
+                current.rebase(&fixed_prefix)?;
             }
         }
         let witness = Permutation::new(witness)?;
@@ -2838,7 +2889,7 @@ impl PermutationGroup {
         let mut prefix = Vec::with_capacity(n);
         for k in 0..n {
             prefix.push(k as u32);
-            current = current.rebased(&prefix)?;
+            current.rebase(&prefix)?;
             let orb_len = current
                 .levels
                 .get(k)
@@ -3034,13 +3085,7 @@ impl PermutationGroup {
         if n <= 2 || !self.is_transitive() {
             return Ok(Vec::new());
         }
-        fn find(parent: &mut [usize], mut x: usize) -> usize {
-            while parent[x] != x {
-                parent[x] = parent[parent[x]];
-                x = parent[x];
-            }
-            x
-        }
+        let find = find_root;
         let gens: Vec<&[u32]> = self.generators().map(Permutation::images).collect();
         let mut zero_blocks: Vec<(Vec<u32>, Vec<u32>)> = Vec::new();
         let mut parent = vec![0usize; n];
@@ -3629,5 +3674,87 @@ mod local_rebase_tests {
         );
         changed.verify().unwrap();
         group.verify().unwrap();
+    }
+}
+#[cfg(test)]
+mod verify_tests {
+    use super::*;
+
+    /// Base `(0, 1)`, `S_0 = {(0 1)}`, `S_1 = {(1 2)}`: each level's own
+    /// relations hold, but the accepted set `{1, (0 1), (1 2), (1 2)(0 1)}` is
+    /// not a group (the inputs generate `Sym(3)`). `verify` must reject it.
+    #[test]
+    fn verify_rejects_a_chain_whose_levels_are_not_nested() {
+        let a = Permutation::from_cycles(3, &[&[0, 1]]).unwrap();
+        let b = Permutation::from_cycles(3, &[&[1, 2]]).unwrap();
+        let mut group = PermutationGroup::empty(
+            3,
+            &[0, 1],
+            BuildOptions::default(),
+            Arc::new(GeneratorArena::default()),
+        )
+        .unwrap();
+        let (ia, ib) = {
+            let arena = Arc::make_mut(&mut group.arena);
+            (arena.insert(a, 0), arena.insert(b, 1))
+        };
+        group.inputs = vec![ia, ib];
+        group.original = vec![ia, ib];
+        group.strong = vec![ia, ib];
+        let arena = Arc::clone(&group.arena);
+        for (level, id) in [(0, ia), (1, ib)] {
+            let l = Arc::make_mut(&mut group.levels[level]);
+            l.add_generator(id, &arena).unwrap();
+            l.checked.fill(l.orbit.len());
+        }
+        assert!(matches!(group.verify(), Err(Error::Verification(_))));
+    }
+
+    /// Every false bound below `|Sym(4)| = 24` is rejected. Without the
+    /// sampled audit, bounds 4 and 12 equal the orbit product of a partial
+    /// chain and certified an incomplete chain that is not a group.
+    #[test]
+    fn false_order_bounds_are_rejected_not_certified() {
+        let s4 = || {
+            vec![
+                Permutation::from_cycles(4, &[&[0, 1, 2, 3]]).unwrap(),
+                Permutation::from_cycles(4, &[&[0, 1]]).unwrap(),
+            ]
+        };
+        for bound in 1..24u128 {
+            let result = PermutationGroup::with_base_and_order_bound(
+                4,
+                s4(),
+                &[0, 1, 2],
+                &GroupOrder::from_u128(bound),
+            );
+            assert!(
+                matches!(result, Err(Error::Verification(_))),
+                "bound {bound}"
+            );
+        }
+        let exact = PermutationGroup::with_base_and_order_bound(
+            4,
+            s4(),
+            &[0, 1, 2],
+            &GroupOrder::from_u128(24),
+        )
+        .unwrap();
+        exact.verify().unwrap();
+    }
+
+    /// A complete chain of `Sym(4)` whose `generators()` generate only a
+    /// subgroup: membership and every Schreier relation are fine, but the
+    /// object does not describe `<generators()>`.
+    #[test]
+    fn verify_rejects_generators_of_a_proper_subgroup() {
+        let inputs = vec![
+            Permutation::from_cycles(4, &[&[0, 1]]).unwrap(),
+            Permutation::from_cycles(4, &[&[0, 1, 2, 3]]).unwrap(),
+        ];
+        let mut group = PermutationGroup::new(4, inputs).unwrap();
+        group.verify().unwrap();
+        group.original.truncate(1);
+        assert!(matches!(group.verify(), Err(Error::Verification(_))));
     }
 }

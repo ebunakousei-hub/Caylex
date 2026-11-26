@@ -277,9 +277,12 @@ impl RefinerSession for GroupSession<'_> {
         Ok(())
     }
     fn check(&mut self, p: &Permutation) -> bool {
-        self.group
-            .contains_with_workspace(p, &mut self.workspace)
-            .unwrap_or(false)
+        self.try_check(p).unwrap_or(false)
+    }
+    /// The search calls this one: an error must abort the search, never
+    /// reject a leaf (a dropped hit would undercount the order certificate).
+    fn try_check(&mut self, p: &Permutation) -> Result<bool> {
+        self.group.contains_with_workspace(p, &mut self.workspace)
     }
 }
 

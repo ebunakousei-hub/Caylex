@@ -1,0 +1,11 @@
+{
+  "passed": true,
+  "timestamp_utc": "2026-11-26T12:44:34.727635+00:00",
+  "gap_version": "4.16.1",
+  "engine_executable_sha256": "fe854aa1e17c7e017292a0cc5a49512825a5b3f9bed026a9144db380fd4c6a9e",
+  "host_order": "10333147966386144929666651337523200000000",
+  "induced_copies": 6724520,
+  "restricted_group_order": "5040",
+  "centralizer_order": "6",
+  "loop_automorphism_order": "3"
+}

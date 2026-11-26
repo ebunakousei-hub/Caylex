@@ -1,7 +1,7 @@
 use crate::{
     Partition, SparseSet,
     orbits::OrbitPartition,
-    trace::{RBase, TraceEvent, Tracer},
+    trace::{RBase, TraceEvent, TraceMark, Tracer},
 };
 use caylex_core::{Error, GroupOrder, Result, validate_degree};
 use caylex_permutation::Permutation;
@@ -533,6 +533,30 @@ impl Frame {
             + self.sifter.len() * (size_of::<(usize, u32)>() + 2 * degree * size_of::<u32>())
     }
 }
+/// A node of the depth-first search whose candidates are being explored:
+/// what a recursive call kept in its frame.
+struct Node {
+    depth: usize,
+    cell: usize,
+    frame: Frame,
+    /// Index into `frame.candidates` of the next candidate to consider.
+    next: usize,
+    use_orbits: bool,
+    on_rbase: bool,
+    orbits_active: bool,
+    found: bool,
+    /// Candidates proven equivalent to the reference point (see `Search::order`).
+    equivalent: u32,
+    /// The child currently searched below this node, if any.
+    descent: Option<Descent>,
+}
+/// How to undo the individualization of a node's current candidate.
+struct Descent {
+    candidate: u32,
+    partition_mark: usize,
+    frontier: Option<usize>,
+    trace_mark: TraceMark,
+}
 fn sift_prefix(
     mut cur: Permutation,
     prefix: &[u32],
@@ -896,7 +920,51 @@ impl<'a> Search<'a> {
         self.frontier = None;
         Ok(())
     }
-    fn visit(&mut self, depth: usize) -> Result<bool> {
+    /// Depth-first search of the whole tree from the root.
+    ///
+    /// The tree is walked with an explicit stack of [`Node`]s instead of
+    /// recursion: a path is as long as the base (up to the degree), and one
+    /// call frame per level overflowed the 1 MiB main-thread stack of Windows
+    /// at degree 1500, aborting the process instead of returning a result.
+    /// Each node does what one recursive call did, in the same order:
+    /// [`Self::enter`] refines it and lists its candidates,
+    /// [`Self::descend`] picks the next candidate that orbit pruning does not
+    /// settle and individualizes it, [`Self::ascend`] undoes that and records
+    /// the child's answer, and [`Self::complete`] multiplies the order once
+    /// per reference node. The heap stack holds one node per level.
+    fn visit(&mut self) -> Result<bool> {
+        let mut stack = Vec::new();
+        if let Some(found) = self.enter(0, &mut stack)? {
+            return Ok(found);
+        }
+        // The answer of the child below the top node, when it has one.
+        let mut answer = None;
+        loop {
+            let node = stack.last_mut().expect("the stack holds the current path");
+            if let Some(hit) = answer.take() {
+                self.ascend(node, hit);
+            }
+            let depth = node.depth;
+            match self.descend(node)? {
+                // A child answered at once is ascended from next; a child
+                // pushed onto the stack is explored first.
+                Some(true) => answer = self.enter(depth + 1, &mut stack)?,
+                Some(false) => answer = Some(false),
+                None => {
+                    let node = stack.pop().expect("nonempty stack");
+                    let found = self.complete(node);
+                    if stack.is_empty() {
+                        return Ok(found);
+                    }
+                    answer = Some(found);
+                }
+            }
+        }
+    }
+    /// Refine the node at `depth`: a pruned node or a leaf is answered at
+    /// once (`Some`), otherwise it is pushed onto `stack` with its branching
+    /// cell as the candidate list (`None`).
+    fn enter(&mut self, depth: usize, stack: &mut Vec<Node>) -> Result<Option<bool>> {
         self.limit(depth)?;
         if !self.refine(if self.canonical {
             Side::Left
@@ -904,10 +972,10 @@ impl<'a> Search<'a> {
             Side::Right
         })? {
             self.stats.trace_pruned += 1;
-            return Ok(false);
+            return Ok(Some(false));
         }
         let Some(cell) = self.partition.branching_cell() else {
-            return self.leaf();
+            return self.leaf().map(Some);
         };
         if self.frames.len() <= depth {
             self.frames.resize_with(depth + 1, || None);
@@ -929,7 +997,7 @@ impl<'a> Search<'a> {
             let Some(&next_left) = rbase.points.get(depth) else {
                 self.stats.constraint_pruned += 1;
                 self.frames[depth] = Some(frame);
-                return Ok(false);
+                return Ok(Some(false));
             };
             let context = BranchContext {
                 left_prefix: &rbase.points[..depth],
@@ -956,16 +1024,34 @@ impl<'a> Search<'a> {
             .rbase
             .as_ref()
             .is_none_or(|r| r.points.starts_with(&self.prefix));
-        let mut orbits_active = false;
-        let mut found = false;
-        let mut equivalent = 0u32;
-        for i in 0..frame.candidates.len() {
-            let candidate = frame.candidates[i];
+        stack.push(Node {
+            depth,
+            cell,
+            frame,
+            next: 0,
+            use_orbits,
+            on_rbase,
+            orbits_active: false,
+            found: false,
+            equivalent: 0,
+            descent: None,
+        });
+        Ok(None)
+    }
+    /// Individualize the next candidate of `node` that must be searched and
+    /// return whether the trace allows its subtree (`None`: no candidate
+    /// left). Candidates settled by the constraints or by orbit pruning are
+    /// counted on the way.
+    fn descend(&mut self, node: &mut Node) -> Result<Option<bool>> {
+        let frame = &mut node.frame;
+        while node.next < frame.candidates.len() {
+            let candidate = frame.candidates[node.next];
+            node.next += 1;
             if !frame.allowed[candidate as usize] {
                 self.stats.constraint_pruned += 1;
                 continue;
             }
-            if orbits_active {
+            if node.orbits_active {
                 let orbits = frame.orbits.as_mut().unwrap();
                 // These orbits are a certified subgroup of the prefix
                 // stabilizer. Once this candidate joins a searched orbit,
@@ -995,15 +1081,13 @@ impl<'a> Search<'a> {
                                 self.stats.orbit_updates += 1;
                             } else if frame.sifter.len() > old_len {
                                 let (_, _, a, a_inv) = frame.sifter.last().unwrap();
-                                {
-                                    for b in &self.generators[..g_idx] {
-                                        if self.prefix.iter().all(|&pt| {
-                                            let t = a.images()[pt as usize];
-                                            b.images()[t as usize] == t
-                                        }) {
-                                            orbits.union_conjugated(a, b, a_inv);
-                                            self.stats.orbit_updates += 1;
-                                        }
+                                for b in &self.generators[..g_idx] {
+                                    if self.prefix.iter().all(|&pt| {
+                                        let t = a.images()[pt as usize];
+                                        b.images()[t as usize] == t
+                                    }) {
+                                        orbits.union_conjugated(a, b, a_inv);
+                                        self.stats.orbit_updates += 1;
                                     }
                                 }
                                 let (products, residues) =
@@ -1016,69 +1100,75 @@ impl<'a> Search<'a> {
                 }
                 if !orbits.needs_search(candidate) {
                     self.stats.orbit_pruned += 1;
-                    equivalent += u32::from(on_rbase && orbits.is_found(candidate));
+                    node.equivalent += u32::from(node.on_rbase && orbits.is_found(candidate));
                     continue;
                 }
             }
             let partition_mark = self.partition.checkpoint();
-            let old_frontier = self.frontier;
-            let trace_mark = self.tracer.checkpoint();
+            let descent = Descent {
+                candidate,
+                partition_mark,
+                frontier: self.frontier,
+                trace_mark: self.tracer.checkpoint(),
+            };
             let allowed = self.tracer.emit(TraceEvent::Individualize {
-                cell,
-                size: self.partition.cell(cell).len(),
+                cell: node.cell,
+                size: self.partition.cell(node.cell).len(),
             });
             self.partition.individualize(candidate);
             self.frontier = Some(partition_mark);
             self.prefix.push(candidate);
-            let result = if allowed {
-                self.visit(depth + 1)
-            } else {
+            node.descent = Some(descent);
+            if !allowed {
                 self.stats.trace_pruned += 1;
-                Ok(false)
-            };
-            self.prefix.pop();
-            self.partition.rollback(partition_mark);
-            self.frontier = old_frontier;
-            self.tracer.rollback(trace_mark);
-            let hit = match result {
-                Ok(stop) => {
-                    found |= stop;
-                    stop
-                }
-                Err(error) => {
-                    self.frames[depth] = Some(frame);
-                    return Err(error);
-                }
-            };
-            equivalent += u32::from(on_rbase && hit);
-            if found && (self.single || (self.config.coset_pruning && !on_rbase)) {
-                if !self.single {
-                    self.stats.coset_returns += 1;
-                }
-                break;
             }
-            if use_orbits {
-                if !orbits_active {
-                    frame
-                        .orbits
-                        .get_or_insert_with(|| OrbitPartition::new(self.degree))
-                        .reset();
-                    frame.sifter.clear();
-                    orbits_active = true;
-                }
-                let orbits = frame.orbits.as_mut().unwrap();
-                orbits.mark_searched(candidate);
-                if hit {
-                    orbits.mark_found(candidate);
-                }
+            return Ok(Some(allowed));
+        }
+        Ok(None)
+    }
+    /// Undo the descent into the current child of `node` and record whether
+    /// its subtree held a solution (`hit`).
+    fn ascend(&mut self, node: &mut Node, hit: bool) {
+        let descent = node.descent.take().expect("a child was entered");
+        self.prefix.pop();
+        self.partition.rollback(descent.partition_mark);
+        self.frontier = descent.frontier;
+        self.tracer.rollback(descent.trace_mark);
+        node.found |= hit;
+        node.equivalent += u32::from(node.on_rbase && hit);
+        if node.found && (self.single || (self.config.coset_pruning && !node.on_rbase)) {
+            if !self.single {
+                self.stats.coset_returns += 1;
+            }
+            // No further candidate of this node is searched.
+            node.next = node.frame.candidates.len();
+            return;
+        }
+        if node.use_orbits {
+            let frame = &mut node.frame;
+            if !node.orbits_active {
+                frame
+                    .orbits
+                    .get_or_insert_with(|| OrbitPartition::new(self.degree))
+                    .reset();
+                frame.sifter.clear();
+                node.orbits_active = true;
+            }
+            let orbits = frame.orbits.as_mut().unwrap();
+            orbits.mark_searched(descent.candidate);
+            if hit {
+                orbits.mark_found(descent.candidate);
             }
         }
-        if on_rbase {
+    }
+    /// Finish a node whose candidates are exhausted; returns its answer.
+    fn complete(&mut self, node: Node) -> bool {
+        if node.on_rbase {
             // Each reference node is completed exactly once.
-            self.order.multiply(equivalent);
+            self.order.multiply(node.equivalent);
         }
-        self.frames[depth] = Some(frame);
-        Ok(found)
+        self.frames[node.depth] = Some(node.frame);
+        node.found
     }
     fn remember_reference_positions(&mut self) {
         self.reference_positions.resize(self.degree, 0);
@@ -1255,7 +1345,7 @@ pub fn canonical_search_with_generators(
             s.generators.push(generator.clone());
         }
     }
-    s.visit(0)?;
+    s.visit()?;
     s.check_resource_limits()?;
     Ok(s.finish())
 }
@@ -1272,7 +1362,7 @@ pub fn subgroup_search(
     }
     let mut s = Search::new(degree, refiners, config, false, false)?;
     s.build_rbase()?;
-    s.visit(0)?;
+    s.visit()?;
     s.check_resource_limits()?;
     Ok(s.finish())
 }
@@ -1284,7 +1374,7 @@ pub fn transporter_search(
     let _scope = caylex_core::ResourceScope::enter(config.resource_limits())?;
     let mut s = Search::new(degree, refiners, config, false, true)?;
     s.build_rbase()?;
-    s.visit(0)?;
+    s.visit()?;
     s.check_resource_limits()?;
     Ok(s.finish())
 }
