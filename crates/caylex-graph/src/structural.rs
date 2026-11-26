@@ -36,6 +36,10 @@
 //! outside vertices see it uniformly), so an automorphism of the induced
 //! piece extended by the identity is an automorphism of the whole graph.
 //!
+//! The recursion is carried out with an explicit work stack (version 6), in
+//! the order a recursive walk would take, so the nesting depth costs heap
+//! memory only and is unbounded.
+//!
 //! These are classical facts (wreath products of components go back to
 //! Jordan and Frucht; twin reduction and cotrees to Corneil, Lerchs and
 //! Stewart Burlingham). What this module adds is their exact connection to
@@ -82,12 +86,13 @@ use std::time::Instant;
 /// count towards the depth bound. Codes of undirected graphs are the same
 /// as in version 4, and a coloured digraph has the same code in both
 /// versions unless its version-4 analysis reported `depth_fallbacks > 0`.
-pub const STRUCTURAL_CANONICAL_CODE_VERSION: u32 = 5;
-
-/// Nested decompositions beyond this depth are handed to the generic search,
-/// keeping the recursion within a small, fixed amount of stack. Peeled chains
-/// of isolated and dominating vertices are iterative and do not count.
-pub(crate) const MAX_DEPTH: usize = 160;
+///
+/// Version 6 (0.6.6) walks the decomposition with an explicit work stack
+/// instead of a recursion, so nesting has no depth bound and nothing falls
+/// back to the generic search because of depth. A graph or coloured digraph
+/// has the same code in both versions unless its version-5 analysis
+/// reported `depth_fallbacks > 0`.
+pub const STRUCTURAL_CANONICAL_CODE_VERSION: u32 = 6;
 
 /// Which structure was recognised, and what it cost.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -108,8 +113,9 @@ pub struct StructureStats {
     pub generic_vertices: u64,
     /// Order of the largest piece given to a generic search.
     pub largest_generic_search: usize,
-    /// Pieces sent to the generic search only because of the depth bound.
-    /// Chains of isolated and dominating vertices do not count towards it.
+    /// Pieces sent to the generic search only because of a depth bound.
+    /// Always zero since `STRUCTURAL_CANONICAL_CODE_VERSION` 6, which has no
+    /// such bound; kept so that reports keep their layout.
     pub depth_fallbacks: u64,
     /// Union and join nodes handled by peeling isolated or dominating
     /// vertices, without building an induced subgraph (also counted in
@@ -460,73 +466,266 @@ pub(crate) fn multiply_factorial(order: &mut GroupOrder, m: usize) {
     }
 }
 
+/// Where the data of a piece lives: the input graph itself, or an induced
+/// copy owned by the work stack.
+enum Source<'a> {
+    Input(View<'a>),
+    Built(Part),
+}
+impl Source<'_> {
+    fn view(&self) -> View<'_> {
+        match self {
+            Source::Input(view) => *view,
+            Source::Built(part) => part.view(),
+        }
+    }
+}
+
+/// A node whose children are on the work stack, with what it needs to
+/// combine their canonical data once all of them are done.
+enum Pending<'a> {
+    /// Rules 1 and 2: `count` children of a piece of `n` vertices.
+    Pieces { tag: u64, n: usize, count: usize },
+    /// Rule 3: the one child is the quotient. `code` is the node's prefix.
+    Twins {
+        source: Source<'a>,
+        members: Vec<Vec<u32>>,
+        code: Vec<u64>,
+    },
+    /// Rule 4: one child per module; the quotient is searched afterwards.
+    Modules {
+        source: Source<'a>,
+        found: Vec<Vec<u32>>,
+        label: Vec<u32>,
+    },
+    /// A peeled chain, with the rest of the piece as its child if nonempty.
+    Peel {
+        source: Source<'a>,
+        levels: Vec<PeelLevel>,
+        has_rest: bool,
+    },
+}
+
+/// One peeled node: (tag, removed vertices, size of the piece they were
+/// removed from).
+type PeelLevel = (u64, Vec<u32>, usize);
+
+enum Task<'a> {
+    /// Decompose a piece: its canonical data is pushed on the result stack,
+    /// directly or by the `Combine` task this pushes above its children.
+    Analyse {
+        source: Source<'a>,
+        whole: Option<&'a Graph>,
+        known_biconnected: bool,
+    },
+    /// Pop the canonical data of the node's children and push the node's.
+    Combine(Pending<'a>),
+}
+
 struct Engine {
     config: SearchConfig,
     stats: SearchStats,
     structure: StructureStats,
 }
 impl Engine {
-    fn canon(
-        &mut self,
-        view: View<'_>,
-        whole: Option<&Graph>,
-        depth: usize,
+    /// Canonical data of the whole graph `view`.
+    ///
+    /// The decomposition tree is walked depth first with an explicit work
+    /// stack, children in order, so its depth costs heap and not call
+    /// stack: nesting is unbounded. The pieces, their order and the generic
+    /// searches (and so the shared node budget) are those of a recursion.
+    fn canon<'a>(&mut self, view: View<'a>, whole: &'a Graph) -> Result<Canon> {
+        let mut tasks = vec![Task::Analyse {
+            source: Source::Input(view),
+            whole: Some(whole),
+            known_biconnected: false,
+        }];
+        let mut done: Vec<Canon> = Vec::new();
+        while let Some(task) = tasks.pop() {
+            let canon = match task {
+                Task::Analyse {
+                    source,
+                    whole,
+                    known_biconnected,
+                } => match self.analyse(source, whole, known_biconnected, &mut tasks)? {
+                    Some(canon) => canon,
+                    None => continue,
+                },
+                Task::Combine(pending) => self.combine(pending, &mut done)?,
+            };
+            done.push(canon);
+        }
+        debug_assert_eq!(done.len(), 1);
+        Ok(done.pop().expect("the root is analysed"))
+    }
+
+    /// Push `pending` and, above it, one task per child (the first on top).
+    fn expand<'a>(
+        tasks: &mut Vec<Task<'a>>,
+        pending: Pending<'a>,
+        children: Vec<Part>,
         known_biconnected: bool,
-    ) -> Result<Canon> {
+    ) {
+        tasks.push(Task::Combine(pending));
+        tasks.extend(children.into_iter().rev().map(|part| Task::Analyse {
+            source: Source::Built(part),
+            whole: None,
+            known_biconnected,
+        }));
+    }
+
+    /// The rules for one piece. Returns its canonical data when no rule
+    /// leaves children to analyse; otherwise pushes the node on `tasks`.
+    fn analyse<'a>(
+        &mut self,
+        source: Source<'a>,
+        whole: Option<&'a Graph>,
+        known_biconnected: bool,
+        tasks: &mut Vec<Task<'a>>,
+    ) -> Result<Option<Canon>> {
         checkpoint()?;
+        let view = source.view();
         let n = view.n();
         if n == 0 {
-            return Ok(Canon {
+            return Ok(Some(Canon {
                 order: vec![],
                 code: vec![TAG_VERTEX],
                 base: vec![],
                 generators: vec![],
                 group_order: GroupOrder::one(),
-            });
+            }));
         }
         if n == 1 {
-            return Ok(Canon {
+            return Ok(Some(Canon {
                 order: vec![view.ids[0]],
                 code: vec![TAG_VERTEX, u64::from(view.colors[0])],
                 base: vec![],
                 generators: vec![],
                 group_order: GroupOrder::one(),
-            });
+            }));
         }
-        // Peeling is iterative and needs no stack, so it runs at any depth.
         if !known_biconnected {
-            if let Some(canon) = self.peel(view, depth)? {
-                return Ok(canon);
+            if let Some((levels, rest)) = self.peel(view)? {
+                let has_rest = rest.is_some();
+                let pending = Pending::Peel {
+                    source,
+                    levels,
+                    has_rest,
+                };
+                Self::expand(tasks, pending, rest.into_iter().collect(), false);
+                return Ok(None);
             }
-        }
-        if depth >= MAX_DEPTH {
-            self.structure.depth_fallbacks += 1;
-            return self.search(view, whole);
-        }
-        if !known_biconnected {
             let (count, label) = connected_components(view);
             if count > 1 {
                 self.structure.union_nodes += 1;
-                return self.pieces(view, &label, count, TAG_UNION, depth);
+                let parts = induced(view, &label, count);
+                // A component is connected and a co-component is
+                // co-connected, but neither is known to be both.
+                Self::expand(
+                    tasks,
+                    Pending::Pieces {
+                        tag: TAG_UNION,
+                        n,
+                        count,
+                    },
+                    parts,
+                    false,
+                );
+                return Ok(None);
             }
             let (count, label) = complement_components(view);
             if count > 1 {
                 self.structure.join_nodes += 1;
-                return self.pieces(view, &label, count, TAG_JOIN, depth);
+                let parts = induced(view, &label, count);
+                Self::expand(
+                    tasks,
+                    Pending::Pieces {
+                        tag: TAG_JOIN,
+                        n,
+                        count,
+                    },
+                    parts,
+                    false,
+                );
+                return Ok(None);
             }
         }
         if let Some((representative, kind)) = twin_classes(view) {
-            return self.twins(view, &representative, &kind, depth);
+            let (members, code, quotient) = self.twins(view, &representative, &kind)?;
+            let pending = Pending::Twins {
+                source,
+                members,
+                code,
+            };
+            // Contracting modules keeps the graph and its complement connected.
+            Self::expand(tasks, pending, vec![quotient], true);
+            return Ok(None);
         }
         // The piece and its complement are connected. No twins of the same
         // colour remain, but vertices of different colours can share a module.
         if let Some(found) = modules::maximal_strong_modules(view)? {
-            return self.modules(view, found, depth);
+            let k = found.len();
+            self.structure.module_nodes += 1;
+            self.structure.module_vertices_contracted += (n - k) as u64;
+            let mut label = vec![0u32; n];
+            for (c, list) in found.iter().enumerate() {
+                for &v in list {
+                    label[v as usize] = c as u32;
+                }
+            }
+            let parts = induced(view, &label, k);
+            let pending = Pending::Modules {
+                source,
+                found,
+                label,
+            };
+            Self::expand(tasks, pending, parts, false);
+            return Ok(None);
         }
-        self.search(view, whole)
+        self.search(view, whole).map(Some)
     }
 
-    /// Rule 4: substitute the maximal strong modules of a prime node.
+    /// The canonical data of a node from that of its children, which are
+    /// the top entries of `done` (the first child lowest).
+    fn combine(&mut self, pending: Pending<'_>, done: &mut Vec<Canon>) -> Result<Canon> {
+        match pending {
+            Pending::Pieces { tag, n, count } => {
+                let children = done.split_off(done.len() - count);
+                self.assemble(children, tag, n)
+            }
+            Pending::Twins {
+                source,
+                members,
+                code,
+            } => {
+                let inner = done.pop().expect("the quotient is analysed");
+                Ok(lift_twins(inner, &members, source.view().ids, code))
+            }
+            Pending::Modules {
+                source,
+                found,
+                label,
+            } => {
+                let children = done.split_off(done.len() - found.len());
+                self.modules(source.view(), &found, &label, children)
+            }
+            Pending::Peel {
+                source,
+                levels,
+                has_rest,
+            } => {
+                let current = if has_rest {
+                    Some(done.pop().expect("the rest is analysed"))
+                } else {
+                    None
+                };
+                self.unpeel(source.view(), levels, current)
+            }
+        }
+    }
+
+    /// Rule 4: substitute the maximal strong modules of a prime node, once
+    /// their canonical data `children` is known.
     ///
     /// The quotient on the modules is prime, coloured by the canonical codes
     /// of the modules. An automorphism permutes the modules and maps each to
@@ -534,23 +733,14 @@ impl Engine {
     /// lifts by mapping each module to its image position by position in
     /// canonical order (an isomorphism, since the codes are equal), and arcs
     /// between modules are uniform. So `Aut = (prod Aut(M_i)) x| Aut(Q)`.
-    fn modules(&mut self, view: View<'_>, found: Vec<Vec<u32>>, depth: usize) -> Result<Canon> {
-        let n = view.n();
+    fn modules(
+        &mut self,
+        view: View<'_>,
+        found: &[Vec<u32>],
+        label: &[u32],
+        children: Vec<Canon>,
+    ) -> Result<Canon> {
         let k = found.len();
-        self.structure.module_nodes += 1;
-        self.structure.module_vertices_contracted += (n - k) as u64;
-        let mut label = vec![0u32; n];
-        for (c, list) in found.iter().enumerate() {
-            for &v in list {
-                label[v as usize] = c as u32;
-            }
-        }
-        let parts = induced(view, &label, k);
-        let mut children = Vec::with_capacity(k);
-        for part in &parts {
-            children.push(self.canon(part.view(), None, depth + 1, false)?);
-        }
-        drop(parts);
         let mut table: Vec<&[u64]> = children.iter().map(|c| c.code.as_slice()).collect();
         table.sort_unstable();
         table.dedup();
@@ -596,28 +786,6 @@ impl Engine {
         Ok(substitute(inner, children, code))
     }
 
-    /// Rules 1 and 2. The pieces are pairwise fully non-adjacent (union) or
-    /// fully adjacent (join); both are preserved by any bijection between
-    /// isomorphic pieces.
-    fn pieces(
-        &mut self,
-        view: View<'_>,
-        label: &[u32],
-        count: usize,
-        tag: u64,
-        depth: usize,
-    ) -> Result<Canon> {
-        let parts = induced(view, label, count);
-        let mut children = Vec::with_capacity(count);
-        for part in &parts {
-            // A component is connected and a co-component is co-connected,
-            // but neither is known to be both.
-            children.push(self.canon(part.view(), None, depth + 1, false)?);
-        }
-        drop(parts);
-        self.assemble(children, tag, view.n())
-    }
-
     /// Rules 1 and 2 along a chain of isolated and dominating vertices,
     /// without building any intermediate induced subgraph.
     ///
@@ -632,14 +800,16 @@ impl Engine {
     /// degree by `|D|`, so degrees are maintained in `O(deg)` per removed
     /// vertex. The chain stops at the first piece that is neither (or whose
     /// remainder is not known to be connected, resp. co-connected); that
-    /// piece alone is built and analysed by [`Engine::canon`].
+    /// piece alone is built, to be analysed as a child of the chain.
     ///
-    /// The nodes and children are exactly those the recursion would build,
-    /// and they are assembled by the same code, so the canonical code is
-    /// unchanged; a whole threshold graph costs `O(n^2 + m)` instead of one
-    /// induced copy per nesting level (`O(n·m)`). Returns `None` (having
-    /// done `O(n)` work) when the first step does not apply.
-    fn peel(&mut self, view: View<'_>, depth: usize) -> Result<Option<Canon>> {
+    /// The nodes and children are exactly those the plain rules would build,
+    /// and they are assembled by the same code ([`Engine::unpeel`]), so the
+    /// canonical code is unchanged; a whole threshold graph costs
+    /// `O(n^2 + m)` instead of one induced copy per nesting level
+    /// (`O(n·m)`). Returns `None` (having done `O(n)` work) when the first
+    /// step does not apply, and otherwise the peeled levels and the rest of
+    /// the piece, if any.
+    fn peel(&mut self, view: View<'_>) -> Result<Option<(Vec<PeelLevel>, Option<Part>)>> {
         let n = view.n();
         let mut degree: Vec<usize> = (0..n).map(|v| view.row(v).len()).collect();
         if !degree.iter().any(|&d| d == 0 || d == n - 1) {
@@ -647,8 +817,7 @@ impl Engine {
         }
         let mut alive = vec![true; n];
         let mut members: Vec<u32> = (0..n as u32).collect();
-        // (tag, removed vertices, size of the piece they were removed from)
-        let mut levels: Vec<(u64, Vec<u32>, usize)> = Vec::new();
+        let mut levels: Vec<PeelLevel> = Vec::new();
         let mut rest_needs_search = true;
         loop {
             checkpoint()?;
@@ -722,13 +891,18 @@ impl Engine {
         if levels.is_empty() {
             return Ok(None);
         }
-        let mut current = if rest_needs_search {
-            let part = induced_members(view, &members, &alive);
-            drop(degree);
-            Some(self.canon(part.view(), None, depth + 1, false)?)
-        } else {
-            None
-        };
+        let rest = rest_needs_search.then(|| induced_members(view, &members, &alive));
+        Ok(Some((levels, rest)))
+    }
+
+    /// Assemble the nodes of a peeled chain from the innermost outwards,
+    /// starting from the canonical data of the rest of the piece.
+    fn unpeel(
+        &mut self,
+        view: View<'_>,
+        mut levels: Vec<PeelLevel>,
+        mut current: Option<Canon>,
+    ) -> Result<Canon> {
         while let Some((tag, removed, size)) = levels.pop() {
             checkpoint()?;
             let mut children: Vec<Canon> = removed
@@ -744,21 +918,21 @@ impl Engine {
             children.extend(current.take());
             current = Some(self.assemble(children, tag, size)?);
         }
-        Ok(current)
+        Ok(current.expect("a peeled chain has a node"))
     }
 
     fn assemble(&mut self, children: Vec<Canon>, tag: u64, n: usize) -> Result<Canon> {
         assemble(&mut self.structure, children, tag, n)
     }
 
-    /// Rule 3: contract every twin class and canonise the coloured quotient.
+    /// Rule 3: contract every twin class. Returns the classes, the node's
+    /// code prefix and the coloured quotient, which is canonised next.
     fn twins(
         &mut self,
         view: View<'_>,
         representative: &[u32],
         kind: &[u32],
-        depth: usize,
-    ) -> Result<Canon> {
+    ) -> Result<(Vec<Vec<u32>>, Vec<u64>, Part)> {
         let n = view.n();
         // Classes are numbered by their smallest member.
         let mut class = vec![u32::MAX; n];
@@ -815,13 +989,11 @@ impl Engine {
             quotient.neighbors.truncate(write);
             quotient.offsets.push(write);
         }
-        // Contracting modules keeps the graph and its complement connected.
-        let inner = self.canon(quotient.view(), None, depth + 1, true)?;
         let mut code = vec![TAG_TWINS, table.len() as u64];
         for &(color, class_kind, size) in &table {
             code.extend([u64::from(color), u64::from(class_kind), u64::from(size)]);
         }
-        Ok(lift_twins(inner, &members, view.ids, code))
+        Ok((members, code, quotient))
     }
 
     /// Rule 5: the generic search, with no BSGS for the piece.
@@ -1133,9 +1305,7 @@ impl Graph {
                 neighbors: &self.adjacency.neighbors,
                 ids: &ids,
             },
-            Some(self),
-            0,
-            false,
+            self,
         )?;
         let group_started = Instant::now();
         let mut images = ids;
