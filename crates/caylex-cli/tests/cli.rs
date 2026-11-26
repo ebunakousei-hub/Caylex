@@ -179,7 +179,7 @@ fn structural_and_isomorphism_commands_return_checked_results() {
         json!([[2, 4], [3, 1], [5, 3]])
     );
     assert_eq!(result["canonical_code_kind"], "structural");
-    assert_eq!(result["canonical_code_version"], 5);
+    assert_eq!(result["canonical_code_version"], 6);
     assert_eq!(result["structure"]["union_nodes"], 1);
     assert_eq!(result["structure"]["isomorphic_copies"], 2);
     // graph6 input, and a batch whose codes agree exactly for isomorphic inputs.

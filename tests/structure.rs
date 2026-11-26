@@ -1186,6 +1186,122 @@ fn structural_analysis_respects_limits_and_deep_nesting() {
     );
 }
 
+/// The cograph family `G_0 = 2K1`, `G_{k+1} = join(G_k + K2, 2K1)` on
+/// `4 * levels + 2` vertices: each level adds a join and a union node that
+/// no peeling shortcuts (the new pair is not dominating, nothing is
+/// isolated), so the decomposition tree is about `2 * levels` deep.
+fn nested_joins(levels: usize) -> (usize, Vec<(u32, u32)>) {
+    let mut n = 2u32;
+    let mut edges = vec![];
+    for _ in 0..levels {
+        edges.push((n, n + 1));
+        for v in 0..n + 2 {
+            edges.push((v, n + 2));
+            edges.push((v, n + 3));
+        }
+        n += 4;
+    }
+    (n as usize, edges)
+}
+
+/// The digraph family `D_0 = C`, `D_{k+1} = (D_k + C) -> C` on
+/// `6 * levels + 3` vertices, with `C` a directed triangle of colour 2 and
+/// `->` arcs of colour 0 from every vertex of the left side to every vertex
+/// of the right side, and back of colour 0 (`linear == false`: a complete
+/// root) or colour 1 (a linear root). Triangles have no twins and no
+/// universal vertices, and their rotations keep colour refinement from
+/// being discrete, so nothing collapses the nesting: the tree is about
+/// `2 * levels` deep.
+fn nested_triangles(levels: usize, linear: bool) -> (Vec<u32>, Vec<(u32, u32, u32)>) {
+    let triangle = |s: u32| [(s, s + 1, 2), (s + 1, s + 2, 2), (s + 2, s, 2)];
+    let mut n = 3u32;
+    let mut arcs = triangle(0).to_vec();
+    for _ in 0..levels {
+        arcs.extend(triangle(n));
+        arcs.extend(triangle(n + 3));
+        for v in 0..n + 3 {
+            for w in n + 3..n + 6 {
+                arcs.push((v, w, 0));
+                arcs.push((w, v, u32::from(linear)));
+            }
+        }
+        n += 6;
+    }
+    (vec![0; n as usize], arcs)
+}
+
+#[test]
+fn structural_nesting_has_no_depth_bound() {
+    // Version 5 handed everything below depth 160 to the generic search
+    // (400 levels took 31 s there, 30 s of it searching). The work stack
+    // keeps all of it structural, in a small fixed amount of call stack.
+    // Every level copies the pieces below it, so the cost grows with the
+    // cube of the depth; unoptimised builds check a shallower (but still
+    // formerly cut-off) nesting, and leave relabelled copies to optimised
+    // builds.
+    let full = !cfg!(debug_assertions);
+    let levels = if full { 400 } else { 90 };
+    std::thread::Builder::new()
+        .stack_size(1 << 20)
+        .spawn(move || {
+            let (n, edges) = nested_joins(levels);
+            assert_eq!(n, 4 * levels + 2);
+            let colors = vec![0; n];
+            let graph = Graph::new(colors.clone(), &edges).unwrap();
+            let result = graph.analyze_structural(SearchConfig::default()).unwrap();
+            let s = &result.structure;
+            assert_eq!(s.depth_fallbacks, 0);
+            assert_eq!(s.generic_searches, 0);
+            assert_eq!(
+                (s.join_nodes, s.union_nodes),
+                (2 * levels as u64, 2 * levels as u64)
+            );
+            // A swap of the new pair and of the new edge per level, and the
+            // swap of the first pair.
+            assert_eq!(
+                result.automorphisms.order_factorization(),
+                vec![(2, 2 * levels as u32 + 1)]
+            );
+            if full {
+                let p = Rng(0xDEE9).permutation(n);
+                let other = relabel(n, &edges, &colors, &p)
+                    .analyze_structural(SearchConfig::default())
+                    .unwrap();
+                assert_eq!(other.canonical_code, result.canonical_code);
+            }
+
+            // Digraph pieces cost more per level; 90 levels already nest
+            // deeper than version 5 went.
+            let levels = if full { 120 } else { 90 };
+            for linear in [false, true] {
+                let (colors, arcs) = nested_triangles(levels, linear);
+                let digraph = ColoredDigraph::new(colors.clone(), &arcs).unwrap();
+                let result = digraph.analyze_structural(SearchConfig::default()).unwrap();
+                let s = &result.structure;
+                assert_eq!(s.depth_fallbacks, 0);
+                // One search per triangle, nothing larger.
+                assert_eq!(s.largest_generic_search, 3);
+                let nodes = if linear { s.linear_nodes } else { s.join_nodes };
+                assert_eq!((nodes, s.union_nodes), (levels as u64, levels as u64));
+                // A rotation of each triangle, and the swap of the first two.
+                assert_eq!(
+                    result.automorphisms.order_factorization(),
+                    vec![(2, 1), (3, 2 * levels as u32 + 1)]
+                );
+                if full {
+                    let p = Rng(0xD1E9).permutation(colors.len());
+                    let other = relabel_digraph(&arcs, &colors, &p)
+                        .analyze_structural(SearchConfig::default())
+                        .unwrap();
+                    assert_eq!(other.canonical_code, result.canonical_code);
+                }
+            }
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
 // ---------------------------------------------------------------------------
 // Exact early exits, factorized orders, block systems and isomorphism.
 // ---------------------------------------------------------------------------
