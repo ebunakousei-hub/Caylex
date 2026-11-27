@@ -4,7 +4,7 @@ use super::AutomorphismOptions;
 use super::classes::{ConjugacyClass, conjugacy_classes, conjugate};
 use caylex_bsgs::PermutationGroup;
 use caylex_core::{Error, GroupOrder, Result};
-use caylex_graph::{Operation, TernaryStructure};
+use caylex_graph::{BijectiveRows, Operation, TernaryStructure};
 use caylex_permutation::Permutation;
 use std::collections::HashMap;
 
@@ -348,9 +348,10 @@ impl Frame {
     }
 
     /// The structure on `Y`: colour `κ`, arc `y → y⁻¹`, conjugation
-    /// `(x, y) ↦ y^x` and the product where it lies in `Y`. Builds `|Y|²`
+    /// `(x, y) ↦ y^x` (rows are bijections: 8 bytes per pair) and the product
+    /// where it lies in `Y` (24 bytes per product in `Y`). Builds `|Y|²`
     /// products.
-    pub(super) fn structure(&self, enumeration: &Enumeration) -> Result<TernaryStructure> {
+    pub(super) fn structure(&self, enumeration: &Enumeration) -> Result<TernaryStructure<'static>> {
         let size = self.size();
         // Conjugation by every point, as maps of `Y`: directly for the
         // representatives, and `c_x = a_t ∘ c_p ∘ a_t⁻¹` for `x = p^t`
@@ -392,10 +393,7 @@ impl Frame {
                 }
             }
         }
-        let conjugation = Operation::from_rows(size, 0, |x, row| {
-            row.extend((0..size as u32).map(|y| (y, conj[x as usize * size + y as usize])));
-        })?;
-        drop(conj);
+        let conjugation = BijectiveRows::new(size, 0, conj)?;
         let mut buffer = Vec::with_capacity(self.group.degree());
         let mut failure = None;
         let multiplication = Operation::from_rows(size, 1, |x, row| {
@@ -434,7 +432,11 @@ impl Frame {
                     .ok_or_else(|| Error::Verification("Y is not closed under inverses".into()))
             })
             .collect::<Result<_>>()?;
-        TernaryStructure::new(colors, &arcs, vec![conjugation, multiplication])
+        TernaryStructure::new(
+            colors,
+            &arcs,
+            vec![Box::new(conjugation), Box::new(multiplication)],
+        )
     }
 
     /// `Inn(G)` restricted to `Y`: conjugation by the elements of `tuple`.
