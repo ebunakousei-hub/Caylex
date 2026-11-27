@@ -1647,6 +1647,57 @@ impl HasLifts for MatrixCategory {
     }
 }
 
+/// The transpose, an involution: `(A · B)ᵀ = Bᵀ · Aᵀ`, which is `(f ;
+/// g)† = g† ; f†`. With it the Kronecker product is dagger symmetric
+/// monoidal: `(A ⊗ B)ᵀ = Aᵀ ⊗ Bᵀ`, the associators and unitors are
+/// identities and the braiding is a permutation matrix, orthogonal.
+impl crate::duality::DaggerCategory for MatrixCategory {
+    fn dagger(&self, f: &Matrix) -> Result<Matrix> {
+        Ok(f.transpose())
+    }
+}
+impl crate::duality::DaggerMonoidalCategory for MatrixCategory {}
+impl crate::duality::DaggerSymmetricMonoidalCategory for MatrixCategory {}
+
+/// `n* = n`, `ev: e_i ⊗ e_j ↦ δ_{ij}` (the `n² × 1` column with `1` at
+/// rows `i n + i`) and `coev: 1 ↦ Σ_i e_i ⊗ e_i` (its transpose); the
+/// snake `e_k ↦ Σ_i e_i ⊗ e_i ⊗ e_k ↦ Σ_i e_i δ_{ik} = e_k` holds, and so
+/// does the other. The mate of `A` is `Aᵀ`: `e_j ↦ Σ_i e_j ⊗ e_i ⊗ e_i ↦ Σ_{i,
+/// k} A[i][k] e_j ⊗ e_k ⊗ e_i ↦ Σ_i A[i][j] e_i`.
+impl crate::duality::RigidMonoidalCategory for MatrixCategory {
+    fn dual_on_objects(&self, &a: &usize) -> Result<usize> {
+        Ok(a)
+    }
+    fn evaluation_for_dual(&self, &a: &usize) -> Result<Matrix> {
+        Ok(self.coevaluation_for_dual(&a)?.transpose())
+    }
+    fn coevaluation_for_dual(&self, &a: &usize) -> Result<Matrix> {
+        let n = a.checked_mul(a).ok_or(Error::TooLarge)?;
+        let mut entries = vec![0u32; n];
+        for i in 0..a {
+            entries[i * a + i] = 1;
+        }
+        self.matrix(1, n, entries)
+    }
+    fn dual_on_morphisms(&self, f: &Matrix) -> Result<Matrix> {
+        Ok(f.transpose())
+    }
+}
+
+/// The right duality data equal the left ones (`Σ_i e_i ⊗ e_i` is fixed by
+/// the symmetry): this is the pivotal structure of the symmetry
+/// ([`crate::CanonicalPivotal`]), and both traces are the trace of the
+/// matrix, the dimension of `F_p^n` being `n mod p`.
+impl crate::duality::PivotalCategory for MatrixCategory {
+    fn right_evaluation_for_dual(&self, a: &usize) -> Result<Matrix> {
+        crate::duality::RigidMonoidalCategory::evaluation_for_dual(self, a)
+    }
+    fn right_coevaluation_for_dual(&self, a: &usize) -> Result<Matrix> {
+        crate::duality::RigidMonoidalCategory::coevaluation_for_dual(self, a)
+    }
+}
+impl crate::duality::SphericalCategory for MatrixCategory {}
+
 #[cfg(test)]
 mod tests {
     use super::*;

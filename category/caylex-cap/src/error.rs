@@ -36,6 +36,9 @@ pub enum Error {
     TooLarge,
     /// More than `limit` results would be enumerated.
     LimitExceeded { limit: usize },
+    /// An exact computation leaves the range of its integers (`what`): the
+    /// numerators and denominators of cyclotomic numbers are `i128`.
+    Overflow(&'static str),
     /// The universal object does not exist in this category.
     DoesNotExist(&'static str),
     /// A checked universal property fails (`what`): a bug in a
@@ -68,6 +71,7 @@ impl fmt::Display for Error {
             Self::NoLift => write!(f, "no lift exists"),
             Self::TooLarge => write!(f, "the result would have more than 2^32 elements"),
             Self::LimitExceeded { limit } => write!(f, "more than {limit} results"),
+            Self::Overflow(what) => write!(f, "integer overflow in exact arithmetic: {what}"),
             Self::DoesNotExist(what) => write!(f, "the {what} does not exist"),
             Self::UniversalPropertyFails(what) => write!(f, "the universal property fails: {what}"),
             Self::AxiomFails(what) => write!(f, "a category axiom fails: {what}"),

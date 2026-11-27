@@ -167,6 +167,64 @@ macro_rules! wrapper {
     };
 }
 
+pub(crate) use wrapper;
+
+/// Delegates [`MonoidalCategory`] to the wrapped category.
+macro_rules! delegate_monoidal {
+    ($name:ident) => {
+        impl<C: $crate::monoidal::MonoidalCategory> $crate::monoidal::MonoidalCategory
+            for $name<C>
+        {
+            fn tensor_unit(&self) -> $crate::Result<C::Object> {
+                self.0.tensor_unit()
+            }
+            fn tensor_product_on_objects(
+                &self,
+                a: &C::Object,
+                b: &C::Object,
+            ) -> $crate::Result<C::Object> {
+                self.0.tensor_product_on_objects(a, b)
+            }
+            fn tensor_product_on_morphisms(
+                &self,
+                f: &C::Morphism,
+                g: &C::Morphism,
+            ) -> $crate::Result<C::Morphism> {
+                self.0.tensor_product_on_morphisms(f, g)
+            }
+            fn associator_left_to_right(
+                &self,
+                a: &C::Object,
+                b: &C::Object,
+                c: &C::Object,
+            ) -> $crate::Result<C::Morphism> {
+                self.0.associator_left_to_right(a, b, c)
+            }
+            fn associator_right_to_left(
+                &self,
+                a: &C::Object,
+                b: &C::Object,
+                c: &C::Object,
+            ) -> $crate::Result<C::Morphism> {
+                self.0.associator_right_to_left(a, b, c)
+            }
+            fn left_unitor(&self, a: &C::Object) -> $crate::Result<C::Morphism> {
+                self.0.left_unitor(a)
+            }
+            fn left_unitor_inverse(&self, a: &C::Object) -> $crate::Result<C::Morphism> {
+                self.0.left_unitor_inverse(a)
+            }
+            fn right_unitor(&self, a: &C::Object) -> $crate::Result<C::Morphism> {
+                self.0.right_unitor(a)
+            }
+            fn right_unitor_inverse(&self, a: &C::Object) -> $crate::Result<C::Morphism> {
+                self.0.right_unitor_inverse(a)
+            }
+        }
+    };
+}
+pub(crate) use delegate_monoidal;
+
 /// The two legs of a cone computed for two objects ([`Error::WrongLength`]
 /// if the category gave another number, rather than a panic).
 fn two_legs<'a, O, M>(cone: &'a Cone<O, M>, what: &'static str) -> Result<[&'a M; 2]> {

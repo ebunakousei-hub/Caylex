@@ -64,6 +64,10 @@ use crate::additive::{
 };
 use crate::category::{Category, FiniteHomSets, FiniteObjects, Opposite};
 use crate::diagrams::{Diagram, DiagramOf, HasFiniteColimits, HasFiniteLimits};
+use crate::duality::{
+    DaggerCategory, DaggerMonoidalCategory, DaggerSymmetricMonoidalCategory, PivotalCategory,
+    RigidMonoidalCategory, SphericalCategory,
+};
 use crate::error::{Error, Result};
 use crate::functor::Functor;
 use crate::limits::{
@@ -946,6 +950,62 @@ impl<C: ClosedMonoidalCategory, D: ClosedMonoidalCategory> ClosedMonoidalCategor
         ))
     }
 }
+
+/// The dagger, duals and right duals componentwise; every axiom is an
+/// equation of pairs.
+impl<C: DaggerCategory, D: DaggerCategory> DaggerCategory for ProductCategory<C, D> {
+    fn dagger(&self, f: &Self::Morphism) -> Result<Self::Morphism> {
+        Ok((self.0.dagger(&f.0)?, self.1.dagger(&f.1)?))
+    }
+}
+impl<C: DaggerMonoidalCategory, D: DaggerMonoidalCategory> DaggerMonoidalCategory
+    for ProductCategory<C, D>
+{
+}
+impl<C: DaggerSymmetricMonoidalCategory, D: DaggerSymmetricMonoidalCategory>
+    DaggerSymmetricMonoidalCategory for ProductCategory<C, D>
+{
+}
+impl<C: RigidMonoidalCategory, D: RigidMonoidalCategory> RigidMonoidalCategory
+    for ProductCategory<C, D>
+{
+    fn dual_on_objects(&self, a: &Self::Object) -> Result<Self::Object> {
+        Ok((self.0.dual_on_objects(&a.0)?, self.1.dual_on_objects(&a.1)?))
+    }
+    fn evaluation_for_dual(&self, a: &Self::Object) -> Result<Self::Morphism> {
+        Ok((
+            self.0.evaluation_for_dual(&a.0)?,
+            self.1.evaluation_for_dual(&a.1)?,
+        ))
+    }
+    fn coevaluation_for_dual(&self, a: &Self::Object) -> Result<Self::Morphism> {
+        Ok((
+            self.0.coevaluation_for_dual(&a.0)?,
+            self.1.coevaluation_for_dual(&a.1)?,
+        ))
+    }
+    fn dual_on_morphisms(&self, f: &Self::Morphism) -> Result<Self::Morphism> {
+        Ok((
+            self.0.dual_on_morphisms(&f.0)?,
+            self.1.dual_on_morphisms(&f.1)?,
+        ))
+    }
+}
+impl<C: PivotalCategory, D: PivotalCategory> PivotalCategory for ProductCategory<C, D> {
+    fn right_evaluation_for_dual(&self, a: &Self::Object) -> Result<Self::Morphism> {
+        Ok((
+            self.0.right_evaluation_for_dual(&a.0)?,
+            self.1.right_evaluation_for_dual(&a.1)?,
+        ))
+    }
+    fn right_coevaluation_for_dual(&self, a: &Self::Object) -> Result<Self::Morphism> {
+        Ok((
+            self.0.right_coevaluation_for_dual(&a.0)?,
+            self.1.right_coevaluation_for_dual(&a.1)?,
+        ))
+    }
+}
+impl<C: SphericalCategory, D: SphericalCategory> SphericalCategory for ProductCategory<C, D> {}
 
 /// The projection `C × D → C`.
 #[derive(Clone, Debug, PartialEq)]

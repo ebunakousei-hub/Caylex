@@ -37,6 +37,9 @@
 //! | `TensorUnit`, `TensorProductOnObjects`, `TensorProductOnMorphisms`, `AssociatorLeftToRight`, `LeftUnitor`, `RightUnitor`, `Braiding`, `InternalHomOnObjects`, `ClosedMonoidalLeftEvaluationMorphism`, `TensorProductToInternalHomAdjunctionMap` | [`MonoidalCategory`], [`BraidedMonoidalCategory`], [`SymmetricMonoidalCategory`], [`ClosedMonoidalCategory`]; [`CartesianMonoidal`], [`CocartesianMonoidal`] |
 //! | `ProductCategory`, `SliceCategory` (and coslices) | [`ProductCategory`], [`SliceCategory`], [`CosliceCategory`] |
 //! | `IntersectionSubobject`, `UnionSubobject`, `ImplicationSubobject`, `PseudoComplementSubobject` | [`HasSubobjectLattice`] |
+//! | `DualOnObjects`, `DualOnMorphisms`, `EvaluationForDual`, `CoevaluationForDual`, `MorphismToBidual`, `TraceMap`, `RankMorphism` | [`RigidMonoidalCategory`], [`PivotalCategory`], [`SphericalCategory`]; [`duality`] (mates, traces, dimensions, `δ: a → a**`, twists), [`RigidClosed`], [`CanonicalPivotal`] |
+//! | (dagger categories, not in CAP) | [`DaggerCategory`], [`DaggerMonoidalCategory`], [`DaggerSymmetricMonoidalCategory`] |
+//! | (fusion and modular categories) | [`FusionRules`], [`FusionCategory`], [`fusion::modular`], [`fusion::examples`] over [`Field`]s ([`PrimeField`], [`Cyclotomic`]) |
 //!
 //! Instances: [`FinSets`] (finite sets, a topos), [`Copresheaves`] (the
 //! `C`-sets over a finite category, limits and colimits pointwise, a
@@ -46,13 +49,35 @@
 //! (matrices over a prime field, an abelian category, symmetric monoidal
 //! closed under the Kronecker product); functors between them in
 //! [`functor::instances`] (evaluation, restriction, representables, the
-//! free vector space and the underlying set, `− × A` and `(−)^A`); and
-//! categories built from others in [`constructions`]. [`check`] verifies
+//! free vector space and the underlying set, `− × A` and `(−)^A`);
+//! categories built from others in [`constructions`]; [`FinRel`] (finite
+//! sets and relations, dagger compact); and [`FusionCategory`]
+//! (skeletal multiplicity-free fusion categories over `F_p` or an exact
+//! cyclotomic field `Q(ζ_n)`, with braidings, pivotal and spherical
+//! structures, and their modular data: dimensions, twists, the `S` and `T`
+//! matrices, Gauss sums, the central charge). [`check`] verifies
 //! by definition, where hom-sets can be listed: universal properties (also
 //! of arbitrary finite diagrams), the category, functor, preadditive,
 //! monoidal, braided and closed axioms, naturality, the preservation of
 //! limits, homomorphism structures, subobject classifiers and the Heyting
-//! algebra of subobjects; the tests run it on every construction.
+//! algebra of subobjects, daggers, duals, pivotal, spherical and ribbon
+//! structures (with coherence checks on objects alone, for categories over
+//! infinite fields); the tests run it on every construction.
+//!
+//! ```
+//! use caylex_cap::fusion::examples;
+//! use caylex_cap::Field;
+//! // The Fibonacci category: d_τ = φ, θ_τ = e^{4πi/5}, central charge
+//! // 14/5 (mod 4), all exact in Q(ζ_5).
+//! let fib = examples::fibonacci()?;
+//! let k = fib.field();
+//! let twist = &fib.twists()?[1];
+//! assert_eq!(k.as_root_of_unity(twist), Some((2, 5)));
+//! assert!(fib.is_modular()?);
+//! assert_eq!(fib.central_charge_mod_4()?, (14, 5));
+//! fib.check_modular_relations()?;
+//! # Ok::<(), caylex_cap::Error>(())
+//! ```
 //!
 //! ```
 //! use caylex_cap::functor::instances::UnderlyingSet;
@@ -89,14 +114,18 @@ pub mod check;
 pub mod constructions;
 mod copresheaves;
 pub mod diagrams;
+pub mod duality;
 mod error;
+pub mod field;
 mod finite;
 mod finsets;
 pub mod functor;
+pub mod fusion;
 pub mod hom_structure;
 pub mod limits;
 mod matrices;
 pub mod monoidal;
+mod relations;
 pub mod search;
 pub mod structure;
 pub mod subobjects;
@@ -111,13 +140,21 @@ pub use constructions::{
 };
 pub use copresheaves::{CSet, Copresheaves, NaturalMap};
 pub use diagrams::{Diagram, DiagramOf, HasFiniteColimits, HasFiniteLimits};
+pub use duality::{
+    CanonicalPivotal, DaggerCategory, DaggerMonoidalCategory, DaggerSymmetricMonoidalCategory,
+    PivotalCategory, RigidClosed, RigidMonoidalCategory, SphericalCategory,
+};
 pub use error::{Error, Result};
+pub use field::{
+    Cyclotomic, CyclotomicNumber, CyclotomicReduction, DenseMatrix, Field, FiniteField,
+};
 pub use finite::FiniteCategory;
 pub use finsets::{FinMap, FinSets};
 pub use functor::{
     Composite, Functor, IdentityFunctor, IdentityTransformation, NaturalTransformation,
     OppositeFunctor, PostWhiskering, PreWhiskering, VerticalComposite,
 };
+pub use fusion::{FusionCategory, FusionMorphism, FusionRules};
 pub use hom_structure::{ByListing, HasHomomorphismStructure};
 pub use limits::{
     Cone, ConeOf, HasCoequalizers, HasCoproducts, HasDirectProducts, HasEqualizers,
@@ -128,6 +165,7 @@ pub use monoidal::{
     BraidedMonoidalCategory, CartesianMonoidal, ClosedMonoidalCategory, CocartesianMonoidal,
     MonoidalCategory, SymmetricMonoidalCategory,
 };
+pub use relations::{FinRel, Relation};
 pub use structure::{
     CartesianClosed, HasImages, HasLifts, HasSubobjectClassifier, ImageFactorization,
 };
