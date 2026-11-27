@@ -4,12 +4,39 @@
 //! Composition is written in diagrammatic order: `f ; g` is `f` followed by
 //! `g` (it is `g ∘ f`), defined exactly when `cod f = dom g`, as for paths
 //! in `caylex-cset`.
+//!
+//! **Storage.** Only composable pairs are stored. Morphism `f` owns one row
+//! of the table, indexed like `leaving(cod f)`, so `f ; g` is
+//! `table[row[f] + slot[g]]`, where `slot[g]` is the position of `g` in
+//! `leaving(dom g)`. The table has exactly `P = Σ_c |in(c)| · |out(c)|`
+//! entries (the composable pairs), against `m²` for a square table: for a
+//! chain of `n` objects `P ≈ n³/6` while `m² ≈ n⁴/4`.
+//!
+//! **Associativity.** Checked by Light's test on a generating set `S`
+//! (see [`ValidatedFinCat::generating_set`]): it suffices that
+//! `(f ; s) ; h = f ; (s ; h)` for every `s ∈ S` and all composable `f`,
+//! `h`. Proof: let `A` be the set of morphisms `a` with
+//! `(f ; a) ; h = f ; (a ; h)` for all composable `f`, `h`. Identities lie
+//! in `A` by the identity laws, and `S ⊆ A` by the test. If `a, b ∈ A` and
+//! `cod a = dom b`, then for composable `f`, `h`:
+//! `(f;(a;b));h = ((f;a);b);h = (f;a);(b;h) = f;(a;(b;h)) = f;((a;b);h)`,
+//! using `a ∈ A` (with `h := b`), `b ∈ A` (with `f := f;a`), `a ∈ A` (with
+//! `h := b;h`) and `b ∈ A` (with `f := a`). So `A` is closed under
+//! composition, contains `S` and the identities, hence every morphism.
+//! The cost is `Σ_{s∈S} |in(dom s)| · |out(cod s)|` instead of the number
+//! of composable triples; for a group of order `n`, `|S| ≤ log₂ n` and the
+//! cost is `n² log₂ n` instead of `n³`.
 use crate::error::{Error, Result};
+
+/// Up to this many morphisms, [`ValidatedFinCat::new`] checks associativity
+/// on all `m³` entries of the square table before building anything.
+const SMALL_TABLE: usize = 16;
 
 /// The raw tables of a finite category with `objects` objects and
 /// `m = dom.len()` morphisms: `dom[f]`, `cod[f]`, `identity[c]`, and
 /// `compose[f * m + g] = Some(f ; g)` when `cod f = dom g` (`None`
-/// otherwise).
+/// otherwise). This square layout is the simplest input; for large
+/// categories, [`ValidatedFinCat::from_fn`] avoids the `m²` table.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct FinCatData {
     pub objects: usize,
@@ -20,55 +47,194 @@ pub struct FinCatData {
 }
 
 /// A finite category whose tables satisfy the axioms: endpoints, identity
-/// laws and associativity. It can only be obtained from
-/// [`ValidatedFinCat::new`] (or the constructions built on it).
+/// laws and associativity. It can only be obtained from the checking
+/// constructors ([`ValidatedFinCat::new`], [`ValidatedFinCat::from_fn`] and
+/// the constructions built on them).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ValidatedFinCat {
-    data: FinCatData,
-    /// The morphisms leaving each object, in increasing order.
-    leaving: Vec<Vec<u32>>,
+    objects: usize,
+    dom: Vec<u32>,
+    cod: Vec<u32>,
+    identity: Vec<u32>,
+    /// `leaving(c)` is `lists[starts[c]..starts[c + 1]]` and `arriving(c)`
+    /// is `lists[starts[o + 1 + c]..starts[o + 2 + c]]`, both increasing.
+    starts: Vec<usize>,
+    lists: Vec<u32>,
+    /// Position of each morphism in `leaving(dom f)`.
+    slot: Vec<u32>,
+    /// Start of the row of each morphism in `table`.
+    row: Vec<usize>,
+    table: Vec<u32>,
+}
+
+/// The shape of a category before its composites are known: endpoints,
+/// identities and adjacency, with the ranges already checked.
+struct Shape {
+    objects: usize,
+    dom: Vec<u32>,
+    cod: Vec<u32>,
+    identity: Vec<u32>,
+}
+
+impl Shape {
+    fn new(objects: usize, dom: Vec<u32>, cod: Vec<u32>, identity: Vec<u32>) -> Result<Self> {
+        let m = dom.len();
+        length("cod", m, cod.len())?;
+        length("identity", objects, identity.len())?;
+        if m > u32::MAX as usize || objects > u32::MAX as usize {
+            return Err(Error::TooLarge(m.max(objects)));
+        }
+        range("dom", &dom, objects)?;
+        range("cod", &cod, objects)?;
+        range("identity", &identity, m)?;
+        for (c, &id) in identity.iter().enumerate() {
+            if dom[id as usize] != c as u32 || cod[id as usize] != c as u32 {
+                return Err(Error::NotAnIdentity { object: c as u32 });
+            }
+        }
+        Ok(Self {
+            objects,
+            dom,
+            cod,
+            identity,
+        })
+    }
+
+    /// Builds the adjacency and fills the table with `compose(f, g)` for
+    /// every composable pair, in row order. Only the ranges of composites
+    /// are checked here; the caller checks the axioms.
+    fn build(self, mut compose: impl FnMut(u32, u32) -> Result<u32>) -> Result<ValidatedFinCat> {
+        let (o, m) = (self.objects, self.dom.len());
+        // Counting sort of the morphisms by domain, then by codomain; a
+        // morphism list per object comes out increasing.
+        let mut starts = vec![0usize; 2 * (o + 1)];
+        let mut lists = vec![0u32; 2 * m];
+        for (part, ends) in [&self.dom, &self.cod].into_iter().enumerate() {
+            let start = &mut starts[part * (o + 1)..(part + 1) * (o + 1)];
+            start[0] = part * m;
+            for &c in ends {
+                start[c as usize + 1] += 1;
+            }
+            for c in 0..o {
+                start[c + 1] += start[c];
+            }
+            // `start[c]` serves as the cursor of `c`, ending at the old
+            // `start[c + 1]`; shifting restores it.
+            for (f, &c) in ends.iter().enumerate() {
+                lists[start[c as usize]] = f as u32;
+                start[c as usize] += 1;
+            }
+            for c in (1..=o).rev() {
+                start[c] = start[c - 1];
+            }
+            start[0] = part * m;
+        }
+        let mut slot = vec![0u32; m];
+        for c in 0..o {
+            for (i, &f) in lists[starts[c]..starts[c + 1]].iter().enumerate() {
+                slot[f as usize] = i as u32;
+            }
+        }
+        let mut row = Vec::with_capacity(m);
+        let mut pairs = 0usize;
+        for f in 0..m {
+            row.push(pairs);
+            let b = self.cod[f] as usize;
+            pairs = pairs
+                .checked_add(starts[b + 1] - starts[b])
+                .ok_or(Error::TooLarge(usize::MAX))?;
+        }
+        let mut table = Vec::with_capacity(pairs);
+        for f in 0..m {
+            let b = self.cod[f] as usize;
+            for &g in &lists[starts[b]..starts[b + 1]] {
+                let h = compose(f as u32, g)?;
+                if h as usize >= m {
+                    return Err(Error::OutOfRange {
+                        what: "compose",
+                        index: f * m + g as usize,
+                        value: h,
+                    });
+                }
+                table.push(h);
+            }
+        }
+        let category = ValidatedFinCat {
+            objects: o,
+            dom: self.dom,
+            cod: self.cod,
+            identity: self.identity,
+            starts,
+            lists,
+            slot,
+            row,
+            table,
+        };
+        Ok(category)
+    }
+}
+
+/// Associativity on every triple of a square table (`None` where a pair
+/// does not compose), reporting the first failure in `(f, g, h)` order.
+fn square_associativity(m: usize, compose: impl Fn(usize, usize) -> Option<u32>) -> Result<()> {
+    for f in 0..m {
+        for g in 0..m {
+            let Some(fg) = compose(f, g) else {
+                continue;
+            };
+            for h in 0..m {
+                if let Some(gh) = compose(g, h) {
+                    if compose(fg as usize, h) != compose(f, gh as usize) {
+                        return Err(Error::Associativity {
+                            first: f as u32,
+                            second: g as u32,
+                            third: h as u32,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn length(what: &'static str, expected: usize, actual: usize) -> Result<()> {
+    if expected == actual {
+        Ok(())
+    } else {
+        Err(Error::WrongLength {
+            what,
+            expected,
+            actual,
+        })
+    }
+}
+fn range(what: &'static str, values: &[u32], bound: usize) -> Result<()> {
+    match values.iter().position(|&v| v as usize >= bound) {
+        Some(index) => Err(Error::OutOfRange {
+            what,
+            index,
+            value: values[index],
+        }),
+        None => Ok(()),
+    }
 }
 
 impl ValidatedFinCat {
     /// Checks, in order: table lengths; ranges; that `identity[c]` is an
     /// endomorphism of `c`; that `f ; g` is defined exactly for composable
-    /// pairs and goes from `dom f` to `cod g`; both identity laws; and
-    /// associativity on every composable triple. The last check costs the
-    /// number of composable triples (at most `m³`).
+    /// pairs; that it goes from `dom f` to `cod g`; both identity laws; and
+    /// associativity (Light's test, see the module documentation). Reading
+    /// the square table costs `m²`; everything after it costs at most the
+    /// number of composable pairs times the size of a generating set.
     pub fn new(data: FinCatData) -> Result<Self> {
         let m = data.dom.len();
-        let length = |what, expected: usize, actual: usize| {
-            if expected == actual {
-                Ok(())
-            } else {
-                Err(Error::WrongLength {
-                    what,
-                    expected,
-                    actual,
-                })
-            }
-        };
-        length("cod", m, data.cod.len())?;
-        length("identity", data.objects, data.identity.len())?;
         length(
             "compose",
             m.checked_mul(m).ok_or(Error::TooLarge(m))?,
             data.compose.len(),
         )?;
-        let range = |what, values: &[u32], bound: usize| match values
-            .iter()
-            .position(|&v| v as usize >= bound)
-        {
-            Some(index) => Err(Error::OutOfRange {
-                what,
-                index,
-                value: values[index],
-            }),
-            None => Ok(()),
-        };
-        range("dom", &data.dom, data.objects)?;
-        range("cod", &data.cod, data.objects)?;
-        range("identity", &data.identity, m)?;
+        let shape = Shape::new(data.objects, data.dom, data.cod, data.identity)?;
         if let Some(index) = data
             .compose
             .iter()
@@ -80,70 +246,211 @@ impl ValidatedFinCat {
                 value: data.compose[index].unwrap(),
             });
         }
-        for (c, &id) in data.identity.iter().enumerate() {
-            if data.dom[id as usize] != c as u32 || data.cod[id as usize] != c as u32 {
-                return Err(Error::NotAnIdentity { object: c as u32 });
-            }
-        }
-        let mut leaving = vec![Vec::new(); data.objects];
+        // Everything but associativity is checked on the square table, so a
+        // table failing those checks is rejected before anything is built.
+        let (dom, cod, compose) = (&shape.dom, &shape.cod, &data.compose);
         for f in 0..m {
-            leaving[data.dom[f] as usize].push(f as u32);
-        }
-        let category = Self { data, leaving };
-        let d = &category.data;
-        for f in 0..m as u32 {
-            for g in 0..m as u32 {
-                let composable = d.cod[f as usize] == d.dom[g as usize];
-                match category.then(f, g) {
-                    Some(h) if composable => {
-                        if d.dom[h as usize] != d.dom[f as usize]
-                            || d.cod[h as usize] != d.cod[g as usize]
-                        {
+            for g in 0..m {
+                match compose[f * m + g] {
+                    Some(h) if cod[f] == dom[g] => {
+                        if dom[h as usize] != dom[f] || cod[h as usize] != cod[g] {
                             return Err(Error::CompositeEndpoints {
-                                first: f,
-                                second: g,
+                                first: f as u32,
+                                second: g as u32,
                             });
                         }
                     }
-                    None if !composable => {}
+                    None if cod[f] != dom[g] => {}
                     _ => {
                         return Err(Error::CompositionDomain {
-                            first: f,
-                            second: g,
+                            first: f as u32,
+                            second: g as u32,
                         });
                     }
                 }
             }
         }
-        for f in 0..m as u32 {
-            let (a, b) = (d.dom[f as usize], d.cod[f as usize]);
-            if category.then(d.identity[a as usize], f) != Some(f)
-                || category.then(f, d.identity[b as usize]) != Some(f)
+        for f in 0..m {
+            let (a, b) = (
+                shape.identity[dom[f] as usize],
+                shape.identity[cod[f] as usize],
+            );
+            if compose[a as usize * m + f] != Some(f as u32)
+                || compose[f * m + b as usize] != Some(f as u32)
             {
+                return Err(Error::IdentityLaw { morphism: f as u32 });
+            }
+        }
+        // A small table is checked on every triple in place, so that most
+        // rejected tables cost no allocation (enumerations try many).
+        let small = m <= SMALL_TABLE;
+        if small {
+            square_associativity(m, |f, g| compose[f * m + g])?;
+        }
+        let compose = data.compose;
+        let category = shape.build(|f, g| Ok(compose[f as usize * m + g as usize].unwrap()))?;
+        if !small {
+            category.check_associativity()?;
+        }
+        Ok(category)
+    }
+
+    /// Like [`Self::new`], but the composites are given by a function that
+    /// is called once for each composable pair `(f, g)` (and never for
+    /// others), so no `m²` table is built. `None` from `compose` is reported
+    /// as [`Error::CompositionDomain`].
+    pub fn from_fn(
+        objects: usize,
+        dom: Vec<u32>,
+        cod: Vec<u32>,
+        identity: Vec<u32>,
+        mut compose: impl FnMut(u32, u32) -> Option<u32>,
+    ) -> Result<Self> {
+        let category = Shape::new(objects, dom, cod, identity)?.build(|f, g| {
+            compose(f, g).ok_or(Error::CompositionDomain {
+                first: f,
+                second: g,
+            })
+        })?;
+        category.check_endpoints_and_identities()?;
+        category.check_associativity()?;
+        Ok(category)
+    }
+
+    /// Endpoints of composites and the identity laws.
+    fn check_endpoints_and_identities(&self) -> Result<()> {
+        let m = self.morphism_count() as u32;
+        for f in 0..m {
+            for (&g, &h) in self.leaving(self.cod(f)).iter().zip(self.row_of(f)) {
+                if self.dom(h) != self.dom(f) || self.cod(h) != self.cod(g) {
+                    return Err(Error::CompositeEndpoints {
+                        first: f,
+                        second: g,
+                    });
+                }
+            }
+        }
+        for f in 0..m {
+            let (a, b) = (self.dom(f), self.cod(f));
+            if self.compose(self.identity(a), f) != f || self.compose(f, self.identity(b)) != f {
                 return Err(Error::IdentityLaw { morphism: f });
             }
         }
-        for f in 0..m as u32 {
-            for &g in &category.leaving[d.cod[f as usize] as usize] {
-                let fg = category.then(f, g).unwrap();
-                for &h in &category.leaving[d.cod[g as usize] as usize] {
-                    let gh = category.then(g, h).unwrap();
-                    if category.then(fg, h) != category.then(f, gh) {
+        Ok(())
+    }
+
+    /// Associativity by Light's test (see the module documentation),
+    /// assuming endpoints and identity laws.
+    fn check_associativity(&self) -> Result<()> {
+        // Light's test pays for a generating set (`O(m · |S|)`) before it
+        // checks anything; when all middle morphisms together cost little
+        // more than one pass over the table, they are checked directly.
+        let m = self.morphism_count();
+        let triples = (0..m as u32).fold(0usize, |sum, g| {
+            sum.saturating_add(
+                self.arriving(self.dom(g))
+                    .len()
+                    .saturating_mul(self.leaving(self.cod(g)).len()),
+            )
+        });
+        let middles = if triples <= 8 * (self.composable_pairs() + m) {
+            (0..m as u32).filter(|&g| !self.is_identity(g)).collect()
+        } else {
+            self.generating_set()
+        };
+        for s in middles {
+            let (a, b) = (self.dom(s), self.cod(s));
+            for &f in self.arriving(a) {
+                if self.is_identity(f) {
+                    continue;
+                }
+                let fs = self.compose(f, s);
+                for (&h, &sh) in self.leaving(b).iter().zip(self.row_of(s)) {
+                    if !self.is_identity(h) && self.compose(fs, h) != self.compose(f, sh) {
                         return Err(Error::Associativity {
                             first: f,
-                            second: g,
+                            second: s,
                             third: h,
                         });
                     }
                 }
             }
         }
-        Ok(category)
+        Ok(())
+    }
+
+    /// A set `S` of non-identity morphisms such that every non-identity
+    /// morphism is a composite `s₁ ; … ; s_k` of elements of `S`, chosen
+    /// greedily in increasing order: a morphism joins `S` exactly when it is
+    /// not a composite of the earlier ones. Words are built by composing on
+    /// the right with generators, so the closure is reached after
+    /// `O(m · |S|)` compositions.
+    ///
+    /// `S` contains every irreducible morphism (one that is not a composite
+    /// of two non-identity morphisms). For a group of order `n`,
+    /// `|S| ≤ log₂ n`: in a finite group the composites of `S` form the
+    /// subgroup `⟨S⟩`, and each new generator lies outside the subgroup of
+    /// the earlier ones, so by Lagrange the order at least doubles. At the
+    /// other extreme, in a null semigroup (every product of two elements is
+    /// the zero `z`) every element but `z` is irreducible, so
+    /// `|S| ≥ m - 2` and Light's test costs as much as checking every
+    /// triple.
+    ///
+    /// Only the identity laws are assumed (it is used inside the
+    /// associativity check); without associativity "composite" means a
+    /// left-bracketed word.
+    pub fn generating_set(&self) -> Vec<u32> {
+        let m = self.morphism_count();
+        let mut reached = vec![false; m];
+        for &id in &self.identity {
+            reached[id as usize] = true;
+        }
+        // Reached non-identity morphisms in order; those from `head` on are
+        // still to be composed with the generators.
+        let mut list: Vec<u32> = Vec::with_capacity(m);
+        let mut head = 0;
+        let mut generators = Vec::new();
+        for f in 0..m as u32 {
+            if reached[f as usize] {
+                continue;
+            }
+            let a = self.dom(f);
+            // Every element reached so far has met the earlier generators;
+            // it meets `f` here, and later elements meet it below.
+            let earlier = list.len();
+            generators.push(f);
+            reached[f as usize] = true;
+            list.push(f);
+            for i in 0..earlier {
+                let e = list[i];
+                if self.cod(e) == a {
+                    let x = self.compose(e, f);
+                    if !std::mem::replace(&mut reached[x as usize], true) {
+                        list.push(x);
+                    }
+                }
+            }
+            while head < list.len() {
+                let e = list[head];
+                head += 1;
+                let b = self.cod(e);
+                for &s in &generators {
+                    if self.dom(s) == b {
+                        let x = self.compose(e, s);
+                        if !std::mem::replace(&mut reached[x as usize], true) {
+                            list.push(x);
+                        }
+                    }
+                }
+            }
+        }
+        generators
     }
 
     /// The category of a preorder on `0..n`: one morphism `a -> b` for each
     /// pair with `leq(a, b)`, composed by transitivity. Fails unless `leq`
-    /// is reflexive and transitive.
+    /// is reflexive and transitive. Builds only the `O(n³)` composable
+    /// pairs, never the square table.
     pub fn preorder(n: usize, leq: impl Fn(u32, u32) -> bool) -> Result<Self> {
         let mut index = vec![None; n * n];
         let (mut dom, mut cod) = (Vec::new(), Vec::new());
@@ -156,24 +463,12 @@ impl ValidatedFinCat {
                 }
             }
         }
-        let m = dom.len();
         let identity = (0..n)
             .map(|a| index[a * n + a].ok_or(Error::NotAnIdentity { object: a as u32 }))
             .collect::<Result<_>>()?;
-        let mut compose = vec![None; m * m];
-        for f in 0..m {
-            for g in 0..m {
-                if cod[f] == dom[g] {
-                    compose[f * m + g] = index[dom[f] as usize * n + cod[g] as usize];
-                }
-            }
-        }
-        Self::new(FinCatData {
-            objects: n,
-            dom,
-            cod,
-            identity,
-            compose,
+        let (d, c) = (dom.clone(), cod.clone());
+        Self::from_fn(n, dom, cod, identity, |f, g| {
+            index[d[f as usize] as usize * n + c[g as usize] as usize]
         })
     }
 
@@ -182,53 +477,91 @@ impl ValidatedFinCat {
     /// the table is associative with that unit. A group gives `BG`.
     pub fn monoid(table: &[Vec<u32>], unit: u32) -> Result<Self> {
         let m = table.len();
-        let mut compose = Vec::with_capacity(m * m);
-        for row in table {
-            if row.len() != m {
-                return Err(Error::WrongLength {
-                    what: "monoid table row",
-                    expected: m,
-                    actual: row.len(),
-                });
-            }
-            compose.extend(row.iter().map(|&h| Some(h)));
+        if let Some(row) = table.iter().find(|row| row.len() != m) {
+            return Err(Error::WrongLength {
+                what: "monoid table row",
+                expected: m,
+                actual: row.len(),
+            });
         }
-        Self::new(FinCatData {
-            objects: 1,
-            dom: vec![0; m],
-            cod: vec![0; m],
-            identity: vec![unit],
-            compose,
+        if m <= SMALL_TABLE
+            && (unit as usize) < m
+            && table.iter().flatten().all(|&h| (h as usize) < m)
+        {
+            // Rejected before anything is built, as in `new`.
+            let u = unit as usize;
+            if let Some(f) = (0..m).find(|&f| table[u][f] != f as u32 || table[f][u] != f as u32) {
+                return Err(Error::IdentityLaw { morphism: f as u32 });
+            }
+            square_associativity(m, |a, b| Some(table[a][b]))?;
+        }
+        Self::from_fn(1, vec![0; m], vec![0; m], vec![unit], |a, b| {
+            Some(table[a as usize][b as usize])
         })
     }
 
-    pub fn data(&self) -> &FinCatData {
-        &self.data
+    /// The square-table description of this category.
+    pub fn to_data(&self) -> FinCatData {
+        let m = self.morphism_count();
+        let mut compose = vec![None; m * m];
+        for f in 0..m as u32 {
+            for (&g, &h) in self.leaving(self.cod(f)).iter().zip(self.row_of(f)) {
+                compose[f as usize * m + g as usize] = Some(h);
+            }
+        }
+        FinCatData {
+            objects: self.objects,
+            dom: self.dom.clone(),
+            cod: self.cod.clone(),
+            identity: self.identity.clone(),
+            compose,
+        }
     }
     pub fn object_count(&self) -> usize {
-        self.data.objects
+        self.objects
     }
     pub fn morphism_count(&self) -> usize {
-        self.data.dom.len()
+        self.dom.len()
+    }
+    /// The number of composable pairs, i.e. of stored composites.
+    pub fn composable_pairs(&self) -> usize {
+        self.table.len()
     }
     pub fn dom(&self, f: u32) -> u32 {
-        self.data.dom[f as usize]
+        self.dom[f as usize]
     }
     pub fn cod(&self, f: u32) -> u32 {
-        self.data.cod[f as usize]
+        self.cod[f as usize]
     }
     pub fn identity(&self, object: u32) -> u32 {
-        self.data.identity[object as usize]
+        self.identity[object as usize]
     }
     pub fn is_identity(&self, f: u32) -> bool {
         self.identity(self.dom(f)) == f
     }
     /// `f ; g`, if `cod f = dom g`.
     pub fn then(&self, f: u32, g: u32) -> Option<u32> {
-        self.data.compose[f as usize * self.morphism_count() + g as usize]
+        (self.cod(f) == self.dom(g)).then(|| self.compose(f, g))
+    }
+    /// `f ; g` for a composable pair (unchecked beyond indexing).
+    pub(crate) fn compose(&self, f: u32, g: u32) -> u32 {
+        self.table[self.row[f as usize] + self.slot[g as usize] as usize]
+    }
+    /// The composites `f ; g` for `g` in `leaving(cod f)`, in that order.
+    pub fn row_of(&self, f: u32) -> &[u32] {
+        let start = self.row[f as usize];
+        let len = self.leaving(self.cod(f)).len();
+        &self.table[start..start + len]
     }
     /// The morphisms with domain `object`, in increasing order.
     pub fn leaving(&self, object: u32) -> &[u32] {
-        &self.leaving[object as usize]
+        let c = object as usize;
+        &self.lists[self.starts[c]..self.starts[c + 1]]
+    }
+    /// The morphisms with codomain `object`, in increasing order.
+    pub fn arriving(&self, object: u32) -> &[u32] {
+        let c = object as usize;
+        let o = self.objects;
+        &self.lists[self.starts[o + 1 + c]..self.starts[o + 2 + c]]
     }
 }

@@ -123,6 +123,7 @@ dependencies = [
 name = "caylex-fincat"
 version = "7.0.0"
 dependencies = [
+ "caylex-backtrack",
  "caylex-bsgs",
  "caylex-core",
  "caylex-cset",

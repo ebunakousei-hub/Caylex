@@ -2,7 +2,7 @@
 //! flattened into strings.
 use std::fmt;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum Error {
     /// A table has the wrong length.
@@ -30,6 +30,16 @@ pub enum Error {
     Associativity { first: u32, second: u32, third: u32 },
     /// More vertices in the encoding than the engine's `u32` points.
     TooLarge(usize),
+    /// Generator images that do not extend to a homomorphism of groups
+    /// (so to a functor out of `BG`).
+    NotAHomomorphism,
+    /// A permutation that is not an element of the group (a morphism of
+    /// `BG`).
+    NotAMorphism,
+    /// Two `G`-sets of different generating tuples were compared.
+    GroupMismatch,
+    /// An error of the C-set layer.
+    CSet(caylex_cset::Error),
     /// A computed result failed its independent check (a bug, never an
     /// answer).
     CertificateRejected(&'static str),
@@ -71,6 +81,12 @@ impl fmt::Display for Error {
                 third,
             } => write!(f, "associativity fails for {first} ; {second} ; {third}"),
             Self::TooLarge(n) => write!(f, "the encoding needs {n} points, beyond u32"),
+            Self::NotAHomomorphism => {
+                write!(f, "the generator images do not extend to a homomorphism")
+            }
+            Self::NotAMorphism => write!(f, "the permutation is not in the group"),
+            Self::GroupMismatch => write!(f, "the G-sets have different generators"),
+            Self::CSet(e) => write!(f, "C-set: {e}"),
             Self::CertificateRejected(what) => write!(f, "the computed {what} failed its check"),
             Self::Engine(e) => write!(f, "engine: {e}"),
         }
@@ -80,6 +96,15 @@ impl std::error::Error for Error {}
 impl From<caylex_core::Error> for Error {
     fn from(e: caylex_core::Error) -> Self {
         Self::Engine(e)
+    }
+}
+
+impl From<caylex_cset::Error> for Error {
+    fn from(e: caylex_cset::Error) -> Self {
+        match e {
+            caylex_cset::Error::Engine(e) => Self::Engine(e),
+            e => Self::CSet(e),
+        }
     }
 }
 

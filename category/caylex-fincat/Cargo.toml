@@ -17,6 +17,7 @@ publish.workspace = true
 caylex-core.workspace = true
 caylex-permutation.workspace = true
 caylex-bsgs.workspace = true
+caylex-backtrack.workspace = true
 caylex-graph.workspace = true
 caylex-cset = { path = "../caylex-cset" }
 
