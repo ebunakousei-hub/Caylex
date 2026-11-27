@@ -1,5 +1,7 @@
 use crate::{GraphResult, analyze};
-use caylex_backtrack::{ColoredCsrView, Partition, RefinementContext, Refiner, SearchConfig, Side};
+use caylex_backtrack::{
+    ColoredCsrView, Partition, RefinementContext, Refiner, RefinerSession, SearchConfig, Side,
+};
 use caylex_core::{Error, Result, validate_degree};
 use caylex_permutation::Permutation;
 use std::mem::size_of;
@@ -58,9 +60,86 @@ impl ColoredCsr {
         }
         false
     }
+    /// Whether the bijection `p` maps the arcs leaving every vertex onto the
+    /// arcs leaving its image in `target`: `{(p(w), c) : v -c-> w}` equals
+    /// `{(w', c) : p(v) -c-> w'}`. Arcs are a set (`ColoredDigraph::new`
+    /// rejects duplicates) and `p` is injective, so equal out-degrees and
+    /// inclusion suffice. The arcs of `p(v)` are marked per head: their
+    /// number and the colour of the last one. A head reached by one arc is
+    /// checked by its colour; only heads with parallel arcs (of different
+    /// colours) fall back to the binary search. `O(n + m)` without parallel
+    /// arcs; `marks` is clear on entry and on return.
+    fn maps_onto(&self, target: &ColoredCsr, p: &[u32], marks: &mut ArcMarks) -> bool {
+        (0..self.offsets.len() - 1).all(|v| {
+            let image = p[v];
+            let rows = self.offsets[v]..self.offsets[v + 1];
+            let image_rows = target.offsets[image as usize]..target.offsets[image as usize + 1];
+            if rows.len() != image_rows.len() {
+                return false;
+            }
+            for i in image_rows.clone() {
+                let head = target.neighbors[i] as usize;
+                marks.count[head] += 1;
+                marks.color[head] = target.colors[i];
+            }
+            let inside = rows.into_iter().all(|i| {
+                let head = p[self.neighbors[i] as usize];
+                let color = self.colors[i];
+                match marks.count[head as usize] {
+                    0 => false,
+                    1 => marks.color[head as usize] == color,
+                    _ => target.contains(image, head, color),
+                }
+            });
+            for i in image_rows {
+                marks.count[target.neighbors[i] as usize] = 0;
+            }
+            inside
+        })
+    }
     fn bytes(&self) -> usize {
         self.offsets.len() * size_of::<usize>()
             + (self.neighbors.len() + self.colors.len()) * size_of::<u32>()
+    }
+}
+
+/// Per-vertex marks of [`ColoredCsr::maps_onto`].
+struct ArcMarks {
+    count: Vec<u32>,
+    color: Vec<u32>,
+}
+impl ArcMarks {
+    fn new(degree: usize) -> Self {
+        Self {
+            count: vec![0; degree],
+            color: vec![0; degree],
+        }
+    }
+}
+
+/// The leaf check of a search over coloured digraphs, `left -> right`, with
+/// the marks of [`ColoredCsr::maps_onto`] kept across leaves.
+struct ArcIsomorphismCheck<'a> {
+    left: &'a ColoredDigraph,
+    right: &'a ColoredDigraph,
+    marks: ArcMarks,
+}
+impl<'a> ArcIsomorphismCheck<'a> {
+    fn new(left: &'a ColoredDigraph, right: &'a ColoredDigraph) -> Self {
+        Self {
+            left,
+            right,
+            marks: ArcMarks::new(right.degree()),
+        }
+    }
+}
+impl RefinerSession for ArcIsomorphismCheck<'_> {
+    fn check(&mut self, p: &Permutation) -> bool {
+        p.degree() == self.left.degree()
+            && self.left.maps_to(self.right, p.images(), &mut self.marks)
+    }
+    fn memory_bytes(&self) -> usize {
+        (self.marks.count.capacity() + self.marks.color.capacity()) * size_of::<u32>()
     }
 }
 
@@ -207,21 +286,16 @@ impl ColoredDigraph {
                 actual: p.degree(),
             });
         }
-        for v in 0..self.degree() {
-            if self.colors[v] != self.colors[p.images()[v] as usize] {
-                return Ok(false);
-            }
-            for index in self.outgoing.offsets[v]..self.outgoing.offsets[v + 1] {
-                if !self.outgoing.contains(
-                    p.images()[v],
-                    p.images()[self.outgoing.neighbors[index] as usize],
-                    self.outgoing.colors[index],
-                ) {
-                    return Ok(false);
-                }
-            }
-        }
-        Ok(true)
+        Ok(self.maps_to(self, p.images(), &mut ArcMarks::new(self.degree())))
+    }
+    /// Whether the bijection `p` is a colour-preserving isomorphism of
+    /// coloured digraphs from `self` to `target` (of the same degree).
+    fn maps_to(&self, target: &Self, p: &[u32], marks: &mut ArcMarks) -> bool {
+        self.colors
+            .iter()
+            .zip(p)
+            .all(|(&c, &image)| c == target.colors[image as usize])
+            && self.outgoing.maps_onto(&target.outgoing, p, marks)
     }
     pub fn analyze(&self, config: SearchConfig) -> Result<GraphResult> {
         analyze(self.degree(), self, config)
@@ -285,27 +359,10 @@ impl Refiner for ColoredDigraphTransporter<'_> {
         }
     }
     fn is_satisfied(&self, p: &Permutation) -> bool {
-        if p.degree() != self.degree()
-            || self.left.outgoing.neighbors.len() != self.right.outgoing.neighbors.len()
-        {
-            return false;
-        }
-        for v in 0..self.degree() {
-            let image = p.images()[v];
-            if self.left.colors[v] != self.right.colors[image as usize] {
-                return false;
-            }
-            for i in self.left.outgoing.offsets[v]..self.left.outgoing.offsets[v + 1] {
-                if !self.right.outgoing.contains(
-                    image,
-                    p.images()[self.left.outgoing.neighbors[i] as usize],
-                    self.left.outgoing.colors[i],
-                ) {
-                    return false;
-                }
-            }
-        }
-        true
+        ArcIsomorphismCheck::new(self.left, self.right).check(p)
+    }
+    fn session(&self) -> Box<dyn RefinerSession + '_> {
+        Box::new(ArcIsomorphismCheck::new(self.left, self.right))
     }
 }
 impl Refiner for ColoredDigraph {
@@ -333,6 +390,9 @@ impl Refiner for ColoredDigraph {
     }
     fn is_satisfied(&self, p: &Permutation) -> bool {
         self.is_automorphism(p).unwrap_or(false)
+    }
+    fn session(&self) -> Box<dyn RefinerSession + '_> {
+        Box::new(ArcIsomorphismCheck::new(self, self))
     }
     fn append_code(&self, order: &[u32], _side: Side, out: &mut Vec<u64>) {
         out.push(order.len() as u64);
@@ -498,5 +558,104 @@ mod tests {
             }
             assert_eq!(code, expected);
         }
+    }
+
+    /// The marked leaf check agrees with the definition (every arc maps to
+    /// an arc, by binary search) on every permutation of small random
+    /// digraphs with loops, parallel arcs of different colours and the
+    /// colour `u32::MAX`, for automorphisms and for isomorphisms between two
+    /// digraphs.
+    #[test]
+    fn marked_arc_check_matches_the_definition() {
+        let mut state = 0x00C0_10DE_0000_0001u64;
+        let mut next = |bound: u64| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (state >> 33) % bound
+        };
+        let palette = [0, 1, u32::MAX];
+        let digraph = |n: usize, next: &mut dyn FnMut(u64) -> u64| {
+            let mut arcs = Vec::new();
+            for a in 0..n as u32 {
+                for b in 0..n as u32 {
+                    for &c in &palette {
+                        if next(5) == 0 {
+                            arcs.push((a, b, c));
+                        }
+                    }
+                }
+            }
+            let colors = (0..n).map(|_| next(2) as u32).collect();
+            ColoredDigraph::new(colors, &arcs).unwrap()
+        };
+        let reference = |left: &ColoredDigraph, right: &ColoredDigraph, p: &[u32]| {
+            left.outgoing.neighbors.len() == right.outgoing.neighbors.len()
+                && (0..left.degree()).all(|v| {
+                    left.colors[v] == right.colors[p[v] as usize]
+                        && (left.outgoing.offsets[v]..left.outgoing.offsets[v + 1]).all(|i| {
+                            right.outgoing.contains(
+                                p[v],
+                                p[left.outgoing.neighbors[i] as usize],
+                                left.outgoing.colors[i],
+                            )
+                        })
+                })
+        };
+        let (mut agreed, mut accepted) = (0, 0);
+        for trial in 0..60 {
+            let n = 2 + trial % 4;
+            let left = digraph(n, &mut next);
+            // Half the trials compare against a relabelled copy.
+            let right = if trial % 2 == 0 {
+                left.clone()
+            } else {
+                let shuffle: Vec<u32> = {
+                    let mut v: Vec<u32> = (0..n as u32).collect();
+                    for i in (1..n).rev() {
+                        v.swap(i, next(i as u64 + 1) as usize);
+                    }
+                    v
+                };
+                let arcs: Vec<_> = (0..n)
+                    .flat_map(|a| {
+                        let (heads, colors) = left.out_row(a);
+                        heads
+                            .iter()
+                            .zip(colors)
+                            .map(|(&b, &c)| (shuffle[a], shuffle[b as usize], c))
+                            .collect::<Vec<_>>()
+                    })
+                    .collect();
+                let mut colors = vec![0; n];
+                for v in 0..n {
+                    colors[shuffle[v] as usize] = left.colors[v];
+                }
+                ColoredDigraph::new(colors, &arcs).unwrap()
+            };
+            let mut marks = ArcMarks::new(n);
+            let mut images: Vec<u32> = (0..n as u32).collect();
+            // Heap's algorithm over all n! permutations.
+            let mut c = vec![0usize; n];
+            let mut i = 0;
+            loop {
+                let marked = left.maps_to(&right, &images, &mut marks);
+                assert_eq!(marked, reference(&left, &right, &images), "{images:?}");
+                assert!(marks.count.iter().all(|&k| k == 0));
+                agreed += 1;
+                accepted += usize::from(marked);
+                while i < n && c[i] >= i {
+                    c[i] = 0;
+                    i += 1;
+                }
+                if i == n {
+                    break;
+                }
+                images.swap(if i % 2 == 0 { 0 } else { c[i] }, i);
+                c[i] += 1;
+                i = 0;
+            }
+        }
+        assert!(accepted > 60 && agreed > 1000, "{accepted} {agreed}");
     }
 }

@@ -92,7 +92,14 @@ use std::time::Instant;
 /// back to the generic search because of depth. A graph or coloured digraph
 /// has the same code in both versions unless its version-5 analysis
 /// reported `depth_fallbacks > 0`.
-pub const STRUCTURAL_CANONICAL_CODE_VERSION: u32 = 6;
+///
+/// Version 7 (7.0.0) inherits the codes of the generic search on prime
+/// quotients and undecomposed pieces from `CANONICAL_CODE_VERSION` 6
+/// (Hopcroft's rule in refinement). Every version-6 code must be
+/// regenerated (on the 60 structured benchmark graphs, only those whose
+/// analysis ran a generic search changed; that is an observation, not a
+/// guarantee).
+pub const STRUCTURAL_CANONICAL_CODE_VERSION: u32 = 7;
 
 /// Which structure was recognised, and what it cost.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

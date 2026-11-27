@@ -2,7 +2,8 @@
 pub mod resources;
 pub use resources::{ResourceContext, ResourceLimits, ResourceScope};
 use std::fmt;
-pub const ENGINE_VERSION: u32 = 6;
+/// Major version of the engine (the `caylex` crates share it). 7 (7.0.0): Hopcroft refinement and new canonical code versions.
+pub const ENGINE_VERSION: u32 = 7;
 
 pub type Result<T> = std::result::Result<T, Error>;
 

@@ -1,5 +1,7 @@
 [workspace]
-members = ["crates/*"]
+# `crates/` holds the permutation-group and graph engine; `category/` holds
+# the category-theory layer, which depends on the engine and never the reverse.
+members = ["crates/*", "category/caylex-*"]
 resolver = "2"
 
 [workspace.package]
@@ -7,7 +9,7 @@ license = "MIT"
 authors = ["Caylex contributors"]
 keywords = ["group-theory", "permutations", "graphs", "canonicalization"]
 categories = ["algorithms", "mathematics"]
-version = "0.6.6"
+version = "7.0.0"
 edition = "2024"
 rust-version = "1.85"
 publish = false
