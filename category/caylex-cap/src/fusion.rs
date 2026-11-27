@@ -352,6 +352,7 @@ impl<K: Field> FusionCategory<K> {
     /// The fusion category of these rules and F-symbols, `f([a, b, c, d,
     /// e, f]) = F^{abc}_{d; e, f}`, called on the admissible indices only
     /// (see the module documentation for the convention). Checked:
+    /// [`Error::NotWellDefined`] if a symbol is not an element of the field,
     /// [`Error::AxiomFails`] if an F-matrix is not invertible, the symbols
     /// are not normalized, the pentagon fails, or a simple has no dual
     /// (`F^{a a* a}_{a; 0, 0} = 0`, or the second snake fails).
@@ -604,9 +605,11 @@ impl<K: Field> FusionCategory<K> {
     }
 
     /// The braided fusion category with these R-symbols, `r([a, b, c]) =
-    /// R^{ab}_c`, called for `N_{ab}^c = 1`. Checked: each is invertible,
-    /// `R^{0a}_a = R^{a0}_a = 1`, and both hexagons hold on simples
-    /// ([`Error::AxiomFails`]).
+    /// R^{ab}_c`, called for `N_{ab}^c = 1`. Checked
+    /// ([`Error::AxiomFails`]): the fusion rules are commutative, each
+    /// symbol is invertible, `R^{0a}_a = R^{a0}_a = 1`, and both hexagons
+    /// hold on simples; [`Error::NotWellDefined`] for a symbol that is not
+    /// an element of the field.
     pub fn with_braiding(self, r: impl Fn([usize; 3]) -> Result<K::Element>) -> Result<Self> {
         let k = &self.field;
         let n = self.rules.rank;
@@ -723,7 +726,8 @@ impl<K: Field> FusionCategory<K> {
     /// The pivotal fusion category with the coefficients `t_a` (see the
     /// module documentation). Checked: `t_0 = 1`, each `t_a ≠ 0`, and the
     /// pivotal structure is monoidal on every pair of simples
-    /// ([`crate::check::pivotal_coherence`]; [`Error::AxiomFails`]).
+    /// ([`crate::check::pivotal_coherence`]; [`Error::AxiomFails`]);
+    /// [`Error::WrongLength`] unless there is one coefficient per simple.
     pub fn with_pivotal(self, t: Vec<K::Element>) -> Result<Self> {
         let k = &self.field;
         if t.len() != self.rules.rank {
