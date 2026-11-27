@@ -15,7 +15,9 @@
 //! **What it gives.** Questions about morphisms of `C` become questions
 //! about morphisms of `V`: the lifts and colifts of `C` from those of `V`
 //! ([`derived::lift`], [`derived::colift`]; so `C`-sets and finite
-//! categories get lifts from finite sets), and, with `V` the finite sets,
+//! categories get lifts from finite sets, which [`ByListing`] and
+//! [`crate::FiniteCategory`] find directly, by a search of the hom-set that
+//! stops at the first, with the same results), and, with `V` the finite sets,
 //! the size of each hom-set (`H(a, b)`) and the position of a morphism in it
 //! (`ν(f)`).
 //!
@@ -32,6 +34,7 @@ use crate::error::{Error, Result};
 use crate::finsets::{FinMap, FinSets};
 use crate::functor::instances::by_positions;
 use crate::functor::{MorphismOf, ObjectOf};
+use crate::limits::defined;
 use crate::matrices::{Matrix, MatrixCategory};
 use crate::structure::{CartesianClosed, HasLifts};
 
@@ -79,12 +82,15 @@ pub mod derived {
     /// along `H(id_A, beta): H(A, B) → H(A, C)`, interpreted. By
     /// naturality `ν(l ; beta) = ν(l) ; H(id_A, beta)`, and `ν` is a
     /// bijection, so the lifts in `C` are exactly the interpretations of the
-    /// lifts in `V`.
+    /// lifts in `V`. [`Error::NotWellDefined`] unless `alpha` and `beta`
+    /// are well defined, [`Error::NotADiagram`] unless they share their
+    /// range; then the errors of the structure.
     pub fn lift<C>(c: &C, alpha: &C::Morphism, beta: &C::Morphism) -> Result<Option<C::Morphism>>
     where
         C: HasHomomorphismStructure,
         C::Values: HasLifts,
     {
+        defined(c, [alpha, beta])?;
         if c.range(alpha) != c.range(beta) {
             return Err(Error::NotADiagram);
         }
@@ -101,11 +107,14 @@ pub mod derived {
     /// A morphism `l: B → C` with `beta ; l = alpha`, for `alpha: A → C` and
     /// `beta: A → B`, or `None`: the lift of `ν(alpha)` along `H(beta,
     /// id_C): H(B, C) → H(A, C)`, as `ν(beta ; l) = ν(l) ; H(beta, id_C)`.
+    /// [`Error::NotWellDefined`] unless `alpha` and `beta` are well defined,
+    /// [`Error::NotADiagram`] unless they share their source.
     pub fn colift<C>(c: &C, alpha: &C::Morphism, beta: &C::Morphism) -> Result<Option<C::Morphism>>
     where
         C: HasHomomorphismStructure,
         C::Values: HasLifts,
     {
+        defined(c, [alpha, beta])?;
         if c.source(alpha) != c.source(beta) {
             return Err(Error::NotADiagram);
         }
@@ -168,6 +177,19 @@ impl HasHomomorphismStructure for FinSets {
     }
 }
 
+/// [`Error::OutOfRange`] for the first entry of `f` not below `p`, as
+/// [`MatrixCategory::matrix`] reports it.
+fn below_p(c: &MatrixCategory, f: &Matrix) -> Result<()> {
+    let p = c.field().characteristic();
+    match f.entries().iter().position(|&x| x >= p) {
+        Some(index) => Err(Error::OutOfRange {
+            what: "matrix entry (not below p)",
+            index,
+        }),
+        None => Ok(()),
+    }
+}
+
 impl HasHomomorphismStructure for MatrixCategory {
     type Values = MatrixCategory;
     fn hom_structure_category(&self) -> &MatrixCategory {
@@ -183,18 +205,29 @@ impl HasHomomorphismStructure for MatrixCategory {
     /// `alphaᵀ ⊗ beta`: the entry of `alpha · h · beta` at `(i', j')` is
     /// `Σ_{i, j} alpha[i'][i] h[i][j] beta[j][j']`, so the row vector of `h`
     /// times the matrix with entry `alpha[i'][i] · beta[j][j']` at `(i n +
-    /// j, i' n' + j')`, which is `alphaᵀ ⊗ beta`.
+    /// j, i' n' + j')`, which is `alphaᵀ ⊗ beta`. The entries are checked
+    /// against `p` first, as [`MatrixCategory::matrix`] checks them
+    /// ([`Error::OutOfRange`]): the product reduces mod `p`, so a matrix
+    /// over a larger field would otherwise give a wrong answer.
     fn hom_structure_on_morphisms(&self, alpha: &Matrix, beta: &Matrix) -> Result<Matrix> {
+        below_p(self, alpha)?;
+        below_p(self, beta)?;
         self.kronecker(&alpha.transpose(), beta)
     }
+    /// The entries of `f` as a row vector ([`Error::OutOfRange`] for an
+    /// entry not below `p`).
     fn interpret_morphism(&self, f: &Matrix) -> Result<Matrix> {
         self.matrix(1, f.entries().len(), f.entries().to_vec())
     }
-    fn interpret_as_morphism(&self, &m: &usize, &n: &usize, x: &Matrix) -> Result<Matrix> {
-        if x.rows() != 1 || Some(x.cols()) != m.checked_mul(n) {
+    /// The row vector `x` as an `m × n` matrix: [`Error::TooLarge`] if `m
+    /// n` overflows (as for `H(m, n)`), [`Error::NotADiagram`] unless `x`
+    /// is `1 × m n`, [`Error::OutOfRange`] for an entry not below `p`.
+    fn interpret_as_morphism(&self, m: &usize, n: &usize, x: &Matrix) -> Result<Matrix> {
+        let size = self.hom_structure_on_objects(m, n)?;
+        if x.rows() != 1 || x.cols() != size {
             return Err(Error::NotADiagram);
         }
-        self.matrix(m, n, x.entries().to_vec())
+        self.matrix(*m, *n, x.entries().to_vec())
     }
 }
 
@@ -273,27 +306,38 @@ impl<C: FiniteHomSets> HasHomomorphismStructure for ByListing<C> {
     fn hom_structure_on_objects(&self, a: &C::Object, b: &C::Object) -> Result<usize> {
         Ok(self.category.morphisms(a, b, self.limit)?.len())
     }
+    /// The positions of `h ↦ alpha ; h ; beta` from the listing of `Hom(a,
+    /// b)` into that of `Hom(a', b')` (one listing when they are the same
+    /// hom-set, as the order is fixed). [`Error::NotWellDefined`] unless
+    /// `alpha` and `beta` are well defined.
     fn hom_structure_on_morphisms(
         &self,
         alpha: &C::Morphism,
         beta: &C::Morphism,
     ) -> Result<FinMap> {
+        defined(self, [alpha, beta])?;
         let c = &self.category;
-        let from = c.morphisms(&c.range(alpha), &c.source(beta), self.limit)?;
-        let to = c.morphisms(&c.source(alpha), &c.range(beta), self.limit)?;
-        by_positions(c, &from, &to, |h| {
-            c.pre_compose_list(&[alpha.clone(), h.clone(), beta.clone()])
+        let (a, b) = (c.range(alpha), c.source(beta));
+        let (a2, b2) = (c.source(alpha), c.range(beta));
+        let from = c.morphisms(&a, &b, self.limit)?;
+        let listed;
+        let to = if a == a2 && b == b2 {
+            &from
+        } else {
+            listed = c.morphisms(&a2, &b2, self.limit)?;
+            &listed
+        };
+        by_positions(c, &from, to, |h| {
+            c.pre_compose(&c.pre_compose(alpha, h)?, beta)
         })
     }
+    /// The position of `f` in its listed hom-set
+    /// ([`Error::NotWellDefined`] unless `f` is well defined and listed).
     fn interpret_morphism(&self, f: &C::Morphism) -> Result<FinMap> {
+        defined(self, [f])?;
         let c = &self.category;
         let listed = c.morphisms(&c.source(f), &c.range(f), self.limit)?;
-        let position = listed
-            .iter()
-            .position(|g| c.is_equal_for_morphisms(f, g))
-            .ok_or(Error::NotWellDefined(
-                "hom-set listing (a morphism is missing)",
-            ))?;
+        let position = position_in(c, &listed, f)?;
         Ok(FinMap::raw(1, listed.len(), vec![position as u32]))
     }
     fn interpret_as_morphism(
@@ -308,13 +352,68 @@ impl<C: FiniteHomSets> HasHomomorphismStructure for ByListing<C> {
     }
 }
 
+/// The position of `f` in `listed` ([`Error::NotWellDefined`] if it is
+/// missing).
+fn position_in<C: Category>(c: &C, listed: &[C::Morphism], f: &C::Morphism) -> Result<usize> {
+    listed
+        .iter()
+        .position(|g| c.is_equal_for_morphisms(f, g))
+        .ok_or(Error::NotWellDefined(
+            "hom-set listing (a morphism is missing)",
+        ))
+}
+
 impl<C: FiniteHomSets> HasLifts for ByListing<C> {
-    /// By the homomorphism structure ([`derived::lift`]): a lift in the
-    /// finite sets of positions.
+    /// The first `l` in the listing of `Hom(A, B)` with `l ; beta =
+    /// alpha`, which is what [`derived::lift`] finds, without the map of
+    /// positions. There, the lift in the finite sets of `ν(alpha)` along
+    /// `H(id_A, beta)` takes the least position `l` with `H(id_A,
+    /// beta)(l) = ν(alpha)` (the least preimage, see [`FinSets`]), and the
+    /// position of `id_A ; l ; beta` is that of `alpha` iff the two are
+    /// equal, since a listing names each morphism once. So the first `l`
+    /// with `l ; beta = alpha` is the answer, and the search stops there;
+    /// `Hom(A, C)` is still listed and `alpha` found in it, so that the
+    /// errors are the same ([`Error::LimitExceeded`] for a hom-set of more
+    /// than `limit` morphisms, [`Error::NotWellDefined`] for an `alpha`
+    /// missing from it). Errors: [`Error::NotWellDefined`] unless `alpha`
+    /// and `beta` are well defined, [`Error::NotADiagram`] unless they
+    /// share their range.
     fn lift(&self, alpha: &C::Morphism, beta: &C::Morphism) -> Result<Option<C::Morphism>> {
-        derived::lift(self, alpha, beta)
+        defined(self, [alpha, beta])?;
+        let c = &self.category;
+        let target = c.range(alpha);
+        if target != c.range(beta) {
+            return Err(Error::NotADiagram);
+        }
+        let a = c.source(alpha);
+        let candidates = c.morphisms(&a, &c.source(beta), self.limit)?;
+        position_in(c, &c.morphisms(&a, &target, self.limit)?, alpha)?;
+        for l in candidates {
+            if c.is_equal_for_morphisms(&c.pre_compose(&l, beta)?, alpha) {
+                return Ok(Some(l));
+            }
+        }
+        Ok(None)
     }
+    /// The first `l` in the listing of `Hom(B, C)` with `beta ; l =
+    /// alpha`, which is what [`derived::colift`] finds (as for
+    /// [`HasLifts::lift`]), with the same errors ([`Error::NotADiagram`]
+    /// unless `alpha` and `beta` share their source).
     fn colift(&self, alpha: &C::Morphism, beta: &C::Morphism) -> Result<Option<C::Morphism>> {
-        derived::colift(self, alpha, beta)
+        defined(self, [alpha, beta])?;
+        let c = &self.category;
+        let a = c.source(alpha);
+        if a != c.source(beta) {
+            return Err(Error::NotADiagram);
+        }
+        let target = c.range(alpha);
+        let candidates = c.morphisms(&c.range(beta), &target, self.limit)?;
+        position_in(c, &c.morphisms(&a, &target, self.limit)?, alpha)?;
+        for l in candidates {
+            if c.is_equal_for_morphisms(&c.pre_compose(beta, &l)?, alpha) {
+                return Ok(Some(l));
+            }
+        }
+        Ok(None)
     }
 }

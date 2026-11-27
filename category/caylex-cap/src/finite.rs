@@ -509,11 +509,42 @@ impl crate::hom_structure::HasHomomorphismStructure for FiniteCategory {
 }
 
 impl crate::structure::HasLifts for FiniteCategory {
-    /// By the homomorphism structure (`hom_structure::derived::lift`).
-    fn lift(&self, alpha: &u32, beta: &u32) -> Result<Option<u32>> {
-        crate::hom_structure::derived::lift(self, alpha, beta)
+    /// The least `l` in `Hom(A, B)` with `l ; beta = alpha`, read from the
+    /// composition table: what `hom_structure::derived::lift` finds, as the
+    /// lift of finite sets it takes is the least position `l` with
+    /// `H(id_A, beta)(l) = ν(alpha)`, positions are increasing in the
+    /// index, and in one hom-set they are equal iff the morphisms are.
+    /// [`Error::NotWellDefined`] unless `alpha` and `beta` are morphisms,
+    /// [`Error::NotADiagram`] unless they share their range.
+    fn lift(&self, &alpha: &u32, &beta: &u32) -> Result<Option<u32>> {
+        let c = &self.category;
+        if !self.is_well_defined_morphism(&alpha) || !self.is_well_defined_morphism(&beta) {
+            return Err(Error::NotWellDefined("morphism"));
+        }
+        if c.cod(alpha) != c.cod(beta) {
+            return Err(Error::NotADiagram);
+        }
+        Ok(self
+            .hom(c.dom(alpha), c.dom(beta))
+            .iter()
+            .copied()
+            .find(|&l| c.then(l, beta) == Some(alpha)))
     }
-    fn colift(&self, alpha: &u32, beta: &u32) -> Result<Option<u32>> {
-        crate::hom_structure::derived::colift(self, alpha, beta)
+    /// The least `l` in `Hom(B, C)` with `beta ; l = alpha`, as for
+    /// [`HasLifts::lift`](crate::HasLifts::lift) ([`Error::NotADiagram`]
+    /// unless `alpha` and `beta` share their source).
+    fn colift(&self, &alpha: &u32, &beta: &u32) -> Result<Option<u32>> {
+        let c = &self.category;
+        if !self.is_well_defined_morphism(&alpha) || !self.is_well_defined_morphism(&beta) {
+            return Err(Error::NotWellDefined("morphism"));
+        }
+        if c.dom(alpha) != c.dom(beta) {
+            return Err(Error::NotADiagram);
+        }
+        Ok(self
+            .hom(c.cod(beta), c.cod(alpha))
+            .iter()
+            .copied()
+            .find(|&l| c.then(beta, l) == Some(alpha)))
     }
 }

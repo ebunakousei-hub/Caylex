@@ -1326,24 +1326,47 @@ impl CartesianClosed for FinSets {
         }
         Ok(FinMap::raw(n, b, images))
     }
-    /// `φ ↦ alpha ; φ ; beta` on the codes directly: `φ` runs over the
-    /// `|A|`-tuples of `B` in order (an odometer), and its image is the
-    /// `|A'|`-tuple `(beta(φ(alpha(i))))_i` of `B'`, by Horner's rule. This
-    /// needs only `B^A` and `B'^{A'}` to fit, not `B^A × A'`.
+    /// `φ ↦ alpha ; φ ; beta` on the codes directly. The image of `φ` is
+    /// the `|A'|`-tuple `(beta(φ(alpha(i))))_i` of `B'`, whose code is
+    /// `Σ_i beta(φ(alpha(i))) · |B'|^{|A'|-1-i} = Σ_j beta(φ(j)) · w_j` with
+    /// `w_j = Σ_{i : alpha(i) = j} |B'|^{|A'|-1-i}`: a sum of one term per
+    /// digit `φ(j)`. So the codes of all `φ`, in the order of their codes
+    /// (`φ(0)` most significant), are built digit by digit: after the
+    /// digits `0..j`, the list holds the partial sums of the tuples of
+    /// those digits in order, and each entry `x` becomes the `|B|` entries
+    /// `x + beta(v) · w_j` for `v = 0, 1, …` (in place, from the back).
+    /// That is `O(|B^A|)` additions, against `O(|B^A| · |A'|)` for Horner's
+    /// rule on each image tuple; every partial sum is at most a code, below
+    /// `|B'^{A'}| ≤ u32::MAX`. This needs only `B^A` and `B'^{A'}` to fit,
+    /// not `B^A × A'`.
     fn exponential_on_morphisms(&self, alpha: &FinMap, beta: &FinMap) -> Result<FinMap> {
         let (a, b, b_prime) = (alpha.range, beta.source, beta.range);
         let from = self.exponential(&a, &b)?;
         let to = self.exponential(&alpha.source, &b_prime)?;
         let mut images = Vec::with_capacity(from);
         if from > 0 {
-            let mut phi = vec![0u32; a];
-            loop {
-                let code = alpha.images.iter().fold(0usize, |acc, &i| {
-                    acc * b_prime + beta.images[phi[i as usize] as usize] as usize
-                });
-                images.push(code as u32);
-                if !next_tuple(&mut phi, b) {
-                    break;
+            // `from > 0`, so `a = 0` or `b > 0`; and `b' = 0` only if `b = 0`,
+            // so `a = 0` and `A' = 0`. So `power` ends at `|B'|^{|A'|} = to`.
+            let mut weight = vec![0usize; a];
+            let mut power = 1usize;
+            for &j in alpha.images.iter().rev() {
+                weight[j as usize] += power;
+                power *= b_prime;
+            }
+            images.push(0u32);
+            for &w in &weight {
+                let terms: Vec<u32> = beta
+                    .images
+                    .iter()
+                    .map(|&y| (y as usize * w) as u32)
+                    .collect();
+                let len = images.len();
+                images.resize(len * b, 0);
+                for x in (0..len).rev() {
+                    let base = images[x];
+                    for (slot, &term) in images[x * b..(x + 1) * b].iter_mut().zip(&terms) {
+                        *slot = base + term;
+                    }
                 }
             }
         }
@@ -1384,5 +1407,286 @@ impl HasSubobjectClassifier for FinSets {
         }
         let embedding = embedding.finish();
         Ok(FinMap::raw(embedding.len(), chi.source, embedding))
+    }
+}
+
+/// Limits of finite diagrams, computed directly (see the impl of
+/// [`HasFiniteLimits`] below for the derivation they replace).
+mod diagram_limits {
+    use super::*;
+    use crate::diagrams::{DiagramOf, HasFiniteLimits};
+
+    /// An edge `(s, D_e, t)` of a diagram.
+    type Edge<'a> = (usize, &'a FinMap, usize);
+
+    /// The tuples `x ∈ Π_v D_v` (with `D_v = 0..objects[v]`) such that
+    /// `D_e(x_s) = x_t` for every edge `(s, D_e, t)`, in lexicographic order
+    /// (the first vertex most significant), one column per vertex.
+    ///
+    /// The vertices are taken in order, and the prefixes `(x_0, …, x_v)`
+    /// that satisfy the edges among the vertices `0..=v` are kept in
+    /// lexicographic order: each prefix kept at `v − 1` is extended by the
+    /// values of `x_v` in increasing order, which keeps the order. The
+    /// values tried are `D_e(x_s)` alone for an edge `e: s → v` from an
+    /// earlier vertex (that edge then holds by construction); otherwise the
+    /// preimage of `x_t` under `D_e` for an edge `e: v → t` into an earlier
+    /// vertex (listed by a counting sort of `D_e`, increasing); otherwise
+    /// all of `D_v`. The other edges among `0..=v` that end at `v` are
+    /// checked. A prefix kept is a distinct tuple of `Π_{u≤v} D_u`, so
+    /// there are at most `|Π_v D_v|` of them, which the caller bounds by
+    /// `u32::MAX`.
+    pub(super) fn compatible_tuples(objects: &[usize], edges: &[Edge<'_>]) -> Vec<Vec<u32>> {
+        let mut columns: Vec<Vec<u32>> = Vec::with_capacity(objects.len());
+        let mut rows = 1usize;
+        for (v, &size) in objects.iter().enumerate() {
+            let at_v: Vec<Edge<'_>> = edges
+                .iter()
+                .copied()
+                .filter(|&(s, _, t)| s.max(t) == v)
+                .collect();
+            let forcing = at_v.iter().position(|&(s, _, t)| t == v && s < v);
+            let preimage = match forcing {
+                Some(_) => None,
+                None => at_v.iter().position(|&(s, _, t)| s == v && t < v),
+            };
+            let chosen = forcing.or(preimage);
+            let checks: Vec<Edge<'_>> = at_v
+                .iter()
+                .enumerate()
+                .filter(|&(i, _)| Some(i) != chosen)
+                .map(|(_, &e)| e)
+                .collect();
+            if rows == 0 {
+                columns.push(Vec::new());
+                continue;
+            }
+            let holds = |columns: &[Vec<u32>], r: usize, x: u32| {
+                checks.iter().all(|&(s, f, t)| {
+                    let at = |u: usize| if u == v { x } else { columns[u][r] };
+                    f.images[at(s) as usize] == at(t)
+                })
+            };
+            // The rows kept: the row of `v − 1` each extends, and its value
+            // at `v`.
+            let (mut parent, mut value) = (Vec::new(), Vec::new());
+            if let Some(i) = forcing {
+                let (s, f, _) = at_v[i];
+                let column: Vec<u32> = columns[s].iter().map(|&x| f.images[x as usize]).collect();
+                if checks.is_empty() {
+                    columns.push(column);
+                    continue;
+                }
+                for (r, &x) in column.iter().enumerate() {
+                    if holds(&columns, r, x) {
+                        parent.push(r as u32);
+                        value.push(x);
+                    }
+                }
+            } else if let Some(i) = preimage {
+                let (_, f, t) = at_v[i];
+                let (start, items) = group_by_slot(&f.images, objects[t]);
+                for r in 0..rows {
+                    let y = columns[t][r] as usize;
+                    for &x in &items[start[y] as usize..start[y + 1] as usize] {
+                        if holds(&columns, r, x) {
+                            parent.push(r as u32);
+                            value.push(x);
+                        }
+                    }
+                }
+            } else if checks.is_empty() {
+                // Every row followed by every value: nothing is dropped.
+                let all: Vec<u32> = (0..size as u32).collect();
+                for column in &mut columns {
+                    let mut longer = Vec::with_capacity(rows * size);
+                    push_pattern(&mut longer, column, size, 1);
+                    *column = longer;
+                }
+                let mut column = Vec::with_capacity(rows * size);
+                push_pattern(&mut column, &all, 1, rows);
+                columns.push(column);
+                rows *= size;
+                continue;
+            } else {
+                for r in 0..rows {
+                    for x in 0..size as u32 {
+                        if holds(&columns, r, x) {
+                            parent.push(r as u32);
+                            value.push(x);
+                        }
+                    }
+                }
+            }
+            // Unless every row was kept once, in order (`parent` the
+            // identity), the earlier columns follow the kept rows.
+            if parent.len() != rows || parent.iter().enumerate().any(|(i, &r)| r as usize != i) {
+                for column in &mut columns {
+                    *column = parent.iter().map(|&r| column[r as usize]).collect();
+                }
+            }
+            rows = parent.len();
+            columns.push(value);
+        }
+        columns
+    }
+
+    /// The edges of a diagram, by reference.
+    fn edges(diagram: &DiagramOf<FinSets>) -> Vec<Edge<'_>> {
+        diagram
+            .morphisms()
+            .iter()
+            .map(|(s, f, t)| (*s, f, *t))
+            .collect()
+    }
+
+    /// `|P| = |Π_v D_v|`, with the errors of the derivation:
+    /// [`Error::TooLarge`] if `P` or `Q = Π_e D_{t(e)}` would not fit. The
+    /// direct computation needs only `P`, but `Q` is checked too (its size
+    /// only, in `O(|E|)`), so that the errors are those of the derivation.
+    fn product_sizes(diagram: &DiagramOf<FinSets>) -> Result<usize> {
+        let objects = diagram.objects();
+        let product = product_size(objects)?;
+        let targets: Vec<usize> = diagram
+            .morphisms()
+            .iter()
+            .map(|(_, _, t)| objects[*t])
+            .collect();
+        product_size(&targets)?;
+        Ok(product)
+    }
+
+    /// The code `Σ_v x_v · Π_{u>v} |D_u|` in `Π_v D_v` of each of `rows`
+    /// rows given by columns (Horner's rule, a column at a time; every
+    /// partial value is the code of a tuple of the first objects, so it
+    /// fits in `u32` when the product does).
+    fn codes(objects: &[usize], columns: &[&[u32]], rows: usize) -> Vec<u32> {
+        let mut out = vec![0u32; rows];
+        for (column, &size) in columns.iter().zip(objects) {
+            for (code, &x) in out.iter_mut().zip(*column) {
+                *code = *code * size as u32 + x;
+            }
+        }
+        out
+    }
+
+    /// Computed directly: the tuples of the product `P = Π_v D_v` that
+    /// satisfy the equations, in lexicographic order, coordinate `v` the
+    /// leg to `D_v`. The derivation from products and equalizers (the
+    /// default, see [`crate::diagrams`]) gives the same cone, element for
+    /// element. It is the equalizer of `s, d: P → Q`, whose elements are
+    /// the codes `x` in `P` with `s(x) = d(x)`, in increasing order. Now
+    /// `s(x)` and `d(x)` are the codes in `Q` of the tuples `(x_{t(e)})_e`
+    /// and `(D_e(x_{s(e)}))_e`, equal iff the tuples are (the numbering of
+    /// `Q` is a bijection), that is iff `x` satisfies every edge;
+    /// increasing codes in `P` are the lexicographic order of the tuples;
+    /// and the leg `ι ; π_v` takes each element to its coordinate `v`.
+    ///
+    /// The tuples are found vertex by vertex: the prefixes `(x_0, …, x_v)`
+    /// that satisfy the edges among the first vertices, each extended by
+    /// the values of `x_v` in increasing order (which keeps the
+    /// lexicographic order): the image of an earlier coordinate under an
+    /// edge into `v`, else the preimage of an earlier coordinate under an
+    /// edge out of `v`, else all of `D_v`, and the other edges checked.
+    impl HasFiniteLimits for FinSets {
+        /// The limit, directly (see the impl). [`Error::TooLarge`] when the
+        /// derivation fails so: if the product `Π_v D_v` or the product
+        /// `Π_e D_{t(e)}` of the targets of the edges would not fit. The
+        /// time is that of the prefixes kept (at most the product, and
+        /// usually far fewer), instead of `|Π_v D_v|` times the number of
+        /// vertices and edges.
+        fn limit(&self, diagram: &DiagramOf<Self>) -> Result<ConeOf<Self>> {
+            let objects = diagram.objects();
+            if diagram.morphisms().is_empty() {
+                return self.direct_product(objects);
+            }
+            product_sizes(diagram)?;
+            let columns = compatible_tuples(objects, &edges(diagram));
+            let vertex = columns.first().map_or(1, Vec::len);
+            let legs = columns
+                .into_iter()
+                .zip(objects)
+                .map(|(images, &size)| FinMap::raw(vertex, size, images))
+                .collect();
+            Ok(Cone { vertex, legs })
+        }
+        /// The element of the limit with the tuple `(tau_v(x))_v`, for
+        /// each `x`: its code in `Π_v D_v`, found among the codes of the
+        /// limit's tuples (increasing, as [`HasFiniteLimits::limit`] lists
+        /// them) by binary search, or by rank in a bit set over the product
+        /// when that is cheaper. That is the derived universal morphism (the
+        /// preimage of `⟨tau_v⟩` under the embedding `⟨λ_v⟩` into the
+        /// product), without the products.
+        ///
+        /// [`Error::NotACone`] unless `tau` is a cone from `test`, then
+        /// [`Error::TooLarge`] as for [`HasFiniteLimits::limit`]. Of
+        /// `limit`, [`Error::WrongLength`] unless it has one leg per object,
+        /// and [`Error::NotWellDefined`] unless its legs go from its vertex
+        /// to the objects, its tuples are increasing, and the tuple of every
+        /// element of `test` is among them (all hold for the limit computed
+        /// here; the derivation instead panicked in debug builds on tuples
+        /// out of order, and answered wrongly in release builds). Without
+        /// edges, the universal morphism into the product.
+        fn universal_morphism_into_limit(
+            &self,
+            diagram: &DiagramOf<Self>,
+            limit: &ConeOf<Self>,
+            &test: &usize,
+            tau: &[FinMap],
+        ) -> Result<FinMap> {
+            if !diagram.is_cone(self, tau) || tau.first().is_some_and(|t| t.source != test) {
+                return Err(Error::NotACone);
+            }
+            let objects = diagram.objects();
+            if diagram.morphisms().is_empty() {
+                return self.universal_morphism_into_direct_product(limit, &test, tau);
+            }
+            let product = product_sizes(diagram)?;
+            check_len("legs of the limit cone", objects.len(), limit.legs.len())?;
+            let vertex = limit.vertex;
+            let not_a_limit = Error::NotWellDefined("limit cone");
+            if limit
+                .legs
+                .iter()
+                .zip(objects)
+                .any(|(l, &size)| l.source != vertex || l.range != size)
+            {
+                return Err(not_a_limit);
+            }
+            let legs: Vec<&[u32]> = limit.legs.iter().map(|l| &l.images[..]).collect();
+            let embedding = codes(objects, &legs, vertex);
+            if embedding.windows(2).any(|w| w[0] >= w[1]) {
+                return Err(not_a_limit);
+            }
+            let tau: Vec<&[u32]> = tau.iter().map(|t| &t.images[..]).collect();
+            let wanted = codes(objects, &tau, test);
+            let images = if index_is_cheaper(test, vertex, vertex + product / 64) {
+                let mut members = BitSet::new(product);
+                for &x in &embedding {
+                    members.insert(x);
+                }
+                let below = members.word_ranks();
+                wanted
+                    .iter()
+                    .map(|&x| {
+                        if members.contains(x) {
+                            Ok(members.rank(&below, x))
+                        } else {
+                            Err(not_a_limit.clone())
+                        }
+                    })
+                    .collect::<Result<Vec<_>>>()?
+            } else {
+                wanted
+                    .iter()
+                    .map(|x| {
+                        embedding
+                            .binary_search(x)
+                            .map(|j| j as u32)
+                            .map_err(|_| not_a_limit.clone())
+                    })
+                    .collect::<Result<Vec<_>>>()?
+            };
+            Ok(FinMap::raw(test, vertex, images))
+        }
     }
 }

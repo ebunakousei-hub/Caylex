@@ -19,13 +19,25 @@
 //! So they are the morphisms through the equalizer `ι: L → P` of `s` and
 //! `d`, and `L` with legs `ι ; π_v` is the limit. Without edges, the limit
 //! is the product itself. The universal morphism recovers `ι` from the legs
-//! as `⟨λ_v⟩` (so it accepts any limit cone, not only the one computed
-//! here). Colimits are the dual: the coequalizer of `⟨ι_{s(e)}⟩` and
-//! `⟨D_e ; ι_{t(e)}⟩: ∐_e D_{s(e)} → ∐_v D_v`.
+//! as `⟨λ_v⟩`, so it needs the limit cone only, not the products and the
+//! equalizer it came from. It takes the cone the category's equalizer
+//! takes as `ι`: for matrices any limit cone (the kernel lift solves for
+//! the factorization), for finite sets and `C`-sets the one computed here
+//! (their equalizers list their elements in increasing order, and so does
+//! `⟨λ_v⟩` only for that cone), as for every universal morphism of this
+//! crate (CAP's `…WithGiven…` operations). Colimits are the dual: the
+//! coequalizer of `⟨ι_{s(e)}⟩` and `⟨D_e ; ι_{t(e)}⟩: ∐_e D_{s(e)} → ∐_v
+//! D_v`.
+//!
+//! [`crate::FinSets`] computes its limits directly instead, as the tuples
+//! of the product that satisfy the equations, in the same numbering (the
+//! same cone, element for element, without `Q`; see its impl of
+//! [`HasFiniteLimits`]).
 use crate::category::{Category, Opposite};
 use crate::error::{Error, Result};
 use crate::limits::{
-    Cone, ConeOf, HasCoequalizers, HasCoproducts, HasDirectProducts, HasEqualizers,
+    Cone, ConeOf, HasCoequalizers, HasCoproducts, HasDirectProducts, HasEqualizers, Side,
+    single_leg,
 };
 
 /// A finite diagram: objects, and morphisms `(s, D_e, t)` from `objects[s]`
@@ -40,13 +52,17 @@ pub struct Diagram<O, M> {
 pub type DiagramOf<C> = Diagram<<C as Category>::Object, <C as Category>::Morphism>;
 
 impl<O: Clone + PartialEq, M: Clone> Diagram<O, M> {
-    /// [`Error::OutOfRange`] for an edge with an end that is not a vertex,
-    /// [`Error::NotADiagram`] for a morphism that does not go from the
-    /// object of its source to that of its target.
+    /// [`Error::NotWellDefined`] for an object or a morphism that is not
+    /// well defined in `c`, [`Error::OutOfRange`] for an edge with an end
+    /// that is not a vertex, [`Error::NotADiagram`] for a morphism that
+    /// does not go from the object of its source to that of its target.
     pub fn new<C>(c: &C, objects: Vec<O>, morphisms: Vec<(usize, M, usize)>) -> Result<Self>
     where
         C: Category<Object = O, Morphism = M> + ?Sized,
     {
+        if !objects.iter().all(|a| c.is_well_defined_object(a)) {
+            return Err(Error::NotWellDefined("object of a diagram"));
+        }
         for (s, f, t) in &morphisms {
             for &end in [s, t] {
                 if end >= objects.len() {
@@ -55,6 +71,9 @@ impl<O: Clone + PartialEq, M: Clone> Diagram<O, M> {
                         index: end,
                     });
                 }
+            }
+            if !c.is_well_defined_morphism(f) {
+                return Err(Error::NotWellDefined("morphism of a diagram"));
             }
             if c.source(f) != objects[*s] || c.range(f) != objects[*t] {
                 return Err(Error::NotADiagram);
@@ -80,52 +99,50 @@ impl<O: Clone + PartialEq, M: Clone> Diagram<O, M> {
         }
     }
     /// Whether `family` is a cone: one leg per object, out of one object,
-    /// to the objects, with `λ_s ; D_e = λ_t` for every edge.
+    /// to the objects, with `λ_s ; D_e = λ_t` for every edge. The legs are
+    /// taken to be well defined, as `source` and `range` take them (see
+    /// [`crate::limits`]).
     pub fn is_cone<C>(&self, c: &C, family: &[M]) -> bool
     where
         C: Category<Object = O, Morphism = M> + ?Sized,
     {
-        if family.len() != self.objects.len() {
-            return false;
-        }
-        if let Some(first) = family.first() {
-            let t = c.source(first);
-            if family
-                .iter()
-                .zip(&self.objects)
-                .any(|(l, d)| c.source(l) != t || c.range(l) != *d)
-            {
-                return false;
-            }
-        }
-        self.morphisms.iter().all(|(s, f, t)| {
-            c.pre_compose(&family[*s], f)
-                .is_ok_and(|g| c.is_equal_for_morphisms(&g, &family[*t]))
-        })
+        self.is_family(c, family, Side::Out)
+            && self.morphisms.iter().all(|(s, f, t)| {
+                c.pre_compose(&family[*s], f)
+                    .is_ok_and(|g| c.is_equal_for_morphisms(&g, &family[*t]))
+            })
     }
     /// Whether `family` is a cocone: one leg per object, into one object,
-    /// from the objects, with `D_e ; λ_t = λ_s` for every edge.
+    /// from the objects, with `D_e ; λ_t = λ_s` for every edge (the legs
+    /// taken to be well defined).
     pub fn is_cocone<C>(&self, c: &C, family: &[M]) -> bool
     where
         C: Category<Object = O, Morphism = M> + ?Sized,
     {
-        if family.len() != self.objects.len() {
-            return false;
-        }
-        if let Some(first) = family.first() {
-            let t = c.range(first);
-            if family
-                .iter()
-                .zip(&self.objects)
-                .any(|(l, d)| c.range(l) != t || c.source(l) != *d)
-            {
-                return false;
-            }
-        }
-        self.morphisms.iter().all(|(s, f, t)| {
-            c.pre_compose(f, &family[*t])
-                .is_ok_and(|g| c.is_equal_for_morphisms(&g, &family[*s]))
-        })
+        self.is_family(c, family, Side::In)
+            && self.morphisms.iter().all(|(s, f, t)| {
+                c.pre_compose(f, &family[*t])
+                    .is_ok_and(|g| c.is_equal_for_morphisms(&g, &family[*s]))
+            })
+    }
+    /// Whether `family` has one leg per object, between one object (the
+    /// vertex) and the objects, out of the vertex or into it.
+    fn is_family<C>(&self, c: &C, family: &[M], side: Side) -> bool
+    where
+        C: Category<Object = O, Morphism = M> + ?Sized,
+    {
+        let ends = |l: &M| match side {
+            Side::Out => (c.source(l), c.range(l)),
+            Side::In => (c.range(l), c.source(l)),
+        };
+        family.len() == self.objects.len()
+            && family.first().is_none_or(|first| {
+                let vertex = ends(first).0;
+                family.iter().zip(&self.objects).all(|(l, d)| {
+                    let (from, to) = ends(l);
+                    from == vertex && to == *d
+                })
+            })
     }
 }
 
@@ -141,6 +158,7 @@ fn pieces<C: HasDirectProducts + ?Sized>(
     diagram: &DiagramOf<C>,
 ) -> Result<Pieces<C::Object, C::Morphism>> {
     let product = c.direct_product(&diagram.objects)?;
+    leg_per_object(&product, diagram)?;
     let targets: Vec<C::Object> = diagram
         .morphisms
         .iter()
@@ -165,6 +183,21 @@ fn pieces<C: HasDirectProducts + ?Sized>(
     })
 }
 
+/// [`Error::WrongLength`] unless the (co)product of the objects of the
+/// diagram, from the category, has a leg per object (so that indexing its
+/// legs by the vertices cannot panic).
+fn leg_per_object<O, M>(cone: &Cone<O, M>, diagram: &Diagram<O, M>) -> Result<()> {
+    if cone.legs.len() == diagram.objects.len() {
+        Ok(())
+    } else {
+        Err(Error::WrongLength {
+            what: "legs of the (co)product of the objects",
+            expected: diagram.objects.len(),
+            actual: cone.legs.len(),
+        })
+    }
+}
+
 /// The pieces of the derived colimit: the coproduct of the objects, and the
 /// two morphisms into it from the coproduct of the sources of the edges.
 fn copieces<C: HasCoproducts + ?Sized>(
@@ -172,6 +205,7 @@ fn copieces<C: HasCoproducts + ?Sized>(
     diagram: &DiagramOf<C>,
 ) -> Result<Pieces<C::Object, C::Morphism>> {
     let coproduct = c.coproduct(&diagram.objects)?;
+    leg_per_object(&coproduct, diagram)?;
     let sources: Vec<C::Object> = diagram
         .morphisms
         .iter()
@@ -207,7 +241,7 @@ pub trait HasFiniteLimits: HasDirectProducts + HasEqualizers {
         }
         let pieces = pieces(self, diagram)?;
         let equalizer = self.equalizer(&pieces.pair)?;
-        let iota = &equalizer.legs[0];
+        let iota = single_leg(&equalizer)?;
         let legs = pieces
             .product
             .legs
@@ -220,7 +254,9 @@ pub trait HasFiniteLimits: HasDirectProducts + HasEqualizers {
         })
     }
     /// For a cone `tau` from `test`, the unique `u: test → L` with `u ; λ_v =
-    /// tau_v` ([`Error::NotACone`] if `tau` is not a cone).
+    /// tau_v` ([`Error::NotACone`] if `tau` is not a cone from `test`).
+    /// `limit` is the cone [`HasFiniteLimits::limit`] computed (see the
+    /// module documentation for the cones the default takes).
     fn universal_morphism_into_limit(
         &self,
         diagram: &DiagramOf<Self>,
@@ -260,7 +296,7 @@ pub trait HasFiniteColimits: HasCoproducts + HasCoequalizers {
         }
         let pieces = copieces(self, diagram)?;
         let coequalizer = self.coequalizer(&pieces.pair)?;
-        let q = &coequalizer.legs[0];
+        let q = single_leg(&coequalizer)?;
         let legs = pieces
             .product
             .legs
@@ -273,7 +309,9 @@ pub trait HasFiniteColimits: HasCoproducts + HasCoequalizers {
         })
     }
     /// For a cocone `tau` into `test`, the unique `u: C → test` with `λ_v ;
-    /// u = tau_v` ([`Error::NotACone`] if `tau` is not a cocone).
+    /// u = tau_v` ([`Error::NotACone`] if `tau` is not a cocone into
+    /// `test`). `colimit` is the cocone [`HasFiniteColimits::colimit`]
+    /// computed.
     fn universal_morphism_from_colimit(
         &self,
         diagram: &DiagramOf<Self>,
@@ -304,7 +342,7 @@ pub trait HasFiniteColimits: HasCoproducts + HasCoequalizers {
 
 impl<C: HasCoproducts + HasCoequalizers> HasFiniteLimits for Opposite<C> {}
 impl<C: HasDirectProducts + HasEqualizers> HasFiniteColimits for Opposite<C> {}
-impl HasFiniteLimits for crate::FinSets {}
+// The limits of finite sets are computed directly, in `finsets.rs`.
 impl HasFiniteColimits for crate::FinSets {}
 impl HasFiniteLimits for crate::Copresheaves {}
 impl HasFiniteColimits for crate::Copresheaves {}

@@ -10,6 +10,17 @@
 //! ([`Error::NotACone`] otherwise). Colimits are cones with the legs
 //! pointing into the vertex (cocones).
 //!
+//! **Functoriality.** The `…_on_morphisms` and `…_functorial` operations
+//! (CAP's `…WithGiven…` forms) take the computed cones of their source and
+//! range too, and check what they read of them: one leg where one is due,
+//! one morphism per leg, and the ends of the morphisms. They take the
+//! morphisms and legs to be well defined, as `source`, `range` and
+//! `pre_compose` do: checking that would read each of them in full
+//! ([`Category::is_well_defined_morphism`] reads every image of a finite
+//! map, and the naturality squares of a natural map), which made them up
+//! to 4.5 times as slow when measured (finite sets; 2.4 times for
+//! `C`-sets, 1.6 to 1.9 times for direct sums of matrices).
+//!
 //! **Duality.** A limit in `C^op` is a colimit in `C`: a terminal object of
 //! `C^op` is an initial object of `C`, a product a coproduct, an equalizer a
 //! coequalizer, a fiber product a pushout (and conversely). So each
@@ -71,9 +82,12 @@ pub trait HasDirectProducts: Category {
     /// `range` the product cones of the `A_i` and of the `B_i`: the
     /// universal morphism of `(π_i ; f_i)` into `range`, so that `(f_i) ;
     /// π'_i = π_i ; f_i`. [`Error::WrongLength`] unless there is one
-    /// morphism per factor, [`Error::NotADiagram`] unless `f_i` goes from
-    /// the `i`-th factor of `source` to that of `range`. The default derives
-    /// it so; a category may compute it directly.
+    /// morphism per leg of each cone, [`Error::NotADiagram`] unless `f_i`
+    /// goes from the `i`-th factor of `source` to that of `range`; then the
+    /// errors of the universal morphism, which checks `range`. The
+    /// morphisms and the legs are taken to be well defined, as `source`,
+    /// `range` and `pre_compose` take them (see the module documentation).
+    /// The default derives it so; a category may compute it directly.
     fn direct_product_on_morphisms(
         &self,
         source: &ConeOf<Self>,
@@ -107,7 +121,8 @@ pub trait HasCoproducts: Category {
     /// `f_1 + … + f_k: ∐ A_i → ∐ B_i` for `f_i: A_i → B_i` (CAP's
     /// `CoproductOnMorphismsWithGivenCoproducts`), the universal morphism
     /// of `(f_i ; ι'_i)` out of `source`, so that `ι_i ; (f_i) = f_i ;
-    /// ι'_i`; errors as for [`HasDirectProducts::direct_product_on_morphisms`].
+    /// ι'_i`; errors as for [`HasDirectProducts::direct_product_on_morphisms`]
+    /// (`f_i` from the `i`-th cofactor of `source` to that of `range`).
     fn coproduct_on_morphisms(
         &self,
         source: &ConeOf<Self>,
@@ -142,16 +157,19 @@ pub trait HasEqualizers: Category {
     /// `EqualizerFunctorialWithGivenEqualizers`): the universal morphism of
     /// `e ; mu` into `E'`, so that `u ; e' = e ; mu`. It exists when `e ;
     /// mu` equalizes the `f'_i`, as when `f_i ; nu = mu ; f'_i` for some
-    /// `nu: B → B'`; otherwise [`Error::NotACone`].
-    /// [`Error::NotADiagram`] unless `mu` goes from `A` to `A'`.
+    /// `nu: B → B'`; otherwise [`Error::NotACone`]. [`Error::WrongLength`]
+    /// unless each cone has one leg, [`Error::NotADiagram`] unless `mu`
+    /// goes from `A = range(e)` to `A' = range(e')`. Of the families, only
+    /// the `f'_i` are read, by the universal morphism (which checks them
+    /// against `e'`); the equalizer of the `f_i` is given.
     fn equalizer_functorial(
         &self,
         source: (&[Self::Morphism], &ConeOf<Self>),
         mu: &Self::Morphism,
         range: (&[Self::Morphism], &ConeOf<Self>),
     ) -> Result<Self::Morphism> {
-        let e = single_leg(source.1)?;
-        if self.source(mu) != self.range(e) || self.range(mu) != self.range(single_leg(range.1)?) {
+        let (e, e2) = (single_leg(source.1)?, single_leg(range.1)?);
+        if self.source(mu) != self.range(e) || self.range(mu) != self.range(e2) {
             return Err(Error::NotADiagram);
         }
         self.universal_morphism_into_equalizer(range.0, range.1, &self.pre_compose(e, mu)?)
@@ -175,19 +193,20 @@ pub trait HasCoequalizers: Category {
     /// `f'_i: A' → B'` induced by `nu: B → B'` (CAP's
     /// `CoequalizerFunctorialWithGivenCoequalizers`): the universal
     /// morphism of `nu ; q'` out of `Q`, so that `q ; u = nu ; q'`; the dual
-    /// of [`HasEqualizers::equalizer_functorial`].
+    /// of [`HasEqualizers::equalizer_functorial`], with its errors
+    /// ([`Error::NotADiagram`] unless `nu` goes from `B = source(q)` to `B'
+    /// = source(q')`).
     fn coequalizer_functorial(
         &self,
         source: (&[Self::Morphism], &ConeOf<Self>),
         nu: &Self::Morphism,
         range: (&[Self::Morphism], &ConeOf<Self>),
     ) -> Result<Self::Morphism> {
-        let q = single_leg(range.1)?;
-        if self.range(nu) != self.source(q) || self.source(nu) != self.source(single_leg(source.1)?)
-        {
+        let (q, q2) = (single_leg(source.1)?, single_leg(range.1)?);
+        if self.source(nu) != self.source(q) || self.range(nu) != self.source(q2) {
             return Err(Error::NotADiagram);
         }
-        self.universal_morphism_from_coequalizer(source.0, source.1, &self.pre_compose(nu, q)?)
+        self.universal_morphism_from_coequalizer(source.0, source.1, &self.pre_compose(nu, q2)?)
     }
 }
 
@@ -210,7 +229,10 @@ pub trait HasFiberProducts: Category {
     /// morphism of `(p_i ; mu_i)` into `P'`, so that `u ; p'_i = p_i ;
     /// mu_i`. It exists when the `p_i ; mu_i ; f'_i` agree, as when `f_i ;
     /// nu = mu_i ; f'_i` for some `nu: B → B'`; otherwise
-    /// [`Error::NotACone`].
+    /// [`Error::NotACone`]. The other errors are those of
+    /// [`HasDirectProducts::direct_product_on_morphisms`] (`mu_i` from the
+    /// range of `p_i` to that of `p'_i`), then those of the universal
+    /// morphism (which checks the cospan `f'_i` against `range.1`).
     fn fiber_product_functorial(
         &self,
         source: (&[Self::Morphism], &ConeOf<Self>),
@@ -246,7 +268,8 @@ pub trait HasPushouts: Category {
     /// `f'_i: A' → B'_i` induced by `nu_i: B_i → B'_i` (CAP's
     /// `PushoutFunctorialWithGivenPushouts`): the universal morphism of
     /// `(nu_i ; ι'_i)` out of `Q`; the dual of
-    /// [`HasFiberProducts::fiber_product_functorial`].
+    /// [`HasFiberProducts::fiber_product_functorial`], with its errors
+    /// (`nu_i` from the source of `ι_i` to that of `ι'_i`).
     fn pushout_functorial(
         &self,
         source: (&[Self::Morphism], &ConeOf<Self>),
@@ -279,11 +302,31 @@ pub(crate) enum Side {
     In,
 }
 
-/// The checks of the `…_on_morphisms` and `…_functorial` operations: one
-/// morphism per leg ([`Error::WrongLength`]), the `i`-th going from the
-/// `i`-th end of the source cone to that of the range cone
-/// ([`Error::NotADiagram`]); the ends are the ranges of the legs for
-/// limits, their sources for colimits.
+/// [`Error::NotWellDefined`] unless every morphism is well defined: the
+/// first check of an operation that calls `source`, `range` and
+/// `pre_compose` on what it is given (those of [`crate::FiniteCategory`]
+/// index its tables), where the check is cheap next to the operation (not
+/// in the `…_on_morphisms` and `…_functorial` operations, see the module
+/// documentation).
+pub(crate) fn defined<'a, C, I>(c: &C, morphisms: I) -> Result<()>
+where
+    C: Category + ?Sized,
+    C::Morphism: 'a,
+    I: IntoIterator<Item = &'a C::Morphism>,
+{
+    if morphisms.into_iter().all(|f| c.is_well_defined_morphism(f)) {
+        Ok(())
+    } else {
+        Err(Error::NotWellDefined("morphism"))
+    }
+}
+
+/// The checks of the `…_on_morphisms` and `…_functorial` operations of
+/// families: one morphism per leg of each cone ([`Error::WrongLength`]),
+/// the `i`-th going from the `i`-th end of the source cone to that of the
+/// range cone ([`Error::NotADiagram`]); the ends are the ranges of the legs
+/// for limits, their sources for colimits. The morphisms are taken to be
+/// well defined, as by `source` and `range` (see [`defined`]).
 pub(crate) fn check_on_morphisms<C: Category + ?Sized>(
     c: &C,
     source: &[C::Morphism],
@@ -291,14 +334,19 @@ pub(crate) fn check_on_morphisms<C: Category + ?Sized>(
     range: &[C::Morphism],
     side: Side,
 ) -> Result<()> {
-    for (what, legs) in [("morphisms", source), ("range legs", range)] {
-        if legs.len() != morphisms.len() {
-            return Err(Error::WrongLength {
-                what,
-                expected: legs.len(),
-                actual: morphisms.len(),
-            });
-        }
+    if source.len() != morphisms.len() {
+        return Err(Error::WrongLength {
+            what: "morphisms (one per leg of the source cone)",
+            expected: source.len(),
+            actual: morphisms.len(),
+        });
+    }
+    if range.len() != morphisms.len() {
+        return Err(Error::WrongLength {
+            what: "legs of the range cone (one per morphism)",
+            expected: morphisms.len(),
+            actual: range.len(),
+        });
     }
     let end = |l: &C::Morphism| match side {
         Side::Out => c.range(l),
@@ -315,7 +363,8 @@ pub(crate) fn check_on_morphisms<C: Category + ?Sized>(
     Ok(())
 }
 
-/// The only leg of an (co)equalizer or (co)kernel cone.
+/// The only leg of an (co)equalizer or (co)kernel cone
+/// ([`Error::WrongLength`] for any other number of legs).
 pub(crate) fn single_leg<O, M>(cone: &Cone<O, M>) -> Result<&M> {
     match cone.legs.as_slice() {
         [leg] => Ok(leg),

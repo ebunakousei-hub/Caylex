@@ -6,7 +6,7 @@
 //! `ClassifyingMorphismOfSubobject`/`SubobjectOfClassifyingMorphism`).
 use crate::category::Category;
 use crate::error::Result;
-use crate::limits::{ConeOf, HasDirectProducts, HasTerminalObject};
+use crate::limits::{ConeOf, HasDirectProducts, HasTerminalObject, defined};
 
 /// The factorization `f = coastriction ; embedding` through the image of
 /// `f`, with `embedding` a monomorphism.
@@ -72,13 +72,17 @@ pub trait CartesianClosed: HasDirectProducts {
     /// `beta^alpha: B^A → B'^{A'}` for `alpha: A' → A` and `beta: B → B'`,
     /// `φ ↦ alpha ; φ ; beta` (CAP's `ExponentialOnMorphisms`; contravariant
     /// in the exponent): the transpose of `B^A × A' --id × alpha--> B^A × A
-    /// --ev--> B --beta--> B'`. The default derives it so; a category may
+    /// --ev--> B --beta--> B'`. [`crate::Error::NotWellDefined`] unless `alpha`
+    /// and `beta` are well defined; otherwise any two morphisms have one
+    /// (the errors are those of the exponentials, products and λ, such as
+    /// [`crate::Error::TooLarge`]). The default derives it so; a category may
     /// compute it directly.
     fn exponential_on_morphisms(
         &self,
         alpha: &Self::Morphism,
         beta: &Self::Morphism,
     ) -> Result<Self::Morphism> {
+        defined(self, [alpha, beta])?;
         let (a_prime, a) = (self.source(alpha), self.range(alpha));
         let (b, b_prime) = (self.source(beta), self.range(beta));
         let exp = self.exponential(&a, &b)?;
