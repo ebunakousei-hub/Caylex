@@ -1,0 +1,20 @@
+[package]
+name = "caylex-cap"
+description = "Computable categories in the style of CAP: categories given by their basic operations, universal constructions with their universal morphisms, derivations, and instances (finite sets, C-sets, finite categories)"
+readme = "../README.md"
+categories.workspace = true
+keywords.workspace = true
+authors.workspace = true
+license.workspace = true
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Depends on the category layer; nothing in `crates/` depends on this crate
+# (see category/README.md).
+[dependencies]
+caylex-fincat = { path = "../caylex-fincat" }
+
+[lints]
+workspace = true

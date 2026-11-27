@@ -88,6 +88,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "caylex-cap"
+version = "7.0.0"
+dependencies = [
+ "caylex-fincat",
+]
+
+[[package]]
 name = "caylex-cli"
 version = "7.0.0"
 dependencies = [
