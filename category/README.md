@@ -13,6 +13,7 @@
 5. **検査を通った値だけを作れる型。**
    - スキーマや C-set のように公理や等式を満たすべき値は、検査する構築子（`SchemaBuilder::build`、`ValidatedCSet::new`）からしか作れないようにする。
    - 計算結果の同型写像は、返す前に定義どおりに検算する。
+   - 例外は、公理が証明で成り立つ内部の構成（充満部分圏、要素の圏、前順序など）である。release ビルドでは公理の再検査を省き、debug ビルドではすべて検査する。どの構成がそうか、その証明とともに [`docs/optimization-2026-11-27.md`](docs/optimization-2026-11-27.md) §2.2 に記す。
 
 ワークスペースは共有している（`Cargo.toml` の `members = ["crates/*", "category/caylex-*"]`）。fmt、clippy、テストは一括で回る。
 
