@@ -87,8 +87,11 @@ impl<C: Category> Category for Opposite<C> {
 /// ([`crate::check`]) and limits of finite categories be found by search
 /// ([`crate::search`]).
 pub trait FiniteHomSets: Category {
-    /// Every morphism `a → b`, in a fixed order; [`Error::LimitExceeded`]
-    /// if there are more than `limit`.
+    /// Every morphism `a → b`, each once, in an order that is the same at
+    /// every call; [`Error::LimitExceeded`] if there are more than
+    /// `limit`. Counting a hom-set by its listing, and finding a morphism's
+    /// position in it (as [`crate::functor::instances::Representable`]
+    /// does, wherever its search starts), rely on both.
     fn morphisms(
         &self,
         a: &Self::Object,
