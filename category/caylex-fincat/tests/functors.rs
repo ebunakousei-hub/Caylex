@@ -107,14 +107,8 @@ fn functor_laws_and_rejections() {
         g.then(g.then(t, x).unwrap(), t).unwrap()
     };
     let images: Vec<u32> = generators.iter().map(|&s| conj(s)).collect();
-    let f = FinFunctor::extend(
-        Arc::clone(&g),
-        Arc::clone(&g),
-        vec![0],
-        &generators,
-        &images,
-    )
-    .unwrap();
+    let f =
+        FinFunctor::extend(Arc::clone(&g), Arc::clone(&g), vec![0], generators, &images).unwrap();
     assert!(f.is_isomorphism() && f.is_equivalence().unwrap());
     assert_eq!(
         f.then(&f).unwrap(),
@@ -227,7 +221,7 @@ fn transformations() {
         Arc::clone(&g),
         Arc::clone(&g),
         vec![0],
-        &generators,
+        generators,
         &generators.iter().map(|&s| conj(s)).collect::<Vec<_>>(),
     )
     .unwrap();
@@ -384,7 +378,7 @@ fn random_on(c: &Arc<ValidatedFinCat>, rng: &mut Rng) -> Copresheaf {
         .iter()
         .map(|&s| rng.map(sizes[c.dom(s) as usize], sizes[c.cod(s) as usize]))
         .collect();
-    Copresheaf::extend(Arc::clone(c), sizes, &gens, maps).unwrap()
+    Copresheaf::extend(Arc::clone(c), sizes, gens, maps).unwrap()
 }
 
 /// Along the inclusion `B C2 → B S3`, `Σ` is induction (`|Σ X| = 3 |X|`) and

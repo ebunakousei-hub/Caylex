@@ -22,8 +22,8 @@
 |---|---|---|
 | [`docs/architecture.md`](docs/architecture.md) | 設計（帰着の数学、クレート構成、証明書、ロードマップ） | 2026-11-26 の改訂案 |
 | [`caylex-cset/`](caylex-cset) | C 固定の（属性つき）C-set の同型、自己同型群、正準形 | Phase 1 の核を実装（2026-11-27、[記録](docs/phase1-2026-11-27.md)） |
-| [`caylex-fincat/`](caylex-fincat) | 合成表を持つ有限圏、Aut(C)、正準形、骨格による同値判定。置換群の `BG` と、そこから出る関手（`G`-集合を含む）を射の列挙なしに扱う | Phase 1b を実装（2026-11-27、[記録](docs/phase1b-2026-11-27.md)）。格納・検証・Aut(C) を再設計し、`BG` を追加（同日、[記録](docs/performance-2026-11-27.md)）。三項構造の細分化器、分岐セルの選択、`Aut(BG)` と `BG ≅ BH` をエンジン側に実装（同日、[記録](../docs/autgroup-2026-11-27.md)） |
-| `caylex-fpcat/` | 有限表示圏、語の問題、Kan 拡張 | 未着手（Phase 2〜3） |
+| [`caylex-fincat/`](caylex-fincat) | 合成表を持つ有限圏、Aut(C)、正準形、骨格による同値判定。置換群の `BG` と、そこから出る関手（`G`-集合を含む）を射の列挙なしに扱う | Phase 1b を実装（2026-11-27、[記録](docs/phase1b-2026-11-27.md)）。格納・検証・Aut(C) を再設計し、`BG` を追加（同日、[記録](docs/performance-2026-11-27.md)）。三項構造の細分化器、分岐セルの選択、`Aut(BG)` と `BG ≅ BH` をエンジン側に実装（同日、[記録](../docs/autgroup-2026-11-27.md)）。関手、自然変換、copresheaf、`Δ`・`Σ`・`Π` の移送、要素の圏、同値性の判定を追加し、生成系を既約な射から選ぶようにした（同日、[記録](docs/functors-2026-11-27.md)） |
+| [`caylex-fpcat/`](caylex-fpcat) | 有限表示圏（無限でもよい）：Knuth–Bendix 完備化による語の問題と合流の証明書、hom 集合の大きさ（無限の判定を含む）、Todd–Coxeter による列挙、表示の間の関手、`Δ` と `Σ` の移送 | Phase 2〜3 の核を実装（2026-11-27、[記録](docs/functors-2026-11-27.md)）。`Π`、停止しない表示の扱い、外部実装との照合は残る |
 | `caylex-homsearch/` | C-set 準同型の制約充足 | 未着手（Phase 4） |
 
 進捗と検証の記録は [`docs/`](docs) に置く。

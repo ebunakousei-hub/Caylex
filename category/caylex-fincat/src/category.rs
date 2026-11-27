@@ -65,6 +65,12 @@ pub struct ValidatedFinCat {
     /// Start of the row of each morphism in `table`.
     row: Vec<usize>,
     table: Vec<u32>,
+    /// [`ValidatedFinCat::generating_set`], in the order chosen, and the
+    /// same set by domain: `generators_leaving(c)` is
+    /// `by_domain[by_domain_starts[c]..by_domain_starts[c + 1]]`.
+    generators: Vec<u32>,
+    by_domain: Vec<u32>,
+    by_domain_starts: Vec<usize>,
 }
 
 /// The shape of a category before its composites are known: endpoints,
@@ -159,7 +165,7 @@ impl Shape {
                 table.push(h);
             }
         }
-        let category = ValidatedFinCat {
+        let mut category = ValidatedFinCat {
             objects: o,
             dom: self.dom,
             cod: self.cod,
@@ -169,7 +175,22 @@ impl Shape {
             slot,
             row,
             table,
+            generators: Vec::new(),
+            by_domain: Vec::new(),
+            by_domain_starts: Vec::new(),
         };
+        category.generators = category.choose_generators();
+        let mut by_domain_starts = vec![0usize; o + 1];
+        for &g in &category.generators {
+            by_domain_starts[category.dom[g as usize] as usize + 1] += 1;
+        }
+        for c in 0..o {
+            by_domain_starts[c + 1] += by_domain_starts[c];
+        }
+        let mut by_domain = category.generators.clone();
+        by_domain.sort_unstable_by_key(|&g| (category.dom[g as usize], g));
+        category.by_domain = by_domain;
+        category.by_domain_starts = by_domain_starts;
         Ok(category)
     }
 }
@@ -342,9 +363,9 @@ impl ValidatedFinCat {
     /// Associativity by Light's test (see the module documentation),
     /// assuming endpoints and identity laws.
     fn check_associativity(&self) -> Result<()> {
-        // Light's test pays for a generating set (`O(m · |S|)`) before it
-        // checks anything; when all middle morphisms together cost little
-        // more than one pass over the table, they are checked directly.
+        // Light's test costs `Σ_{s∈S} |in(dom s)| · |out(cod s)|`; when all
+        // middle morphisms together cost little more than one pass over the
+        // table, they are checked directly.
         let m = self.morphism_count();
         let triples = (0..m as u32).fold(0usize, |sum, g| {
             sum.saturating_add(
@@ -353,10 +374,10 @@ impl ValidatedFinCat {
                     .saturating_mul(self.leaving(self.cod(g)).len()),
             )
         });
-        let middles = if triples <= 8 * (self.composable_pairs() + m) {
+        let middles: Vec<u32> = if triples <= 8 * (self.composable_pairs() + m) {
             (0..m as u32).filter(|&g| !self.is_identity(g)).collect()
         } else {
-            self.generating_set()
+            self.generating_set().to_vec()
         };
         for s in middles {
             let (a, b) = (self.dom(s), self.cod(s));
@@ -380,67 +401,103 @@ impl ValidatedFinCat {
     }
 
     /// A set `S` of non-identity morphisms such that every non-identity
-    /// morphism is a composite `s₁ ; … ; s_k` of elements of `S`, chosen
-    /// greedily in increasing order: a morphism joins `S` exactly when it is
-    /// not a composite of the earlier ones. Words are built by composing on
-    /// the right with generators, so the closure is reached after
-    /// `O(m · |S|)` compositions.
+    /// morphism is a composite `s₁ ; … ; s_k` of elements of `S`, fixed at
+    /// construction. It is chosen in two passes, in increasing order within
+    /// each: first every *irreducible* morphism (a non-identity that is not
+    /// a composite of two non-identities), then every morphism that is not a
+    /// composite of the members chosen before it. So no member is a
+    /// composite of the earlier ones.
     ///
-    /// `S` contains every irreducible morphism (one that is not a composite
-    /// of two non-identity morphisms). For a group of order `n`,
-    /// `|S| ≤ log₂ n`: in a finite group the composites of `S` form the
-    /// subgroup `⟨S⟩`, and each new generator lies outside the subgroup of
-    /// the earlier ones, so by Lagrange the order at least doubles. At the
-    /// other extreme, in a null semigroup (every product of two elements is
-    /// the zero `z`) every element but `z` is irreducible, so
-    /// `|S| ≥ m - 2` and Light's test costs as much as checking every
-    /// triple.
+    /// Every generating set of non-identities contains the irreducible
+    /// morphisms: if `x = s₁ ; (s₂ ; … ; s_k)` with `k ≥ 2`, irreducibility
+    /// forces `s₂ ; … ; s_k` to be an identity, so `x = s₁`. When the
+    /// category is skeletal and its only endomorphisms are identities (a
+    /// finite poset, the free category on an acyclic graph), the
+    /// irreducibles alone generate, so `S` is the unique minimal
+    /// generating set: a factorisation into non-identities visits pairwise
+    /// distinct objects (a repeated object would give a non-identity
+    /// endomorphism or an isomorphism between distinct objects), so it has
+    /// fewer than `objects` factors, and a longest one consists of
+    /// irreducibles. For a chain of `n` objects `S` is the `n − 1` covering
+    /// arrows. For a group of order `n ≥ 3` nothing is irreducible
+    /// (`g = (g h⁻¹) ; h` for any `h ∉ {1, g}`), and `|S| ≤ log₂ n`: the
+    /// composites of `S` form the subgroup `⟨S⟩`, and each new member lies
+    /// outside the subgroup of the earlier ones, so by Lagrange the order
+    /// at least doubles. At the other extreme, in a null semigroup (every
+    /// product of two elements is the zero `z`) every element but `z` is
+    /// irreducible, so `|S| ≥ m - 2` and Light's test costs as much as
+    /// checking every triple.
     ///
-    /// Only the identity laws are assumed (it is used inside the
-    /// associativity check); without associativity "composite" means a
-    /// left-bracketed word.
-    pub fn generating_set(&self) -> Vec<u32> {
+    /// **Cost** `O(P + m)` for `P` composable pairs (one pass over the
+    /// table for the irreducibles; the closure meets each composable pair
+    /// `(e, s)` at most once, because reached morphisms are kept by
+    /// codomain and members by domain).
+    pub fn generating_set(&self) -> &[u32] {
+        &self.generators
+    }
+
+    /// The members of [`Self::generating_set`] with domain `object`, in
+    /// increasing order.
+    pub fn generators_leaving(&self, object: u32) -> &[u32] {
+        let c = object as usize;
+        &self.by_domain[self.by_domain_starts[c]..self.by_domain_starts[c + 1]]
+    }
+
+    /// See [`Self::generating_set`]. Only the identity laws are assumed (it
+    /// runs before the associativity check); without associativity
+    /// "composite" means a left-bracketed word.
+    fn choose_generators(&self) -> Vec<u32> {
         let m = self.morphism_count();
+        let mut composite = vec![false; m];
+        for f in 0..m as u32 {
+            if self.is_identity(f) {
+                continue;
+            }
+            for (&g, &fg) in self.leaving(self.cod(f)).iter().zip(self.row_of(f)) {
+                if !self.is_identity(g) {
+                    composite[fg as usize] = true;
+                }
+            }
+        }
         let mut reached = vec![false; m];
         for &id in &self.identity {
             reached[id as usize] = true;
         }
-        // Reached non-identity morphisms in order; those from `head` on are
-        // still to be composed with the generators.
-        let mut list: Vec<u32> = Vec::with_capacity(m);
+        // Reached non-identity morphisms by codomain, members by domain, and
+        // the queue of reached morphisms still to be composed with members.
+        let mut ending: Vec<Vec<u32>> = vec![Vec::new(); self.objects];
+        let mut starting: Vec<Vec<u32>> = vec![Vec::new(); self.objects];
+        let mut queue: Vec<u32> = Vec::new();
         let mut head = 0;
         let mut generators = Vec::new();
-        for f in 0..m as u32 {
+        let irreducible = (0..m as u32).filter(|&f| !self.is_identity(f) && !composite[f as usize]);
+        for f in irreducible.chain(0..m as u32) {
             if reached[f as usize] {
                 continue;
             }
-            let a = self.dom(f);
-            // Every element reached so far has met the earlier generators;
-            // it meets `f` here, and later elements meet it below.
-            let earlier = list.len();
+            let a = self.dom(f) as usize;
+            // Morphisms reached so far have met the earlier members (the
+            // queue is empty); they meet `f` here, later ones below.
+            let earlier = ending[a].len();
             generators.push(f);
-            reached[f as usize] = true;
-            list.push(f);
-            for i in 0..earlier {
-                let e = list[i];
-                if self.cod(e) == a {
-                    let x = self.compose(e, f);
-                    if !std::mem::replace(&mut reached[x as usize], true) {
-                        list.push(x);
-                    }
+            starting[a].push(f);
+            let mut reach = |x: u32, ending: &mut Vec<Vec<u32>>, queue: &mut Vec<u32>| {
+                if !std::mem::replace(&mut reached[x as usize], true) {
+                    ending[self.cod(x) as usize].push(x);
+                    queue.push(x);
                 }
+            };
+            reach(f, &mut ending, &mut queue);
+            for i in 0..earlier {
+                let x = self.compose(ending[a][i], f);
+                reach(x, &mut ending, &mut queue);
             }
-            while head < list.len() {
-                let e = list[head];
+            while head < queue.len() {
+                let e = queue[head];
                 head += 1;
-                let b = self.cod(e);
-                for &s in &generators {
-                    if self.dom(s) == b {
-                        let x = self.compose(e, s);
-                        if !std::mem::replace(&mut reached[x as usize], true) {
-                            list.push(x);
-                        }
-                    }
+                let b = self.cod(e) as usize;
+                for &s in &starting[b] {
+                    reach(self.compose(e, s), &mut ending, &mut queue);
                 }
             }
         }

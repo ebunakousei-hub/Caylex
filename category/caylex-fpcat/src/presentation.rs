@@ -121,7 +121,7 @@ impl Presentation {
     /// to, so the presented category is `C` itself.
     pub fn of_fincat(category: &ValidatedFinCat) -> Result<(Self, Vec<u32>)> {
         let c = category;
-        let generators = c.generating_set();
+        let generators = c.generating_set().to_vec();
         let mut b = Schema::builder();
         let objects: Vec<_> = (0..c.object_count())
             .map(|a| b.object(format!("o{a}")))

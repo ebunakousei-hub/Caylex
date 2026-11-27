@@ -115,21 +115,18 @@ impl Copresheaf {
                 return Err(Error::ActionIdentity { object: a });
             }
         }
-        let generators = c.generating_set();
         for f in 0..c.morphism_count() as u32 {
-            for &s in &generators {
-                if c.dom(s) == c.cod(f) {
-                    let (fs, xf, xs) = (
-                        &maps[c.compose(f, s) as usize],
-                        &maps[f as usize],
-                        &maps[s as usize],
-                    );
-                    if fs.iter().zip(xf).any(|(&y, &x)| y != xs[x as usize]) {
-                        return Err(Error::ActionComposite {
-                            first: f,
-                            second: s,
-                        });
-                    }
+            for &s in c.generators_leaving(c.cod(f)) {
+                let (fs, xf, xs) = (
+                    &maps[c.compose(f, s) as usize],
+                    &maps[f as usize],
+                    &maps[s as usize],
+                );
+                if fs.iter().zip(xf).any(|(&y, &x)| y != xs[x as usize]) {
+                    return Err(Error::ActionComposite {
+                        first: f,
+                        second: s,
+                    });
                 }
             }
         }
@@ -246,7 +243,7 @@ impl Copresheaf {
         let c = &*self.category;
         let offsets = offsets(&self.sizes);
         let mut forest = Forest::new(*offsets.last().unwrap());
-        for s in c.generating_set() {
+        for &s in c.generating_set() {
             let (a, b) = (c.dom(s) as usize, c.cod(s) as usize);
             for (x, &y) in self.maps[s as usize].iter().enumerate() {
                 forest.union(offsets[a] + x, offsets[b] + y as usize);
@@ -265,8 +262,8 @@ impl Copresheaf {
         let c = &*self.category;
         let arcs: Vec<Arc3> = c
             .generating_set()
-            .into_iter()
-            .map(|s| Arc3 {
+            .iter()
+            .map(|&s| Arc3 {
                 from: c.dom(s) as usize,
                 to: c.cod(s) as usize,
                 map: s as usize,
@@ -287,7 +284,7 @@ impl Copresheaf {
                 && components[a].iter().all(|&y| (y as usize) < other.sizes[a])
         });
         shapes
-            && c.generating_set().into_iter().all(|s| {
+            && c.generating_set().iter().all(|&s| {
                 let (a, b) = (c.dom(s) as usize, c.cod(s) as usize);
                 (0..self.sizes[a]).all(|x| {
                     other.maps[s as usize][components[a][x] as usize]
@@ -310,7 +307,7 @@ impl Copresheaf {
             .flat_map(|a| std::iter::repeat_n(other.sizes[a], self.sizes[a]))
             .collect();
         let mut arcs = Vec::new();
-        for s in c.generating_set() {
+        for &s in c.generating_set() {
             let (a, b) = (c.dom(s) as usize, c.cod(s) as usize);
             for (x, &y) in self.maps[s as usize].iter().enumerate() {
                 arcs.push(Arc3 {
@@ -434,7 +431,7 @@ impl Copresheaf {
         let triple =
             |a: u32, g: u32, x: u32| base[a as usize] + slot(g) * self.size(a) + x as usize;
         let mut forest = Forest::new(total);
-        for s in c.generating_set() {
+        for &s in c.generating_set() {
             let (a, b) = (c.dom(s), c.cod(s));
             let fs = along.morphism(s);
             for &g in d.leaving(along.object(b)) {
@@ -510,7 +507,7 @@ impl Copresheaf {
                 }
             }
             let mut arcs = Vec::new();
-            for &s in &generators {
+            for &s in generators {
                 let (a, b) = (c.dom(s), c.cod(s));
                 for &g in d.leaving(e) {
                     if d.cod(g) == along.object(a) {

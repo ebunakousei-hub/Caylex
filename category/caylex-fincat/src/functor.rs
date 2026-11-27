@@ -118,17 +118,14 @@ impl FinFunctor {
                 return Err(Error::FunctorIdentity { object: a });
             }
         }
-        let generators = c.generating_set();
         for f in 0..c.morphism_count() as u32 {
-            for &s in &generators {
-                if c.dom(s) == c.cod(f) {
-                    let composite = morphisms[c.compose(f, s) as usize];
-                    if d.compose(morphisms[f as usize], morphisms[s as usize]) != composite {
-                        return Err(Error::FunctorComposite {
-                            first: f,
-                            second: s,
-                        });
-                    }
+            for &s in c.generators_leaving(c.cod(f)) {
+                let composite = morphisms[c.compose(f, s) as usize];
+                if d.compose(morphisms[f as usize], morphisms[s as usize]) != composite {
+                    return Err(Error::FunctorComposite {
+                        first: f,
+                        second: s,
+                    });
                 }
             }
         }
@@ -362,7 +359,7 @@ impl FinTransformation {
                 return Err(Error::FunctorEndpoints { morphism: alpha });
             }
         }
-        for s in c.generating_set() {
+        for &s in c.generating_set() {
             let (a, b) = (c.dom(s) as usize, c.cod(s) as usize);
             let left = d.compose(source.morphism(s), components[b]);
             let right = d.compose(components[a], target.morphism(s));

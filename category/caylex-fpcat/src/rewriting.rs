@@ -327,15 +327,17 @@ impl Rewriting {
         Ok(())
     }
 
-    /// The irreducible words from `a` as a graph of automaton states
-    /// `(node, object)`, with the number of words reaching each state
-    /// (`None`: infinitely many).
-    fn walks(&self, a: u32) -> (Vec<(u32, u32)>, Vec<Option<GroupOrder>>) {
+    /// The irreducible words from the objects `roots` as a graph of
+    /// automaton states `(node, object)`, with the number of words reaching
+    /// each state (`None`: infinitely many).
+    fn walks(&self, roots: &[u32]) -> (Vec<(u32, u32)>, Vec<Option<GroupOrder>>) {
         let p = &self.presentation;
         let mut index: HashMap<(u32, u32), usize> = HashMap::new();
-        let mut states = vec![(ROOT, a)];
-        index.insert((ROOT, a), 0);
-        let mut edges: Vec<Vec<usize>> = vec![Vec::new()];
+        let mut states: Vec<(u32, u32)> = roots.iter().map(|&a| (ROOT, a)).collect();
+        for (i, &key) in states.iter().enumerate() {
+            index.insert(key, i);
+        }
+        let mut edges: Vec<Vec<usize>> = vec![Vec::new(); states.len()];
         let mut head = 0;
         while head < states.len() {
             let (node, object) = states[head];
@@ -358,7 +360,9 @@ impl Rewriting {
         // Tarjan's algorithm lists components in reverse topological order;
         // counts flow forward, so process them in topological order.
         let mut count: Vec<Option<GroupOrder>> = vec![Some(GroupOrder::zero()); states.len()];
-        count[0] = Some(GroupOrder::one());
+        for c in count.iter_mut().take(roots.len()) {
+            *c = Some(GroupOrder::one());
+        }
         let mut component_of = vec![0usize; states.len()];
         for (c, members) in components.iter().enumerate() {
             for &v in members {
@@ -397,22 +401,30 @@ impl Rewriting {
 
     /// `|C(a, b)|`.
     pub fn hom_size(&self, a: u32, b: u32) -> HomSize {
-        let (states, count) = self.walks(a);
-        let mut total = GroupOrder::zero();
+        self.hom_sizes(a).swap_remove(b as usize)
+    }
+    /// `|C(a, b)|` for every object `b`, from one count of the irreducible
+    /// walks out of `a` (a state reached through a cycle is reached by
+    /// infinitely many words, of pairwise different lengths; the others by
+    /// the number counted along the acyclic part).
+    pub fn hom_sizes(&self, a: u32) -> Vec<HomSize> {
+        let (states, count) = self.walks(&[a]);
+        let mut sizes = vec![HomSize::Finite(GroupOrder::zero()); self.presentation.object_count()];
         for (v, &(_, object)) in states.iter().enumerate() {
-            if object == b {
-                match &count[v] {
-                    Some(x) => total.add_order(x),
-                    None => return HomSize::Infinite,
-                }
+            let size = &mut sizes[object as usize];
+            match (&mut *size, &count[v]) {
+                (HomSize::Finite(total), Some(x)) => total.add_order(x),
+                (_, None) => *size = HomSize::Infinite,
+                (HomSize::Infinite, Some(_)) => {}
             }
         }
-        HomSize::Finite(total)
+        sizes
     }
-    /// Whether every hom-set is finite.
+    /// Whether every hom-set is finite: no cycle of irreducible walks is
+    /// reachable from any object (one pass from all objects at once).
     pub fn is_finite(&self) -> bool {
-        (0..self.presentation.object_count() as u32)
-            .all(|a| self.walks(a).1.iter().all(Option::is_some))
+        let objects: Vec<u32> = (0..self.presentation.object_count() as u32).collect();
+        self.walks(&objects).1.iter().all(Option::is_some)
     }
 
     /// The morphisms `a → b` given by words of length at most `max_length`,
@@ -473,8 +485,13 @@ impl Rewriting {
 
     /// The presented category as a finite category, with the normal form
     /// behind each morphism, if it is finite with at most `limit`
-    /// morphisms. Composition is the normal form of the concatenation; the
-    /// axioms are checked again by `ValidatedFinCat::from_fn`.
+    /// morphisms, and the axioms checked again by `ValidatedFinCat::from_fn`.
+    ///
+    /// Composition: the morphism of a word is the composite of its letters,
+    /// so `f ; h = f ; g_1 ; … ; g_k` for the normal form `g_1 … g_k` of `h`.
+    /// The right action `f ; g` of each generator is tabulated once (one
+    /// reduction per morphism and generator); a composite is then a fold of
+    /// the table over the word of `h`, with no reduction or hashing.
     pub fn to_fincat(&self, limit: usize) -> Result<(ValidatedFinCat, Vec<Path>)> {
         if !self.is_finite() {
             return Err(Error::Infinite);
@@ -492,6 +509,27 @@ impl Rewriting {
             .enumerate()
             .map(|(i, (a, w, _))| ((*a, w.clone()), i as u32))
             .collect();
+        let width = (0..p.object_count() as u32)
+            .map(|a| p.leaving(a).len())
+            .max()
+            .unwrap_or(0);
+        let mut slot = vec![0usize; p.generator_count()];
+        for a in 0..p.object_count() as u32 {
+            for (i, &g) in p.leaving(a).iter().enumerate() {
+                slot[g as usize] = i;
+            }
+        }
+        let mut act = vec![NONE; words.len() * width];
+        for (f, (a, w, end)) in words.iter().enumerate() {
+            caylex_core::resources::checkpoint()?;
+            for &g in p.leaving(*end) {
+                let mut v = w.clone();
+                v.push(g);
+                act[f * width + slot[g as usize]] = *index
+                    .get(&(*a, self.reduce(&v)))
+                    .ok_or(Error::CertificateRejected("a normal form"))?;
+            }
+        }
         let identity = (0..p.object_count() as u32)
             .map(|a| index[&(a, Vec::new())])
             .collect();
@@ -500,11 +538,13 @@ impl Rewriting {
             words.iter().map(|&(a, _, _)| a).collect(),
             words.iter().map(|&(_, _, b)| b).collect(),
             identity,
-            |f, g| {
-                let (a, u, _) = &words[f as usize];
-                let mut w = u.clone();
-                w.extend_from_slice(&words[g as usize].1);
-                index.get(&(*a, self.reduce(&w))).copied()
+            |f, h| {
+                Some(
+                    words[h as usize]
+                        .1
+                        .iter()
+                        .fold(f, |x, &g| act[x as usize * width + slot[g as usize]]),
+                )
             },
         )?;
         let paths = words.iter().map(|(a, w, _)| p.path(*a, w)).collect();

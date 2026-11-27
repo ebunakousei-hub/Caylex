@@ -705,3 +705,85 @@ fn random_presentations_two_ways() {
         "{finite_seen} finite, {infinite_seen} infinite, {failed} not completed"
     );
 }
+
+/// The Coxeter group of a Coxeter matrix (`m[i][j]` for `i < j`), as a
+/// monoid presentation: `s_i² = 1` and the braid relations
+/// `s_i s_j s_i … = s_j s_i s_j …` (`m_ij` letters on each side).
+fn coxeter(rank: usize, m: impl Fn(usize, usize) -> usize) -> Arc<Presentation> {
+    let generators = vec![(0, 0); rank];
+    let mut equations: Vec<(usize, Vec<usize>, Vec<usize>)> = Vec::new();
+    for i in 0..rank {
+        equations.push((0, vec![i, i], vec![]));
+        for j in i + 1..rank {
+            let braid = |x, y| {
+                (0..m(i, j))
+                    .map(|k| if k % 2 == 0 { x } else { y })
+                    .collect()
+            };
+            equations.push((0, braid(i, j), braid(j, i)));
+        }
+    }
+    let borrowed: Vec<(usize, &[usize], &[usize])> = equations
+        .iter()
+        .map(|(s, l, r)| (*s, l.as_slice(), r.as_slice()))
+        .collect();
+    present(1, &generators, &borrowed)
+}
+
+/// Orders of the finite Coxeter groups, by Knuth–Bendix counting and by
+/// Todd–Coxeter enumeration of the representable, independently.
+#[test]
+fn coxeter_group_orders() {
+    // A path diagram with labels `last` on the final edge and 3 elsewhere
+    // (2 between non-adjacent nodes): A_n (last = 3), B_n (last = 4).
+    let path = |rank: usize, last: usize| {
+        coxeter(rank, move |i, j| match j - i {
+            1 if j == rank - 1 => last,
+            1 => 3,
+            _ => 2,
+        })
+    };
+    let factorial = |n: u128| (1..=n).product::<u128>();
+    let mut cases: Vec<(String, Arc<Presentation>, u128)> = Vec::new();
+    for n in 1..=5usize {
+        cases.push((format!("A{n}"), path(n, 3), factorial(n as u128 + 1)));
+    }
+    for n in 2..=4usize {
+        cases.push((
+            format!("B{n}"),
+            path(n, 4),
+            (1u128 << n) * factorial(n as u128),
+        ));
+    }
+    for m in [2usize, 5, 7, 12] {
+        cases.push((format!("I2({m})"), coxeter(2, move |_, _| m), 2 * m as u128));
+    }
+    cases.push(("H3".into(), path(3, 5), 120));
+    // D4: a centre joined to three leaves.
+    cases.push((
+        "D4".into(),
+        coxeter(4, |i, _| if i == 0 { 3 } else { 2 }),
+        192,
+    ));
+    // F4: 3, 4, 3 along a path.
+    cases.push((
+        "F4".into(),
+        coxeter(4, |i, j| match (i, j) {
+            (1, 2) => 4,
+            (i, j) if j == i + 1 => 3,
+            _ => 2,
+        }),
+        1152,
+    ));
+    for (name, p, order) in cases {
+        let r = complete(&p);
+        assert_eq!(r.hom_size(0, 0), finite(order), "{name} by Knuth-Bendix");
+        let (rep, _) =
+            representable(&p, p.schema().object(0).unwrap(), &Limits::default()).unwrap();
+        assert_eq!(
+            rep.data().sizes,
+            vec![order as usize],
+            "{name} by Todd-Coxeter"
+        );
+    }
+}
