@@ -14,17 +14,28 @@
 //! extensions (see [`crate::PresentedFunctor::pushforward`]).
 //!
 //! **Algorithm.** A table of elements with one entry per generating
-//! morphism leaving their object. For elements in order (the HLT strategy
-//! for monoids, without inverses): trace both sides of every equation from
-//! the element, defining missing entries, and identify the two ends; then
-//! define every missing entry of the element. Identifications are merged
-//! with coincidence processing (union-find; the rows of a dead element are
-//! merged into its survivor's, entry by entry). An element is only ever
-//! identified with another when the congruence forces it, and when the
-//! last element has been processed every live element has a complete row
-//! at which every equation holds, so the live elements are exactly the
-//! classes. For a finite result the procedure terminates; it need not
-//! terminate otherwise, hence [`crate::Limits::max_elements`].
+//! morphism leaving their object (rows have the length of their object's
+//! out-degree). For elements in order (the HLT strategy for monoids,
+//! without inverses): trace both sides of every equation starting at the
+//! element's object, defining missing entries, and identify the two ends;
+//! then define every missing entry of the element. Identifications are
+//! merged with coincidence processing (union-find keeping the smaller
+//! element; the rows of a dead element are merged into its survivor's,
+//! entry by entry). An element is only ever identified with another when
+//! the congruence forces it, and when the last element has been processed
+//! every live element has a complete row at which every equation holds, so
+//! the live elements are exactly the classes. For a finite result the
+//! procedure terminates; it need not terminate otherwise, hence
+//! [`crate::Limits::max_elements`], which bounds the live elements.
+//!
+//! **Compaction.** Between two elements' turns, once the dead elements
+//! outnumber the live ones, the live elements are renumbered in order and
+//! the dead ones dropped; row entries and definitions are redirected to the
+//! survivors. Renumbering in order keeps every comparison the algorithm
+//! makes (which element survives a merge, which comes next), so the
+//! enumeration goes on exactly as it would have; only the recorded words
+//! may change (see [`Enumerated::words`]). At the start of each turn at
+//! most twice `max_elements` elements are stored.
 //!
 //! **Check.** The result is built as a `ValidatedCSet`, whose constructor
 //! checks every equation at every element; the relations are checked again
@@ -37,6 +48,7 @@
 use crate::Limits;
 use crate::error::{Error, Result};
 use crate::presentation::Presentation;
+use caylex_core::resources::checkpoint;
 use caylex_cset::{CSetData, ValidatedCSet};
 
 const NONE: u32 = u32::MAX;
@@ -49,6 +61,13 @@ pub struct Relation {
     pub to: usize,
 }
 
+/// A [`Relation`] with borrowed letters.
+pub(crate) struct RelationRef<'a> {
+    pub(crate) from: usize,
+    pub(crate) letters: &'a [u32],
+    pub(crate) to: usize,
+}
+
 /// The result of [`enumerate`].
 #[derive(Clone, Debug)]
 pub struct Enumerated {
@@ -56,21 +75,31 @@ pub struct Enumerated {
     /// `(object, element)` of each generator.
     pub generators: Vec<(u32, u32)>,
     /// For each object, for each element: `(generator, word)` with
-    /// `generator · word` equal to the element.
+    /// `generator · word` equal to the element. The word follows the
+    /// definitions of the elements: each element was defined as `x · g` for
+    /// an element `x` then live, and its word is the word of `x` followed by
+    /// `g`. Compaction redirects a definition from a dead `x` to the
+    /// survivor of its class, which is the same element of the result.
     pub words: Vec<Vec<(usize, Vec<u32>)>>,
 }
 
 struct Table<'a> {
     presentation: &'a Presentation,
-    width: usize,
     /// Position of each generator among those leaving its domain.
-    slot: Vec<usize>,
+    slot: Vec<u32>,
     object: Vec<u32>,
+    /// Where each element's row starts in `rows`; a row has one entry per
+    /// generator leaving the element's object.
+    row: Vec<usize>,
     rows: Vec<u32>,
     parent: Vec<u32>,
     /// How each element was defined: `(parent element, letter)`, or
     /// `(generator, NONE)` for a generator element.
     definition: Vec<(u32, u32)>,
+    /// The element of each generator (as of the last compaction; its class
+    /// is `find` of it).
+    generator: Vec<u32>,
+    live: usize,
     max_elements: usize,
 }
 
@@ -84,20 +113,31 @@ impl Table<'_> {
         e
     }
     fn new_element(&mut self, object: u32, definition: (u32, u32)) -> Result<u32> {
-        let e = self.object.len();
-        if e >= self.max_elements {
-            return Err(Error::EnumerationLimit { elements: e });
+        let limit = Error::EnumerationLimit {
+            elements: self.live,
+        };
+        if self.live >= self.max_elements {
+            return Err(limit);
         }
+        // Element numbers stay below the `NONE` sentinel.
+        let Some(e) = u32::try_from(self.object.len()).ok().filter(|&e| e != NONE) else {
+            return Err(limit);
+        };
         self.object.push(object);
-        self.rows.extend(std::iter::repeat_n(NONE, self.width));
-        self.parent.push(e as u32);
+        self.row.push(self.rows.len());
+        self.rows.extend(std::iter::repeat_n(
+            NONE,
+            self.presentation.leaving(object).len(),
+        ));
+        self.parent.push(e);
         self.definition.push(definition);
-        Ok(e as u32)
+        self.live += 1;
+        Ok(e)
     }
     /// `e · g`, defining it if needed.
     fn act(&mut self, e: u32, g: u32) -> Result<u32> {
         let e = self.find(e);
-        let at = e as usize * self.width + self.slot[g as usize];
+        let at = self.row[e as usize] + self.slot[g as usize] as usize;
         if self.rows[at] == NONE {
             let next = self.new_element(self.presentation.cod(g), (e, g))?;
             self.rows[at] = next;
@@ -122,12 +162,16 @@ impl Table<'_> {
             }
             let (keep, kill) = (x.min(y), x.max(y));
             self.parent[kill as usize] = keep;
-            for slot in 0..self.width {
-                let dead = self.rows[kill as usize * self.width + slot];
+            self.live -= 1;
+            // Identified elements share their object, hence the row length.
+            let (dead_row, live_row) = (self.row[kill as usize], self.row[keep as usize]);
+            let width = self.presentation.leaving(self.object[kill as usize]).len();
+            for slot in 0..width {
+                let dead = self.rows[dead_row + slot];
                 if dead == NONE {
                     continue;
                 }
-                let live = &mut self.rows[keep as usize * self.width + slot];
+                let live = &mut self.rows[live_row + slot];
                 if *live == NONE {
                     *live = dead;
                 } else {
@@ -135,6 +179,70 @@ impl Table<'_> {
                 }
             }
         }
+    }
+    fn dead(&self) -> usize {
+        self.object.len() - self.live
+    }
+    /// Renumbers the live elements in order and drops the dead ones (see the
+    /// module documentation); returns the new number of the first live
+    /// element at or after `cursor`.
+    fn compact(&mut self, cursor: u32) -> u32 {
+        let n = self.object.len();
+        let root: Vec<u32> = (0..n as u32).map(|e| self.find(e)).collect();
+        let mut number = vec![NONE; n];
+        let mut next = 0u32;
+        let mut new_cursor = None;
+        for e in 0..n as u32 {
+            if e >= cursor && new_cursor.is_none() {
+                new_cursor = Some(next);
+            }
+            if root[e as usize] == e {
+                number[e as usize] = next;
+                next += 1;
+            }
+        }
+        let renumber = |e: u32| {
+            if e == NONE {
+                NONE
+            } else {
+                number[root[e as usize] as usize]
+            }
+        };
+        let live = next as usize;
+        let (mut object, mut row, mut rows, mut definition) = (
+            Vec::with_capacity(live),
+            Vec::with_capacity(live),
+            Vec::new(),
+            Vec::with_capacity(live),
+        );
+        for e in (0..n).filter(|&e| root[e] == e as u32) {
+            let a = self.object[e];
+            let width = self.presentation.leaving(a).len();
+            object.push(a);
+            row.push(rows.len());
+            rows.extend(
+                self.rows[self.row[e]..self.row[e] + width]
+                    .iter()
+                    .map(|&x| renumber(x)),
+            );
+            // The parent of a definition precedes the element, and the
+            // survivor of its class precedes the parent (merges keep the
+            // smaller element), so definitions still point backwards.
+            definition.push(match self.definition[e] {
+                (generator, NONE) => (generator, NONE),
+                (parent, letter) => (renumber(parent), letter),
+            });
+        }
+        for g in &mut self.generator {
+            *g = renumber(*g);
+        }
+        self.object = object;
+        self.row = row;
+        self.rows = rows;
+        self.definition = definition;
+        self.parent = (0..next).collect();
+        debug_assert_eq!(live, self.live);
+        new_cursor.unwrap_or(next)
     }
 }
 
@@ -146,54 +254,85 @@ pub fn enumerate(
     relations: &[Relation],
     limits: &Limits,
 ) -> Result<Enumerated> {
+    let relations: Vec<RelationRef<'_>> = relations
+        .iter()
+        .map(|r| RelationRef {
+            from: r.from,
+            letters: &r.letters,
+            to: r.to,
+        })
+        .collect();
+    enumerate_ref(presentation, objects, &relations, limits)
+}
+
+/// [`enumerate`] with borrowed relations.
+pub(crate) fn enumerate_ref(
+    presentation: &Presentation,
+    objects: &[u32],
+    relations: &[RelationRef<'_>],
+    limits: &Limits,
+) -> Result<Enumerated> {
     let _scope = caylex_core::ResourceScope::enter(limits.resources())?;
     let p = presentation;
-    let width = (0..p.object_count() as u32)
-        .map(|a| p.leaving(a).len())
-        .max()
-        .unwrap_or(0);
-    let mut slot = vec![0usize; p.generator_count()];
+    let mut slot = vec![0u32; p.generator_count()];
     for a in 0..p.object_count() as u32 {
         for (i, &g) in p.leaving(a).iter().enumerate() {
-            slot[g as usize] = i;
+            slot[g as usize] = i as u32;
         }
     }
     let mut table = Table {
         presentation: p,
-        width,
         slot,
         object: Vec::new(),
+        row: Vec::new(),
         rows: Vec::new(),
         parent: Vec::new(),
         definition: Vec::new(),
+        generator: Vec::with_capacity(objects.len()),
+        live: 0,
         max_elements: limits.max_elements,
     };
-    for (i, &a) in objects.iter().enumerate() {
+    for &a in objects {
         if a as usize >= p.object_count() {
             return Err(Error::InvalidPath);
         }
-        table.new_element(a, (i as u32, NONE))?;
+        // Generator `i` is element `i` (the first elements), defined as
+        // `(i, NONE)`.
+        let e = table.new_element(a, (0, NONE))?;
+        table.definition[e as usize].0 = e;
+        table.generator.push(e);
     }
     for relation in relations {
         let (from, to) = (objects.get(relation.from), objects.get(relation.to));
         let (Some(&from), Some(&to)) = (from, to) else {
             return Err(Error::InvalidPath);
         };
-        if p.end(from, &relation.letters) != Some(to) {
+        if p.end(from, relation.letters) != Some(to) {
             return Err(Error::InvalidPath);
         }
-        let end = table.trace(relation.from as u32, &relation.letters)?;
-        table.merge(end, relation.to as u32);
+        checkpoint()?;
+        if table.dead() > table.live {
+            table.compact(0);
+        }
+        let end = table.trace(table.generator[relation.from], relation.letters)?;
+        table.merge(end, table.generator[relation.to]);
+    }
+    // The equations starting at each object.
+    let mut equations: Vec<Vec<usize>> = vec![Vec::new(); p.object_count()];
+    for (i, (start, _, _)) in p.equations().iter().enumerate() {
+        equations[*start as usize].push(i);
     }
     let mut e = 0u32;
     while (e as usize) < table.object.len() {
-        caylex_core::resources::checkpoint()?;
+        checkpoint()?;
+        if table.dead() > table.live {
+            e = table.compact(e);
+            continue;
+        }
         if table.find(e) == e {
             let a = table.object[e as usize];
-            for (start, l, r) in p.equations() {
-                if *start != a {
-                    continue;
-                }
+            for &i in &equations[a as usize] {
+                let (_, l, r) = &p.equations()[i];
                 let x = table.trace(e, l)?;
                 let y = table.trace(e, r)?;
                 table.merge(x, y);
@@ -226,7 +365,7 @@ pub fn enumerate(
     for g in 0..p.generator_count() as u32 {
         let mut map = Vec::with_capacity(sizes[p.dom(g) as usize]);
         for &e in &live_of[p.dom(g) as usize] {
-            let entry = table.rows[e as usize * width + table.slot[g as usize]];
+            let entry = table.rows[table.row[e as usize] + table.slot[g as usize] as usize];
             map.push(number[table.find(entry) as usize]);
         }
         maps.push(map);
@@ -239,17 +378,21 @@ pub fn enumerate(
             attributes: vec![],
         },
     )?;
-    let generators: Vec<(u32, u32)> = (0..objects.len() as u32)
-        .map(|i| (objects[i as usize], number[table.find(i) as usize]))
-        .collect();
-    let follow = |x: u32, letters: &[u32]| {
-        letters.iter().fold(x, |y, &g| {
-            cset.map(p.schema().morphism_id(g as usize).expect("a generator"))[y as usize]
+    let generators: Vec<(u32, u32)> = (0..objects.len())
+        .map(|i| {
+            let e = table.generator[i];
+            (objects[i], number[table.find(e) as usize])
         })
+        .collect();
+    let ids: Vec<_> = p.schema().morphisms().collect();
+    let follow = |x: u32, letters: &[u32]| {
+        letters
+            .iter()
+            .fold(x, |y, &g| cset.map(ids[g as usize])[y as usize])
     };
     for relation in relations {
         let (x, y) = (generators[relation.from].1, generators[relation.to].1);
-        if follow(x, &relation.letters) != y {
+        if follow(x, relation.letters) != y {
             return Err(Error::CertificateRejected("a relation of the enumeration"));
         }
     }
@@ -261,35 +404,42 @@ pub fn enumerate(
             continue;
         }
         for &g in p.leaving(a) {
-            let y = cset.map(p.schema().morphism_id(g as usize).expect("a generator"))[x as usize];
+            let y = cset.map(ids[g as usize])[x as usize];
             stack.push((p.cod(g), y));
         }
     }
     if reached.iter().flatten().any(|&r| !r) {
         return Err(Error::CertificateRejected("generation of the enumeration"));
     }
-    // A word for every live element, from its definition chain.
-    let mut word_of: Vec<Option<(usize, Vec<u32>)>> = vec![None; n];
-    let mut words: Vec<Vec<(usize, Vec<u32>)>> = vec![Vec::new(); p.object_count()];
-    for a in 0..p.object_count() {
-        for &e in &live_of[a] {
-            let mut chain = Vec::new();
-            let mut at = e;
-            let (generator, mut word) = loop {
-                if let Some(known) = &word_of[at as usize] {
-                    break known.clone();
-                }
-                let (parent, letter) = table.definition[at as usize];
-                if letter == NONE {
-                    break (parent as usize, Vec::new());
-                }
-                chain.push(letter);
-                at = parent;
-            };
-            word.extend(chain.iter().rev());
-            word_of[e as usize] = Some((generator, word.clone()));
-            words[a].push((generator, word));
+    // A word for every live element, from its definition chain, in order of
+    // elements: a chain goes back to an earlier live element, whose word is
+    // already known, or to a generator. Each word is stored once, in the
+    // result.
+    let mut words: Vec<Vec<(usize, Vec<u32>)>> = live_of
+        .iter()
+        .map(|list| Vec::with_capacity(list.len()))
+        .collect();
+    let mut chain = Vec::new();
+    for e in 0..n {
+        if number[e] == NONE {
+            continue;
         }
+        chain.clear();
+        let mut at = e;
+        let (generator, mut word) = loop {
+            let (parent, letter) = table.definition[at];
+            if letter == NONE {
+                break (parent as usize, Vec::new());
+            }
+            chain.push(letter);
+            at = parent as usize;
+            if number[at] != NONE {
+                let (generator, word) = &words[table.object[at] as usize][number[at] as usize];
+                break (*generator, word.clone());
+            }
+        };
+        word.extend(chain.iter().rev());
+        words[table.object[e] as usize].push((generator, word));
     }
     Ok(Enumerated {
         cset,

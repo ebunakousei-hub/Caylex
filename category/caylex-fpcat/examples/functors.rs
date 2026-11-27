@@ -65,7 +65,7 @@ fn main() {
         if run(&name) {
             let p = coxeter_a(n);
             let (r, t1) = time(|| Rewriting::complete(Arc::clone(&p), &limits).unwrap());
-            let (size, t2) = time(|| r.hom_size(0, 0));
+            let (size, t2) = time(|| r.hom_size(0, 0).unwrap());
             let HomSize::Finite(size) = size else {
                 panic!()
             };
@@ -135,7 +135,7 @@ fn main() {
         let name = format!("Coxeter {g}");
         if run(&name) {
             let (r, t1) = time(|| Rewriting::complete(Arc::clone(&p), &limits).unwrap());
-            let (size, t2) = time(|| r.hom_size(0, 0));
+            let (size, t2) = time(|| r.hom_size(0, 0).unwrap());
             let HomSize::Finite(size) = size else {
                 panic!()
             };
@@ -150,6 +150,27 @@ fn main() {
             println!(
                 "| {name} Todd–Coxeter representable | {} | | {t3:.4} |",
                 rep.0.data().sizes[0]
+            );
+        }
+    }
+    // A finite category given by a presentation of itself: the chain, by
+    // Knuth–Bendix and by Todd–Coxeter (about 10⁷ composites each).
+    for n in [200usize, 400] {
+        let name = format!("Chain{n}");
+        if run(&name) {
+            let c = ValidatedFinCat::preorder(n, |a, b| a <= b).unwrap();
+            let p = Arc::new(Presentation::of_fincat(&c).unwrap().0);
+            let r = Rewriting::complete(Arc::clone(&p), &limits).unwrap();
+            let ((k, _), t1) = time(|| r.to_fincat(1 << 20).unwrap());
+            let ((e, _), t2) = time(|| enumerate_category(&p, &limits).unwrap());
+            println!(
+                "| {name} to_fincat | {} | {} | {t1:.4} |",
+                k.morphism_count(),
+                r.rules().len()
+            );
+            println!(
+                "| {name} enumerate_category | {} | | {t2:.4} |",
+                e.morphism_count()
             );
         }
     }
@@ -169,7 +190,7 @@ fn main() {
                 Arc::clone(&c2),
                 &r,
                 vec![target.schema().object(0).unwrap()],
-                vec![target.path(0, &[0])],
+                vec![target.path(0, &[0]).unwrap()],
             )
             .unwrap();
             let map = (0..points as u32).map(|i| i ^ 1).collect();
@@ -197,6 +218,7 @@ fn main() {
             let (r, t1) = time(|| Rewriting::complete(Arc::clone(&p), &limits).unwrap());
             let (infinite, t2) = time(|| {
                 r.hom_sizes(0)
+                    .unwrap()
                     .iter()
                     .filter(|&size| *size == HomSize::Infinite)
                     .count()

@@ -9,15 +9,48 @@
 //! first, then lexicographic by generator index), a well-order compatible
 //! with concatenation, so rewriting terminates.
 //!
-//! **Completion.** Equations are reduced and oriented into rules; each new
-//! rule removes the rules whose left side contains its own (they return as
-//! equations) and normalizes every right side. When no equation is
-//! pending, the next rule (in order of creation) is overlapped with every
-//! earlier one and with itself: for `l₁ = x y`, `l₂ = y z` (`y` non-empty)
-//! the critical pair `(r₁ z, x r₂)` becomes an equation. Completion stops
-//! when every rule has been overlapped and no equation is pending, or at
-//! [`Limits::max_rules`] / [`Limits::max_length`] (it need not terminate:
-//! the word problem is undecidable in general).
+//! **Completion.** Equations are reduced and oriented into rules, and the
+//! live rules are kept *interreduced*. A new rule's left side is a normal
+//! form for the rules before it, so it contains no other left side; each
+//! live rule whose left side contains the new one is deleted and returns as
+//! an equation; and every right side is normalized again, which only
+//! concerns the right sides containing the new left side (the others were
+//! normal forms for the previous rules, so no other left side occurs in
+//! them). When nothing is pending, the next live rule (in order of
+//! creation) is overlapped with every earlier live rule and with itself:
+//! for `l₁ = x y`, `l₂ = y z` (`y` non-empty) the critical pair
+//! `(r₁ z, x r₂)` is queued, as the two rules and the length of `y`, and
+//! formed from their current right sides when it is taken from the queue.
+//! A queued pair one of whose rules has been deleted meanwhile is dropped:
+//! completion only has to join the critical pairs of the rules that
+//! persist (the usual fairness condition; a deleted rule returned as an
+//! equation, and what follows from it is recovered through the rules that
+//! replace it). Completion stops when every live rule has been overlapped
+//! and nothing is pending, or at [`Limits::max_rules`] /
+//! [`Limits::max_length`] (it need not terminate: the word problem is
+//! undecidable in general).
+//!
+//! During completion, words are reduced with exactly the live rules. Their
+//! left sides, reversed, form a trie that grows when a rule is created and
+//! loses a mark when one is deleted, so nothing is rebuilt per rule.
+//! Letters are read onto a stack that is irreducible before each letter is
+//! pushed, so an occurrence of a left side can only be a suffix of the
+//! stack, which the trie finds by reading the stack backwards. As the left
+//! sides are interreduced, at most one of them is a suffix, so this is the
+//! same rewriting as with the automaton of the final system (below). A
+//! backward read can be as long as a left side, so once the trie has taken
+//! more steps since the last change of the rules than building the
+//! Aho–Corasick automaton of the live rules costs, that automaton is built
+//! and used until the next change; it matches the same left side, and the
+//! work between two changes stays within twice the cheaper of the two ways.
+//! Reducing with a stale or larger set of rules would not make an answer
+//! wrong either, as long as each rule is a consequence of the equations: it
+//! would only change which rules are created and when. Either way the
+//! returned system is trusted because of its certificate, not because of
+//! how it was found. Since a reduced complete system for a fixed
+//! reduction order is unique, the rules of a successful completion do not
+//! depend on the order in which critical pairs are processed (their order
+//! in [`Rewriting::rules`], by creation, does).
 //!
 //! **Certificate** ([`Rewriting::verify`], run before a system is
 //! returned): every rule decreases in shortlex and keeps endpoints; every
@@ -33,18 +66,24 @@
 //! as a factor. They are the walks of the Aho–Corasick automaton of the
 //! left sides that avoid accepting states, tracked together with the
 //! current object; this automaton is deterministic, so walks and words
-//! correspond. `|C(a, b)|` is the number of such walks from `(root, a)` to
-//! states at `b`: infinite iff one of them passes through a cycle, and
-//! otherwise counted on the acyclic graph of strongly connected components.
+//! correspond. A node other than the root determines the object (the
+//! codomain of its last letter), so the states are those nodes and the
+//! pairs `(root, a)`. The graph of the states reachable from every object,
+//! with its strongly connected components, is built once and shared by all
+//! queries. `|C(a, b)|` is the number of walks from `(root, a)` to states at
+//! `b`: infinite iff one of them passes through a cycle, and otherwise
+//! counted on the acyclic graph of strongly connected components.
 use crate::Limits;
 use crate::error::{Error, Result};
 use crate::presentation::Presentation;
 use caylex_core::GroupOrder;
+use caylex_core::resources::checkpoint;
 use caylex_cset::Path;
 use caylex_fincat::ValidatedFinCat;
 use std::cmp::Ordering;
-use std::collections::{HashMap, VecDeque};
-use std::sync::Arc;
+use std::collections::VecDeque;
+use std::fmt;
+use std::sync::{Arc, OnceLock};
 
 const NONE: u32 = u32::MAX;
 const ROOT: u32 = 0;
@@ -65,32 +104,33 @@ fn contains(haystack: &[u32], needle: &[u32]) -> bool {
     needle.len() <= haystack.len() && haystack.windows(needle.len()).any(|w| w == needle)
 }
 
-/// The Aho–Corasick automaton of the left sides, with a complete
+/// The Aho–Corasick automaton of some left sides, with a complete
 /// transition table.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 struct Automaton {
     letters: usize,
     next: Vec<u32>,
-    /// A rule whose left side is a suffix of the word read, or `NONE`.
+    /// The rule whose left side is a suffix of the word read, or `NONE`.
     matched: Vec<u32>,
 }
 impl Automaton {
-    fn build(letters: usize, rules: &[Rule]) -> Self {
+    /// The automaton of the left sides `lhs`, each matched as its `rule`.
+    fn build<'a>(letters: usize, left_sides: impl IntoIterator<Item = (&'a [u32], u32)>) -> Self {
         let mut next = vec![NONE; letters];
         let mut terminal = vec![NONE];
-        for (i, rule) in rules.iter().enumerate() {
+        for (lhs, rule) in left_sides {
             let mut node = ROOT as usize;
-            for &a in &rule.lhs {
+            for &a in lhs {
                 let slot = node * letters + a as usize;
                 if next[slot] == NONE {
-                    next[slot] = terminal.len() as u32;
+                    next[slot] = u32::try_from(terminal.len()).expect("fewer than 2^32 nodes");
                     terminal.push(NONE);
                     next.extend(std::iter::repeat_n(NONE, letters));
                 }
                 node = next[slot] as usize;
             }
             if terminal[node] == NONE {
-                terminal[node] = i as u32;
+                terminal[node] = rule;
             }
         }
         let nodes = terminal.len();
@@ -133,35 +173,519 @@ impl Automaton {
     }
 }
 
-/// The normal form of `word`: letters are read onto a stack with the
-/// automaton's state after each; when a left side ends on top, it is
-/// popped and its right side pushed back onto the input.
-fn reduce(automaton: &Automaton, rules: &[Rule], word: &[u32]) -> Vec<u32> {
-    let mut input: Vec<u32> = word.iter().rev().copied().collect();
-    let mut out: Vec<u32> = Vec::with_capacity(word.len());
-    let mut states: Vec<u32> = vec![ROOT];
+/// Buffers reused by [`reduce_into`].
+#[derive(Clone, Default)]
+struct Scratch {
+    input: Vec<u32>,
+    states: Vec<u32>,
+}
+
+/// The normal form of `word`, into `out`: letters are read onto a stack
+/// with the automaton's state after each; when a left side ends on top, it
+/// is popped and its right side pushed back onto the input.
+fn reduce_into<'r>(
+    automaton: &Automaton,
+    rule: impl Fn(u32) -> &'r Rule,
+    word: &[u32],
+    scratch: &mut Scratch,
+    out: &mut Vec<u32>,
+) {
+    let Scratch { input, states } = scratch;
+    input.clear();
+    input.extend(word.iter().rev());
+    out.clear();
+    states.clear();
+    states.push(ROOT);
     while let Some(a) = input.pop() {
         let s = automaton.step(*states.last().expect("the root"), a);
         out.push(a);
         states.push(s);
         let r = automaton.matched[s as usize];
         if r != NONE {
-            let rule = &rules[r as usize];
+            let rule = rule(r);
             out.truncate(out.len() - rule.lhs.len());
             states.truncate(states.len() - rule.lhs.len());
             input.extend(rule.rhs.iter().rev());
         }
     }
-    out
+}
+
+/// Something to join during completion.
+enum Pending {
+    /// An equation `(start, lhs, rhs)`.
+    Equation(u32, Vec<u32>, Vec<u32>),
+    /// The critical pair of rules `first` and `second` (by order of
+    /// creation) whose left sides overlap in `overlap` letters: the last
+    /// ones of `first`'s, the first ones of `second`'s.
+    Overlap {
+        first: usize,
+        second: usize,
+        overlap: usize,
+    },
+}
+
+/// The rules of a completion in progress, by order of creation (`None`
+/// once deleted), with the trie of the reversed left sides of the live
+/// ones (see the module documentation).
+struct Completion {
+    letters: usize,
+    rules: Vec<Option<Rule>>,
+    live: usize,
+    /// The letters of the live left sides.
+    live_letters: usize,
+    /// The child of trie node `u` by letter `a` at `u * letters + a`, or
+    /// `NONE`; node 0 is the root. Nodes are never removed.
+    child: Vec<u32>,
+    /// The live rule whose reversed left side ends at each node, or
+    /// `usize::MAX`.
+    rule_at: Vec<usize>,
+    /// The trie node of each rule's left side.
+    node_of: Vec<usize>,
+    /// The Aho–Corasick automaton of exactly the live left sides (matching
+    /// rules by order of creation), built once the trie has taken more
+    /// steps since the last change of the rules than building it costs, and
+    /// dropped at the next change.
+    automaton: Option<Automaton>,
+    /// Trie steps since the last change of the rules.
+    steps: usize,
+    scratch: Scratch,
+}
+
+impl Completion {
+    fn new(letters: usize) -> Self {
+        Self {
+            letters,
+            rules: Vec::new(),
+            live: 0,
+            live_letters: 0,
+            child: vec![NONE; letters],
+            rule_at: vec![usize::MAX],
+            node_of: Vec::new(),
+            automaton: None,
+            steps: 0,
+            scratch: Scratch::default(),
+        }
+    }
+    fn changed(&mut self) {
+        self.automaton = None;
+        self.steps = 0;
+    }
+    fn insert(&mut self, rule: Rule) -> Result<usize> {
+        let serial = self.rules.len();
+        let mut node = 0usize;
+        for &a in rule.lhs.iter().rev() {
+            let slot = node * self.letters + a as usize;
+            if self.child[slot] == NONE {
+                self.child[slot] = u32::try_from(self.rule_at.len())
+                    .ok()
+                    .filter(|&u| u != NONE)
+                    .ok_or(Error::CompletionLimit { rules: self.live })?;
+                self.rule_at.push(usize::MAX);
+                self.child.extend(std::iter::repeat_n(NONE, self.letters));
+            }
+            node = self.child[slot] as usize;
+        }
+        self.rule_at[node] = serial;
+        self.node_of.push(node);
+        self.live += 1;
+        self.live_letters += rule.lhs.len();
+        self.rules.push(Some(rule));
+        self.changed();
+        Ok(serial)
+    }
+    fn delete(&mut self, serial: usize) -> Rule {
+        let rule = self.rules[serial].take().expect("a live rule");
+        self.rule_at[self.node_of[serial]] = usize::MAX;
+        self.live -= 1;
+        self.live_letters -= rule.lhs.len();
+        self.changed();
+        rule
+    }
+    /// The normal form of `word` for the live rules, into `out`.
+    ///
+    /// By the trie: after each push, the stack `out` is read backwards
+    /// along the trie until a left side ends (it was irreducible before the
+    /// push, so only a suffix can match, and at most one does) or no child
+    /// is left. By the automaton when it is there, which matches the same
+    /// left side. Both cost about the same per trie step and per entry of
+    /// the automaton's table, so building the automaton only once the trie
+    /// has spent as much keeps the work within twice the better of the two
+    /// between changes of the rules.
+    fn reduce_into(&mut self, word: &[u32], out: &mut Vec<u32>) {
+        if let Some(automaton) = &self.automaton {
+            let rules = &self.rules;
+            let rule = |serial: u32| rules[serial as usize].as_ref().expect("a live rule");
+            reduce_into(automaton, rule, word, &mut self.scratch, out);
+            return;
+        }
+        let input = &mut self.scratch.input;
+        input.clear();
+        input.extend(word.iter().rev());
+        out.clear();
+        let mut steps = 0usize;
+        while let Some(a) = input.pop() {
+            out.push(a);
+            let mut node = 0usize;
+            for &b in out.iter().rev() {
+                steps += 1;
+                let next = self.child[node * self.letters + b as usize];
+                if next == NONE {
+                    break;
+                }
+                node = next as usize;
+                let serial = self.rule_at[node];
+                if serial != usize::MAX {
+                    let rule = self.rules[serial].as_ref().expect("a live rule");
+                    out.truncate(out.len() - rule.lhs.len());
+                    input.extend(rule.rhs.iter().rev());
+                    break;
+                }
+            }
+        }
+        self.steps = self.steps.saturating_add(steps);
+        let cost = (self.live_letters + 1).saturating_mul(self.letters.max(1));
+        if self.steps > cost && u32::try_from(self.rules.len()).is_ok_and(|n| n != NONE) {
+            let live = self.rules.iter().enumerate().filter_map(|(serial, rule)| {
+                rule.as_ref().map(|rule| (&rule.lhs[..], serial as u32))
+            });
+            self.automaton = Some(Automaton::build(self.letters, live));
+        }
+    }
+}
+
+/// The irreducible words from every object as a graph of automaton states
+/// (see the module documentation), with its strongly connected components.
+#[derive(Clone)]
+struct WalkGraph {
+    /// Automaton nodes (the offset of the root states in `index`).
+    nodes: usize,
+    /// The object of each state; state `a` (for every object `a`) is
+    /// `(root, a)`.
+    object: Vec<u32>,
+    /// The state of node `u ≠ root` at `index[u]`, of `(root, a)` at
+    /// `index[nodes + a]`; `NONE` if not reachable.
+    index: Vec<u32>,
+    /// The edges leaving state `v`: `target[start[v]..start[v + 1]]`, one per
+    /// letter (so with repetitions).
+    start: Vec<usize>,
+    target: Vec<u32>,
+    /// The same edges reversed.
+    reverse_start: Vec<usize>,
+    reverse_target: Vec<u32>,
+    /// The strongly connected components in topological order: component
+    /// `c` is `members[component_start[c]..component_start[c + 1]]`.
+    component_start: Vec<usize>,
+    members: Vec<u32>,
+    component_of: Vec<u32>,
+    /// Whether each component contains a cycle.
+    cyclic: Vec<bool>,
+}
+
+impl WalkGraph {
+    fn build(p: &Presentation, automaton: &Automaton) -> Self {
+        let nodes = automaton.matched.len();
+        let objects = p.object_count();
+        let mut index = vec![NONE; nodes + objects];
+        let mut node: Vec<u32> = vec![ROOT; objects];
+        let mut object: Vec<u32> = (0..objects as u32).collect();
+        for (a, i) in index[nodes..].iter_mut().enumerate() {
+            *i = a as u32;
+        }
+        let mut start = vec![0usize];
+        let mut target = Vec::new();
+        let mut head = 0;
+        while head < object.len() {
+            let (u, at) = (node[head], object[head]);
+            for &g in p.leaving(at) {
+                let next = automaton.step(u, g);
+                if automaton.matched[next as usize] != NONE {
+                    continue;
+                }
+                let c = p.cod(g);
+                let key = if next == ROOT {
+                    nodes + c as usize
+                } else {
+                    next as usize
+                };
+                if index[key] == NONE {
+                    index[key] = u32::try_from(object.len()).expect("fewer than 2^32 states");
+                    node.push(next);
+                    object.push(c);
+                }
+                target.push(index[key]);
+            }
+            start.push(target.len());
+            head += 1;
+        }
+        let states = object.len();
+        // The reverse edges, by a counting sort on the targets.
+        let mut reverse_start = vec![0usize; states + 1];
+        for &w in &target {
+            reverse_start[w as usize + 1] += 1;
+        }
+        for v in 0..states {
+            reverse_start[v + 1] += reverse_start[v];
+        }
+        let mut cursor = reverse_start.clone();
+        let mut reverse_target = vec![0u32; target.len()];
+        for v in 0..states {
+            for &w in &target[start[v]..start[v + 1]] {
+                reverse_target[cursor[w as usize]] = v as u32;
+                cursor[w as usize] += 1;
+            }
+        }
+        // Tarjan's algorithm lists components in reverse topological order.
+        let components = strongly_connected(&start, &target);
+        let mut component_start = Vec::with_capacity(components.len() + 1);
+        let mut members = Vec::with_capacity(states);
+        let mut component_of = vec![0u32; states];
+        let mut cyclic = Vec::with_capacity(components.len());
+        component_start.push(0);
+        for (c, component) in components.iter().rev().enumerate() {
+            for &v in component {
+                component_of[v as usize] = c as u32;
+            }
+            let v = component[0] as usize;
+            cyclic
+                .push(component.len() > 1 || target[start[v]..start[v + 1]].contains(&(v as u32)));
+            members.extend_from_slice(component);
+            component_start.push(members.len());
+        }
+        Self {
+            nodes,
+            object,
+            index,
+            start,
+            target,
+            reverse_start,
+            reverse_target,
+            component_start,
+            members,
+            component_of,
+            cyclic,
+        }
+    }
+    fn edges(&self, v: u32) -> &[u32] {
+        &self.target[self.start[v as usize]..self.start[v as usize + 1]]
+    }
+    /// The state of automaton node `node` at `object`, or `NONE`.
+    fn state(&self, node: u32, object: u32) -> u32 {
+        if node == ROOT {
+            self.index[self.nodes + object as usize]
+        } else {
+            self.index[node as usize]
+        }
+    }
+    /// The number of walks from `(root, a)` to each state (`None`:
+    /// infinitely many).
+    fn counts(&self, a: u32) -> Vec<Option<GroupOrder>> {
+        let mut count = vec![Some(GroupOrder::zero()); self.object.len()];
+        count[a as usize] = Some(GroupOrder::one());
+        let nonzero = |x: &Option<GroupOrder>| x.as_ref().is_none_or(|x| !x.is_zero());
+        for (c, &cyclic) in self.cyclic.iter().enumerate() {
+            let members = &self.members[self.component_start[c]..self.component_start[c + 1]];
+            // Components are visited in topological order, so a member's
+            // count is final here. The graph is shared by all roots: a
+            // component not reached from `a` has count zero and is skipped
+            // (a cycle there makes no hom-set out of `a` infinite).
+            if !members.iter().any(|&v| nonzero(&count[v as usize])) {
+                continue;
+            }
+            if cyclic {
+                for &v in members {
+                    count[v as usize] = None;
+                }
+            }
+            for &v in members {
+                let y = count[v as usize].clone();
+                for &w in self.edges(v) {
+                    if self.component_of[w as usize] == c as u32 {
+                        continue;
+                    }
+                    match (&mut count[w as usize], &y) {
+                        (Some(x), Some(y)) => x.add_order(y),
+                        (slot, _) => *slot = None,
+                    }
+                }
+            }
+        }
+        count
+    }
+    /// The length of a shortest walk from each state to a state at `b`, or
+    /// `NONE` if there is none.
+    fn distances_to(&self, b: u32) -> Vec<u32> {
+        let mut distance = vec![NONE; self.object.len()];
+        let mut queue: Vec<u32> = Vec::new();
+        for (v, &object) in self.object.iter().enumerate() {
+            if object == b {
+                distance[v] = 0;
+                queue.push(v as u32);
+            }
+        }
+        let mut head = 0;
+        while head < queue.len() {
+            let w = queue[head] as usize;
+            head += 1;
+            for &v in &self.reverse_target[self.reverse_start[w]..self.reverse_start[w + 1]] {
+                if distance[v as usize] == NONE {
+                    distance[v as usize] = distance[w] + 1;
+                    queue.push(v);
+                }
+            }
+        }
+        distance
+    }
+}
+
+/// Composites `f ; h` along a spanning tree of the morphisms out of each
+/// object: `f ; h = (f ; parent(h)) · last(h)`, and `f ; id = f` at the
+/// root. The values for the current `f` are memoized; a value missing from
+/// the memo is computed up the tree (filling the memo on the way back), so
+/// the result never depends on the order of the calls, and when the calls
+/// come row by row, as `ValidatedFinCat::from_fn` makes them, each costs
+/// O(1) amortized instead of the length of a word of `h`. A resource
+/// checkpoint is taken at each new row; once one fails, every composite is
+/// `None` and the failure is kept for [`RowMemo::finish`].
+pub(crate) struct RowMemo {
+    current: u32,
+    epoch: u32,
+    stamp: Vec<u32>,
+    value: Vec<u32>,
+    chain: Vec<u32>,
+    interrupted: Option<caylex_core::Error>,
+}
+impl RowMemo {
+    pub(crate) fn new(morphisms: usize) -> Self {
+        Self {
+            current: NONE,
+            epoch: 0,
+            stamp: vec![0; morphisms],
+            value: vec![0; morphisms],
+            chain: Vec::new(),
+            interrupted: None,
+        }
+    }
+    /// The result of `from_fn` run with this memo: a failed checkpoint
+    /// takes precedence over the error it caused.
+    pub(crate) fn finish<T>(self, result: caylex_fincat::Result<T>) -> Result<T> {
+        match self.interrupted {
+            Some(e) => Err(e.into()),
+            None => Ok(result?),
+        }
+    }
+    /// `f ; h`, given the tree (`parent[h]` is `NONE` at an identity) and
+    /// `step(x, y) = x · last(y)`; `None` if a step fails.
+    pub(crate) fn compose(
+        &mut self,
+        f: u32,
+        h: u32,
+        parent: &[u32],
+        mut step: impl FnMut(u32, u32) -> Option<u32>,
+    ) -> Option<u32> {
+        if self.interrupted.is_some() {
+            return None;
+        }
+        if f != self.current {
+            if let Err(e) = checkpoint() {
+                self.interrupted = Some(e);
+                return None;
+            }
+            self.current = f;
+            if self.epoch == u32::MAX {
+                self.stamp.fill(0);
+                self.epoch = 0;
+            }
+            self.epoch += 1;
+        }
+        self.chain.clear();
+        let mut x = h;
+        let mut value = loop {
+            if self.stamp[x as usize] == self.epoch {
+                break self.value[x as usize];
+            }
+            let up = parent[x as usize];
+            if up == NONE {
+                break f;
+            }
+            self.chain.push(x);
+            x = up;
+        };
+        while let Some(y) = self.chain.pop() {
+            value = step(value, y)?;
+            self.stamp[y as usize] = self.epoch;
+            self.value[y as usize] = value;
+        }
+        Some(value)
+    }
+}
+
+/// The irreducible words from each object, numbered depth-first in the
+/// order visited. They are prefix-closed (a prefix of an irreducible word
+/// is irreducible), so they form a trie: a word other than an identity is
+/// its `parent` followed by its `last` letter.
+struct WordTrie {
+    dom: Vec<u32>,
+    cod: Vec<u32>,
+    parent: Vec<u32>,
+    last: Vec<u32>,
+    /// Where each word's row of `act` starts; a row has one entry per
+    /// generator leaving the word's end.
+    row: Vec<usize>,
+    /// `act[row[f] + slot[g]]` is the word of `f · g` (its normal form).
+    act: Vec<u32>,
+}
+impl WordTrie {
+    fn push(
+        &mut self,
+        p: &Presentation,
+        (dom, cod): (u32, u32),
+        (parent, last): (u32, u32),
+        limit: usize,
+    ) -> Result<u32> {
+        let f = self.dom.len();
+        let f = u32::try_from(f)
+            .ok()
+            .filter(|&f| f != NONE && (f as usize) < limit)
+            .ok_or(Error::TooLarge(limit))?;
+        self.dom.push(dom);
+        self.cod.push(cod);
+        self.parent.push(parent);
+        self.last.push(last);
+        self.row.push(self.act.len());
+        self.act
+            .extend(std::iter::repeat_n(NONE, p.leaving(cod).len()));
+        Ok(f)
+    }
+    /// The word of `f`, into `out`.
+    fn word_into(&self, f: u32, out: &mut Vec<u32>) {
+        out.clear();
+        let mut x = f;
+        while self.parent[x as usize] != NONE {
+            out.push(self.last[x as usize]);
+            x = self.parent[x as usize];
+        }
+        out.reverse();
+    }
 }
 
 /// A confluent, terminating rewriting system for a presentation, checked
 /// by [`Rewriting::verify`].
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Rewriting {
     presentation: Arc<Presentation>,
     rules: Vec<Rule>,
     automaton: Automaton,
+    /// Built on first use by the hom-set queries.
+    graph: OnceLock<WalkGraph>,
+}
+
+impl fmt::Debug for Rewriting {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Rewriting")
+            .field("rules", &self.rules.len())
+            .field("letters", &self.automaton.letters)
+            .finish_non_exhaustive()
+    }
 }
 
 /// The cardinality of a hom-set.
@@ -177,76 +701,120 @@ impl Rewriting {
     pub fn complete(presentation: Arc<Presentation>, limits: &Limits) -> Result<Self> {
         let _scope = caylex_core::ResourceScope::enter(limits.resources())?;
         let letters = presentation.generator_count();
-        // (serial, rule); serials give the order of creation.
-        let mut rules: Vec<(usize, Rule)> = Vec::new();
-        let mut pending: VecDeque<(u32, Vec<u32>, Vec<u32>)> =
-            presentation.equations().iter().cloned().collect();
-        let mut serial = 0usize;
+        let mut c = Completion::new(letters);
+        let mut pending: VecDeque<Pending> = presentation
+            .equations()
+            .iter()
+            .map(|(start, l, r)| Pending::Equation(*start, l.clone(), r.clone()))
+            .collect();
         let mut processed = 0usize;
-        let mut automaton = Automaton::build(letters, &[]);
-        let current =
-            |rules: &[(usize, Rule)]| rules.iter().map(|(_, r)| r.clone()).collect::<Vec<_>>();
-        let mut plain: Vec<Rule> = Vec::new();
+        let (mut w1, mut w2, mut u, mut v) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         loop {
-            caylex_core::resources::checkpoint()?;
-            if let Some((start, u, v)) = pending.pop_front() {
-                let (u, v) = (
-                    reduce(&automaton, &plain, &u),
-                    reduce(&automaton, &plain, &v),
-                );
+            checkpoint()?;
+            if let Some(next) = pending.pop_front() {
+                let start = match next {
+                    Pending::Equation(start, l, r) => {
+                        c.reduce_into(&l, &mut u);
+                        c.reduce_into(&r, &mut v);
+                        start
+                    }
+                    Pending::Overlap {
+                        first,
+                        second,
+                        overlap: k,
+                    } => {
+                        let (Some(a), Some(b)) = (&c.rules[first], &c.rules[second]) else {
+                            continue;
+                        };
+                        w1.clear();
+                        w1.extend_from_slice(&a.rhs);
+                        w1.extend_from_slice(&b.lhs[k..]);
+                        w2.clear();
+                        w2.extend_from_slice(&a.lhs[..a.lhs.len() - k]);
+                        w2.extend_from_slice(&b.rhs);
+                        let start = a.start;
+                        c.reduce_into(&w1, &mut u);
+                        c.reduce_into(&w2, &mut v);
+                        start
+                    }
+                };
                 if u == v {
                     continue;
                 }
                 let (lhs, rhs) = if shortlex(&u, &v) == Ordering::Greater {
-                    (u, v)
+                    (&u, &v)
                 } else {
-                    (v, u)
+                    (&v, &u)
                 };
-                if lhs.len() > limits.max_length || rules.len() >= limits.max_rules {
-                    return Err(Error::CompletionLimit { rules: rules.len() });
+                if lhs.len() > limits.max_length || c.live >= limits.max_rules {
+                    return Err(Error::CompletionLimit { rules: c.live });
                 }
-                let new_serial = serial;
-                serial += 1;
                 // Rules whose left side contains the new one return as
                 // equations.
-                let mut kept = Vec::with_capacity(rules.len() + 1);
-                for (s, rule) in rules.drain(..) {
-                    if contains(&rule.lhs, &lhs) {
-                        pending.push_back((rule.start, rule.lhs, rule.rhs));
-                    } else {
-                        kept.push((s, rule));
+                for s in 0..c.rules.len() {
+                    if c.rules[s]
+                        .as_ref()
+                        .is_some_and(|rule| contains(&rule.lhs, lhs))
+                    {
+                        let rule = c.delete(s);
+                        pending.push_back(Pending::Equation(rule.start, rule.lhs, rule.rhs));
                     }
                 }
-                kept.push((new_serial, Rule { start, lhs, rhs }));
-                rules = kept;
-                plain = current(&rules);
-                automaton = Automaton::build(letters, &plain);
-                for i in 0..rules.len() {
-                    let rhs = reduce(&automaton, &plain, &rules[i].1.rhs);
-                    rules[i].1.rhs = rhs.clone();
-                    plain[i].rhs = rhs;
+                c.insert(Rule {
+                    start,
+                    lhs: lhs.clone(),
+                    rhs: rhs.clone(),
+                })?;
+                // Every right side was a normal form for the rules before
+                // this one (each was normalized when the last rule came, and
+                // deleting rules keeps it so), so only those that contain
+                // the new left side can be reducible now; the new rule's own
+                // right side cannot contain its left side, being smaller in
+                // shortlex. Normalizing just those leaves every right side as
+                // normalizing all of them would.
+                for s in 0..c.rules.len() {
+                    let Some(rule) = &c.rules[s] else {
+                        continue;
+                    };
+                    if contains(&rule.rhs, lhs) {
+                        w2.clone_from(&rule.rhs);
+                        c.reduce_into(&w2, &mut w1);
+                        if let Some(rule) = &mut c.rules[s] {
+                            rule.rhs.clone_from(&w1);
+                        }
+                    }
                 }
                 continue;
             }
-            // Overlap the next rule with every earlier one and itself.
-            let Some(i) = rules.iter().position(|(s, _)| *s >= processed) else {
+            // Overlap the next live rule with every earlier live one and
+            // itself.
+            while c.rules.get(processed).is_some_and(Option::is_none) {
+                processed += 1;
+            }
+            let Some(Some(a)) = c.rules.get(processed) else {
                 break;
             };
-            let t = rules[i].0;
-            for j in 0..rules.len() {
-                if rules[j].0 <= t {
-                    overlaps(&rules[i].1, &rules[j].1, &mut pending);
-                    if j != i {
-                        overlaps(&rules[j].1, &rules[i].1, &mut pending);
+            let t = processed;
+            for (j, b) in c.rules[..=t].iter().enumerate() {
+                if let Some(b) = b {
+                    overlaps((t, a), (j, b), &mut pending);
+                    if j != t {
+                        overlaps((j, b), (t, a), &mut pending);
                     }
                 }
             }
             processed = t + 1;
         }
+        let rules: Vec<Rule> = c.rules.into_iter().flatten().collect();
+        let left_sides = rules.iter().enumerate().map(|(i, rule)| {
+            let i = u32::try_from(i).expect("fewer than 2^32 rules");
+            (&rule.lhs[..], i)
+        });
         let system = Self {
+            automaton: Automaton::build(letters, left_sides),
             presentation,
-            rules: plain,
-            automaton,
+            rules,
+            graph: OnceLock::new(),
         };
         system.verify()?;
         Ok(system)
@@ -259,18 +827,39 @@ impl Rewriting {
         &self.rules
     }
     pub(crate) fn reduce(&self, word: &[u32]) -> Vec<u32> {
-        reduce(&self.automaton, &self.rules, word)
+        let mut out = Vec::with_capacity(word.len());
+        self.reduce_into(word, &mut Scratch::default(), &mut out);
+        out
     }
     /// The normal form of a path.
     pub fn normal_form(&self, path: &Path) -> Result<Path> {
         let (start, letters) = self.presentation.letters(path)?;
-        Ok(self.presentation.path(start, &self.reduce(&letters)))
+        Ok(self
+            .presentation
+            .path_unchecked(start, &self.reduce(&letters)))
     }
     /// Whether two paths are equal in the presented category.
     pub fn equal(&self, a: &Path, b: &Path) -> Result<bool> {
-        let ((sa, la), (sb, lb)) = (self.presentation.letters(a)?, self.presentation.letters(b)?);
         let p = &self.presentation;
-        Ok(sa == sb && p.end(sa, &la) == p.end(sb, &lb) && self.reduce(&la) == self.reduce(&lb))
+        let ((sa, la, ea), (sb, lb, eb)) = (p.checked(a)?, p.checked(b)?);
+        Ok(sa == sb && ea == eb && self.reduce(&la) == self.reduce(&lb))
+    }
+
+    fn reduce_into(&self, word: &[u32], scratch: &mut Scratch, out: &mut Vec<u32>) {
+        let rule = |r: u32| &self.rules[r as usize];
+        reduce_into(&self.automaton, rule, word, scratch, out);
+    }
+    /// Whether `w1` and `w2` have the same normal form.
+    fn joinable(
+        &self,
+        w1: &[u32],
+        w2: &[u32],
+        scratch: &mut Scratch,
+        (n1, n2): (&mut Vec<u32>, &mut Vec<u32>),
+    ) -> bool {
+        self.reduce_into(w1, scratch, n1);
+        self.reduce_into(w2, scratch, n2);
+        n1 == n2
     }
 
     /// The certificate of the module documentation.
@@ -285,317 +874,344 @@ impl Rewriting {
                 return Err(Error::CertificateRejected("a rule"));
             }
         }
-        let joinable = |w1: &[u32], w2: &[u32], word: &[u32]| {
-            if self.reduce(w1) == self.reduce(w2) {
-                Ok(())
-            } else {
-                Err(Error::NotConfluent {
-                    word: word.to_vec(),
-                })
-            }
-        };
+        let mut scratch = Scratch::default();
+        let (mut w1, mut w2, mut n1, mut n2) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for (i, a) in self.rules.iter().enumerate() {
+            checkpoint()?;
             for (j, b) in self.rules.iter().enumerate() {
                 // Proper overlaps: a = x y, b = y z.
                 for k in 1..a.lhs.len().min(b.lhs.len()) {
                     if a.lhs[a.lhs.len() - k..] == b.lhs[..k] {
-                        let mut word = a.lhs.clone();
-                        word.extend_from_slice(&b.lhs[k..]);
-                        let mut w1 = a.rhs.clone();
+                        w1.clear();
+                        w1.extend_from_slice(&a.rhs);
                         w1.extend_from_slice(&b.lhs[k..]);
-                        let mut w2 = a.lhs[..a.lhs.len() - k].to_vec();
+                        w2.clear();
+                        w2.extend_from_slice(&a.lhs[..a.lhs.len() - k]);
                         w2.extend_from_slice(&b.rhs);
-                        joinable(&w1, &w2, &word)?;
+                        if !self.joinable(&w1, &w2, &mut scratch, (&mut n1, &mut n2)) {
+                            let mut word = a.lhs.clone();
+                            word.extend_from_slice(&b.lhs[k..]);
+                            return Err(Error::NotConfluent { word });
+                        }
                     }
                 }
-                // Inclusions: a = x b z.
+                // Inclusions: a = x b z. A system from `complete` is
+                // interreduced, so there are none; they are still checked,
+                // since the certificate must not assume what it is there to
+                // establish.
                 if i != j && b.lhs.len() <= a.lhs.len() {
                     for at in 0..=a.lhs.len() - b.lhs.len() {
                         if a.lhs[at..at + b.lhs.len()] == b.lhs[..] {
-                            let mut w2 = a.lhs[..at].to_vec();
+                            w2.clear();
+                            w2.extend_from_slice(&a.lhs[..at]);
                             w2.extend_from_slice(&b.rhs);
                             w2.extend_from_slice(&a.lhs[at + b.lhs.len()..]);
-                            joinable(&a.rhs, &w2, &a.lhs)?;
+                            if !self.joinable(&a.rhs, &w2, &mut scratch, (&mut n1, &mut n2)) {
+                                return Err(Error::NotConfluent {
+                                    word: a.lhs.clone(),
+                                });
+                            }
                         }
                     }
                 }
             }
         }
         for (_, l, r) in p.equations() {
-            joinable(l, r, l)?;
+            if !self.joinable(l, r, &mut scratch, (&mut n1, &mut n2)) {
+                return Err(Error::NotConfluent { word: l.clone() });
+            }
         }
         Ok(())
     }
 
-    /// The irreducible words from the objects `roots` as a graph of
-    /// automaton states `(node, object)`, with the number of words reaching
-    /// each state (`None`: infinitely many).
-    fn walks(&self, roots: &[u32]) -> (Vec<(u32, u32)>, Vec<Option<GroupOrder>>) {
-        let p = &self.presentation;
-        let mut index: HashMap<(u32, u32), usize> = HashMap::new();
-        let mut states: Vec<(u32, u32)> = roots.iter().map(|&a| (ROOT, a)).collect();
-        for (i, &key) in states.iter().enumerate() {
-            index.insert(key, i);
+    fn graph(&self) -> &WalkGraph {
+        self.graph
+            .get_or_init(|| WalkGraph::build(&self.presentation, &self.automaton))
+    }
+    fn check_object(&self, a: u32) -> Result<()> {
+        if (a as usize) < self.presentation.object_count() {
+            Ok(())
+        } else {
+            Err(Error::InvalidPath)
         }
-        let mut edges: Vec<Vec<usize>> = vec![Vec::new(); states.len()];
-        let mut head = 0;
-        while head < states.len() {
-            let (node, object) = states[head];
-            for &g in p.leaving(object) {
-                let next = self.automaton.step(node, g);
-                if self.automaton.matched[next as usize] != NONE {
-                    continue;
-                }
-                let key = (next, p.cod(g));
-                let target = *index.entry(key).or_insert_with(|| {
-                    states.push(key);
-                    edges.push(Vec::new());
-                    states.len() - 1
-                });
-                edges[head].push(target);
-            }
-            head += 1;
-        }
-        let components = strongly_connected(&edges);
-        // Tarjan's algorithm lists components in reverse topological order;
-        // counts flow forward, so process them in topological order.
-        let mut count: Vec<Option<GroupOrder>> = vec![Some(GroupOrder::zero()); states.len()];
-        for c in count.iter_mut().take(roots.len()) {
-            *c = Some(GroupOrder::one());
-        }
-        let mut component_of = vec![0usize; states.len()];
-        for (c, members) in components.iter().enumerate() {
-            for &v in members {
-                component_of[v] = c;
-            }
-        }
-        for members in components.iter().rev() {
-            let cyclic = members.len() > 1 || edges[members[0]].contains(&members[0]);
-            if cyclic
-                && members
-                    .iter()
-                    .any(|&v| count[v] != Some(GroupOrder::zero()))
-            {
-                for &v in members {
-                    count[v] = None;
-                }
-            }
-            for &v in members {
-                for &w in &edges[v] {
-                    if component_of[w] == component_of[v] {
-                        continue;
-                    }
-                    count[w] = match (&count[w], &count[v]) {
-                        (Some(x), Some(y)) => {
-                            let mut sum = x.clone();
-                            sum.add_order(y);
-                            Some(sum)
-                        }
-                        _ => None,
-                    };
-                }
-            }
-        }
-        (states, count)
     }
 
-    /// `|C(a, b)|`.
-    pub fn hom_size(&self, a: u32, b: u32) -> HomSize {
-        self.hom_sizes(a).swap_remove(b as usize)
+    /// `|C(a, b)|`, or [`Error::InvalidPath`] if `a` or `b` is not an
+    /// object. To ask for every `b`, [`Self::hom_sizes`] answers at once.
+    pub fn hom_size(&self, a: u32, b: u32) -> Result<HomSize> {
+        self.check_object(b)?;
+        Ok(self.hom_sizes(a)?.swap_remove(b as usize))
     }
     /// `|C(a, b)|` for every object `b`, from one count of the irreducible
-    /// walks out of `a` (a state reached through a cycle is reached by
-    /// infinitely many words, of pairwise different lengths; the others by
-    /// the number counted along the acyclic part).
-    pub fn hom_sizes(&self, a: u32) -> Vec<HomSize> {
-        let (states, count) = self.walks(&[a]);
+    /// walks out of `a` on the shared walk graph (a state reached through a
+    /// cycle is reached by infinitely many words, of pairwise different
+    /// lengths; the others by the number counted along the acyclic part),
+    /// or [`Error::InvalidPath`] if `a` is not an object.
+    pub fn hom_sizes(&self, a: u32) -> Result<Vec<HomSize>> {
+        self.check_object(a)?;
+        let graph = self.graph();
+        let count = graph.counts(a);
         let mut sizes = vec![HomSize::Finite(GroupOrder::zero()); self.presentation.object_count()];
-        for (v, &(_, object)) in states.iter().enumerate() {
+        for (&object, x) in graph.object.iter().zip(&count) {
             let size = &mut sizes[object as usize];
-            match (&mut *size, &count[v]) {
+            match (&mut *size, x) {
                 (HomSize::Finite(total), Some(x)) => total.add_order(x),
                 (_, None) => *size = HomSize::Infinite,
                 (HomSize::Infinite, Some(_)) => {}
             }
         }
-        sizes
+        Ok(sizes)
     }
-    /// Whether every hom-set is finite: no cycle of irreducible walks is
-    /// reachable from any object (one pass from all objects at once).
+    /// Whether every hom-set is finite: the walk graph, which holds the
+    /// states reachable from every object, has no cycle.
+    #[must_use]
     pub fn is_finite(&self) -> bool {
-        let objects: Vec<u32> = (0..self.presentation.object_count() as u32).collect();
-        self.walks(&objects).1.iter().all(Option::is_some)
+        !self.graph().cyclic.contains(&true)
     }
 
     /// The morphisms `a → b` given by words of length at most `max_length`,
-    /// as normal forms in shortlex order; at most `limit` of them, else an
-    /// error.
+    /// as normal forms in shortlex order, or [`Error::TooLarge`] if there
+    /// are more than `limit` of them ([`Error::InvalidPath`] if `a` or `b`
+    /// is not an object).
+    ///
+    /// The irreducible words from `a` are searched breadth-first, keeping
+    /// only those that the walk graph extends to `b` within `max_length`
+    /// letters. So every word kept is a prefix of one of these morphisms,
+    /// and the words kept of one length are prefixes of pairwise different
+    /// ones, none shorter than that length: a length with more words than
+    /// `limit` minus the morphisms already found fails at once, so at most
+    /// `limit + 1` words of each length are held, whatever `max_length`.
     pub fn morphisms(&self, a: u32, b: u32, max_length: usize, limit: usize) -> Result<Vec<Path>> {
-        let mut out = Vec::new();
-        self.irreducible(a, max_length, limit, &mut |word, end| {
-            if end == b {
-                out.push(word.to_vec());
-            }
-        })?;
-        out.sort_by(|x, y| shortlex(x, y));
-        Ok(out.iter().map(|w| self.presentation.path(a, w)).collect())
-    }
-
-    /// Calls `visit(word, end)` for every irreducible word from `a` of
-    /// length at most `max_length`, failing after `limit` words.
-    fn irreducible(
-        &self,
-        a: u32,
-        max_length: usize,
-        limit: usize,
-        visit: &mut dyn FnMut(&[u32], u32),
-    ) -> Result<()> {
+        self.check_object(a)?;
+        self.check_object(b)?;
         let p = &self.presentation;
-        let mut word = Vec::new();
-        let mut count = 0usize;
-        // Depth-first over (node, object) with an explicit stack of
-        // (state, next generator position).
-        let mut stack: Vec<(u32, u32, usize)> = vec![(ROOT, a, 0)];
-        visit(&word, a);
-        count += 1;
-        while let Some(&mut (node, object, ref mut position)) = stack.last_mut() {
-            let leaving = p.leaving(object);
-            if *position == leaving.len() || word.len() == max_length {
-                stack.pop();
-                word.pop();
-                continue;
-            }
-            let g = leaving[*position];
-            *position += 1;
-            let next = self.automaton.step(node, g);
-            if self.automaton.matched[next as usize] != NONE {
-                continue;
-            }
-            word.push(g);
-            count += 1;
-            if count > limit {
+        let graph = self.graph();
+        let distance = graph.distances_to(b);
+        let fits = |length: usize, state: u32| {
+            let d = distance[state as usize];
+            d != NONE && (d as usize) <= max_length.saturating_sub(length) && length <= max_length
+        };
+        // The words kept, as (automaton node, state, parent, last letter).
+        let (mut node, mut state, mut parent, mut last) =
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        if fits(0, a) {
+            node.push(ROOT);
+            state.push(a);
+            parent.push(usize::MAX);
+            last.push(NONE);
+        }
+        let mut found: Vec<usize> = Vec::new();
+        let (mut level, mut length) = (0..node.len(), 0usize);
+        while !level.is_empty() {
+            if found.len().saturating_add(level.len()) > limit {
                 return Err(Error::TooLarge(limit));
             }
-            caylex_core::resources::checkpoint()?;
-            visit(&word, p.cod(g));
-            stack.push((next, p.cod(g), 0));
+            found.extend(
+                level
+                    .clone()
+                    .filter(|&w| graph.object[state[w] as usize] == b),
+            );
+            let end = node.len();
+            for w in level {
+                checkpoint()?;
+                for &g in p.leaving(graph.object[state[w] as usize]) {
+                    let next = self.automaton.step(node[w], g);
+                    if self.automaton.matched[next as usize] != NONE {
+                        continue;
+                    }
+                    let s = graph.state(next, p.cod(g));
+                    if fits(length + 1, s) {
+                        node.push(next);
+                        state.push(s);
+                        parent.push(w);
+                        last.push(g);
+                    }
+                }
+            }
+            level = end..node.len();
+            length += 1;
         }
-        Ok(())
+        let mut word = Vec::new();
+        Ok(found
+            .iter()
+            .map(|&w| {
+                word.clear();
+                let mut x = w;
+                while parent[x] != usize::MAX {
+                    word.push(last[x]);
+                    x = parent[x];
+                }
+                word.reverse();
+                p.path_unchecked(a, &word)
+            })
+            .collect())
     }
 
     /// The presented category as a finite category, with the normal form
     /// behind each morphism, if it is finite with at most `limit`
     /// morphisms, and the axioms checked again by `ValidatedFinCat::from_fn`.
     ///
-    /// Composition: the morphism of a word is the composite of its letters,
-    /// so `f ; h = f ; g_1 ; … ; g_k` for the normal form `g_1 … g_k` of `h`.
-    /// The right action `f ; g` of each generator is tabulated once (one
-    /// reduction per morphism and generator); a composite is then a fold of
-    /// the table over the word of `h`, with no reduction or hashing.
+    /// The morphisms are the irreducible words, numbered depth-first from
+    /// each object; they form a trie (prefixes of irreducible words are
+    /// irreducible). The right action
+    /// `f · g` of each generator is tabulated once: when the word `f g` is
+    /// irreducible it is a child in the trie, recorded during the search;
+    /// otherwise it is reduced once and its normal form, an irreducible word
+    /// from the same object, is followed down the trie. Composition: the
+    /// morphism of a word is the composite of its letters, so
+    /// `f ; h = (f ; parent(h)) · last(h)`, memoized row by row (a value
+    /// missing from the memo is computed up the trie, so the result does not
+    /// depend on the order in which `from_fn` asks).
     pub fn to_fincat(&self, limit: usize) -> Result<(ValidatedFinCat, Vec<Path>)> {
         if !self.is_finite() {
             return Err(Error::Infinite);
         }
         let p = &self.presentation;
-        let mut words: Vec<(u32, Vec<u32>, u32)> = Vec::new();
-        for a in 0..p.object_count() as u32 {
-            let remaining = limit.saturating_sub(words.len());
-            self.irreducible(a, usize::MAX, remaining, &mut |word, end| {
-                words.push((a, word.to_vec(), end));
-            })?;
-        }
-        let index: HashMap<(u32, Vec<u32>), u32> = words
-            .iter()
-            .enumerate()
-            .map(|(i, (a, w, _))| ((*a, w.clone()), i as u32))
-            .collect();
-        let width = (0..p.object_count() as u32)
-            .map(|a| p.leaving(a).len())
-            .max()
-            .unwrap_or(0);
         let mut slot = vec![0usize; p.generator_count()];
         for a in 0..p.object_count() as u32 {
             for (i, &g) in p.leaving(a).iter().enumerate() {
                 slot[g as usize] = i;
             }
         }
-        let mut act = vec![NONE; words.len() * width];
-        for (f, (a, w, end)) in words.iter().enumerate() {
-            caylex_core::resources::checkpoint()?;
-            for &g in p.leaving(*end) {
-                let mut v = w.clone();
-                v.push(g);
-                act[f * width + slot[g as usize]] = *index
-                    .get(&(*a, self.reduce(&v)))
-                    .ok_or(Error::CertificateRejected("a normal form"))?;
+        let mut trie = WordTrie {
+            dom: Vec::new(),
+            cod: Vec::new(),
+            parent: Vec::new(),
+            last: Vec::new(),
+            row: Vec::new(),
+            act: Vec::new(),
+        };
+        let mut identity = Vec::with_capacity(p.object_count());
+        for a in 0..p.object_count() as u32 {
+            let id = trie.push(p, (a, a), (NONE, NONE), limit)?;
+            identity.push(id);
+            // Depth-first with an explicit stack of (word, automaton node,
+            // next generator position).
+            let mut stack: Vec<(u32, u32, usize)> = vec![(id, ROOT, 0)];
+            while let Some(&mut (f, node, ref mut position)) = stack.last_mut() {
+                let leaving = p.leaving(trie.cod[f as usize]);
+                if *position == leaving.len() {
+                    stack.pop();
+                    continue;
+                }
+                let g = leaving[*position];
+                *position += 1;
+                let next = self.automaton.step(node, g);
+                if self.automaton.matched[next as usize] != NONE {
+                    continue;
+                }
+                checkpoint()?;
+                let h = trie.push(p, (a, p.cod(g)), (f, g), limit)?;
+                trie.act[trie.row[f as usize] + slot[g as usize]] = h;
+                stack.push((h, next, 0));
             }
         }
-        let identity = (0..p.object_count() as u32)
-            .map(|a| index[&(a, Vec::new())])
+        let rejected = || Error::CertificateRejected("a normal form");
+        let mut scratch = Scratch::default();
+        let (mut word, mut normal) = (Vec::new(), Vec::new());
+        for f in 0..trie.dom.len() {
+            let leaving = p.leaving(trie.cod[f]);
+            let row = trie.row[f];
+            if trie.act[row..row + leaving.len()]
+                .iter()
+                .all(|&x| x != NONE)
+            {
+                continue;
+            }
+            checkpoint()?;
+            trie.word_into(f as u32, &mut word);
+            for (i, &g) in leaving.iter().enumerate() {
+                if trie.act[row + i] != NONE {
+                    continue;
+                }
+                word.push(g);
+                self.reduce_into(&word, &mut scratch, &mut normal);
+                word.pop();
+                let mut x = identity[trie.dom[f] as usize];
+                for &h in &normal {
+                    let y = trie.act[trie.row[x as usize] + slot[h as usize]];
+                    // A child in the trie: the normal form is irreducible.
+                    if y == NONE || trie.parent[y as usize] != x || trie.last[y as usize] != h {
+                        return Err(rejected());
+                    }
+                    x = y;
+                }
+                trie.act[row + i] = x;
+            }
+        }
+        let paths = (0..trie.dom.len() as u32)
+            .map(|f| {
+                trie.word_into(f, &mut word);
+                p.path_unchecked(trie.dom[f as usize], &word)
+            })
             .collect();
-        let category = ValidatedFinCat::from_fn(
-            p.object_count(),
-            words.iter().map(|&(a, _, _)| a).collect(),
-            words.iter().map(|&(_, _, b)| b).collect(),
-            identity,
-            |f, h| {
-                Some(
-                    words[h as usize]
-                        .1
-                        .iter()
-                        .fold(f, |x, &g| act[x as usize * width + slot[g as usize]]),
-                )
-            },
-        )?;
-        let paths = words.iter().map(|(a, w, _)| p.path(*a, w)).collect();
-        Ok((category, paths))
+        let WordTrie {
+            dom,
+            cod,
+            parent,
+            last,
+            row,
+            act,
+        } = trie;
+        let mut memo = RowMemo::new(dom.len());
+        let category = ValidatedFinCat::from_fn(p.object_count(), dom, cod, identity, |f, h| {
+            memo.compose(f, h, &parent, |x, y| {
+                let g = last[y as usize];
+                act.get(row[x as usize] + slot[g as usize])
+                    .copied()
+                    .filter(|&z| z != NONE)
+            })
+        });
+        Ok((memo.finish(category)?, paths))
     }
 }
 
-/// The critical pairs of the proper overlaps of `a` followed by `b`.
-fn overlaps(a: &Rule, b: &Rule, pending: &mut VecDeque<(u32, Vec<u32>, Vec<u32>)>) {
+/// The critical pairs of the proper overlaps of rule `a` followed by rule
+/// `b` (each with its order of creation).
+fn overlaps((i, a): (usize, &Rule), (j, b): (usize, &Rule), pending: &mut VecDeque<Pending>) {
     for k in 1..a.lhs.len().min(b.lhs.len()) {
         if a.lhs[a.lhs.len() - k..] == b.lhs[..k] {
-            let mut w1 = a.rhs.clone();
-            w1.extend_from_slice(&b.lhs[k..]);
-            let mut w2 = a.lhs[..a.lhs.len() - k].to_vec();
-            w2.extend_from_slice(&b.rhs);
-            pending.push_back((a.start, w1, w2));
+            pending.push_back(Pending::Overlap {
+                first: i,
+                second: j,
+                overlap: k,
+            });
         }
     }
 }
 
-/// Tarjan's strongly connected components (iterative), in reverse
+/// Tarjan's strongly connected components (iterative) of the graph with
+/// edges `target[start[v]..start[v + 1]]` out of `v`, in reverse
 /// topological order.
-fn strongly_connected(edges: &[Vec<usize>]) -> Vec<Vec<usize>> {
-    let n = edges.len();
+fn strongly_connected(start: &[usize], target: &[u32]) -> Vec<Vec<u32>> {
+    let n = start.len() - 1;
     let mut index = vec![usize::MAX; n];
     let mut low = vec![0usize; n];
     let mut on_stack = vec![false; n];
-    let mut stack = Vec::new();
+    let mut stack: Vec<u32> = Vec::new();
     let mut components = Vec::new();
     let mut counter = 0;
     for root in 0..n {
         if index[root] != usize::MAX {
             continue;
         }
-        let mut call: Vec<(usize, usize)> = vec![(root, 0)];
+        let mut call: Vec<(usize, usize)> = vec![(root, start[root])];
         index[root] = counter;
         low[root] = counter;
         counter += 1;
-        stack.push(root);
+        stack.push(root as u32);
         on_stack[root] = true;
         while let Some(&mut (v, ref mut i)) = call.last_mut() {
-            if *i < edges[v].len() {
-                let w = edges[v][*i];
+            if *i < start[v + 1] {
+                let w = target[*i] as usize;
                 *i += 1;
                 if index[w] == usize::MAX {
                     index[w] = counter;
                     low[w] = counter;
                     counter += 1;
-                    stack.push(w);
+                    stack.push(w as u32);
                     on_stack[w] = true;
-                    call.push((w, 0));
+                    call.push((w, start[w]));
                 } else if on_stack[w] {
                     low[v] = low[v].min(index[w]);
                 }
@@ -608,9 +1224,9 @@ fn strongly_connected(edges: &[Vec<usize>]) -> Vec<Vec<usize>> {
                     let mut component = Vec::new();
                     loop {
                         let w = stack.pop().expect("on the stack");
-                        on_stack[w] = false;
+                        on_stack[w as usize] = false;
                         component.push(w);
-                        if w == v {
+                        if w as usize == v {
                             break;
                         }
                     }

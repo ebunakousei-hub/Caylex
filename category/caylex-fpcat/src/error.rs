@@ -12,8 +12,8 @@ pub enum Error {
     CompletionLimit {
         rules: usize,
     },
-    /// Todd–Coxeter enumeration defined `Limits::max_elements` elements
-    /// without finishing (the result may be infinite).
+    /// Todd–Coxeter enumeration reached `Limits::max_elements` live
+    /// elements without finishing (the result may be infinite).
     EnumerationLimit {
         elements: usize,
     },
@@ -55,7 +55,10 @@ impl fmt::Display for Error {
                 write!(f, "Knuth-Bendix completion stopped at {rules} rules")
             }
             Self::EnumerationLimit { elements } => {
-                write!(f, "Todd-Coxeter enumeration stopped at {elements} elements")
+                write!(
+                    f,
+                    "Todd-Coxeter enumeration stopped at {elements} live elements"
+                )
             }
             Self::NotConfluent { word } => write!(f, "the overlap {word:?} is not joinable"),
             Self::Infinite => write!(f, "the category is infinite"),

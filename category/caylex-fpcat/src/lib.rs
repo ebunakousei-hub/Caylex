@@ -23,7 +23,7 @@
 //! let p = Arc::new(Presentation::new(Arc::new(s.build()?))?);
 //! let r = Rewriting::complete(Arc::clone(&p), &Limits::default())?;
 //! assert!(r.equal(&Path::new(x, [b, a, b]), &Path::new(x, [a, b, b]))?);
-//! assert_eq!(r.hom_size(0, 0), HomSize::Infinite);
+//! assert_eq!(r.hom_size(0, 0)?, HomSize::Infinite);
 //! // Normal forms a^i b^j: (i + 1) of length i ≤ 2, so 1 + 2 + 3 = 6.
 //! assert_eq!(r.morphisms(0, 0, 2, 100)?.len(), 6);
 //! # Ok::<(), caylex_fpcat::Error>(())
@@ -49,8 +49,14 @@ pub struct Limits {
     pub max_rules: usize,
     /// Longest left side a completion may create.
     pub max_length: usize,
-    /// Elements a Todd–Coxeter enumeration may define.
+    /// Live elements a Todd–Coxeter enumeration may hold. Elements found
+    /// equal to others are reclaimed by compaction once they outnumber the
+    /// live ones, so at the start of each element's turn at most about
+    /// twice this many are stored.
     pub max_elements: usize,
+    /// A deadline for the whole call: a completion with its certificate,
+    /// an enumeration, or every enumeration of `enumerate_category` and its
+    /// composites.
     pub time_limit_ms: Option<u64>,
 }
 impl Default for Limits {
@@ -64,14 +70,22 @@ impl Default for Limits {
     }
 }
 impl Limits {
+    #[must_use]
     pub fn with_max_rules(mut self, rules: usize) -> Self {
         self.max_rules = rules;
         self
     }
+    #[must_use]
+    pub fn with_max_length(mut self, length: usize) -> Self {
+        self.max_length = length;
+        self
+    }
+    #[must_use]
     pub fn with_max_elements(mut self, elements: usize) -> Self {
         self.max_elements = elements;
         self
     }
+    #[must_use]
     pub fn with_time_limit_ms(mut self, ms: u64) -> Self {
         self.time_limit_ms = Some(ms);
         self

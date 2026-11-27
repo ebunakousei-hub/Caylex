@@ -16,13 +16,15 @@
 //! computed by Todd–Coxeter enumeration ([`crate::enumerate`]) and returned
 //! with its unit `x ↦ [x]`.
 use crate::Limits;
-use crate::enumeration::{Relation, enumerate};
+use crate::enumeration::{RelationRef, enumerate, enumerate_ref};
 use crate::error::{Error, Result};
 use crate::presentation::Presentation;
-use crate::rewriting::Rewriting;
+use crate::rewriting::{Rewriting, RowMemo};
 use caylex_cset::{CSetData, ObjId, Path, ValidatedCSet};
 use caylex_fincat::ValidatedFinCat;
 use std::sync::Arc;
+
+const NONE: u32 = u32::MAX;
 
 /// A functor between finitely presented categories (see the module
 /// documentation).
@@ -116,20 +118,22 @@ impl PresentedFunctor {
             .flat_map(|&g| self.images[g as usize].iter().copied())
             .collect()
     }
-    /// The image of an object.
-    pub fn object(&self, a: ObjId) -> ObjId {
-        let b = self.objects[a.index()] as usize;
-        self.target
+    /// The image of an object, or [`Error::InvalidPath`] if `a` is not an
+    /// object of the source.
+    pub fn object(&self, a: ObjId) -> Result<ObjId> {
+        let b = *self.objects.get(a.index()).ok_or(Error::InvalidPath)?;
+        Ok(self
+            .target
             .schema()
-            .object(b)
-            .expect("an object of the target")
+            .object(b as usize)
+            .expect("an object of the target"))
     }
     /// The image of a path of the source.
     pub fn apply(&self, path: &Path) -> Result<Path> {
         let (start, letters) = self.source.letters(path)?;
         Ok(self
             .target
-            .path(self.objects[start as usize], &self.image(&letters)))
+            .path_unchecked(self.objects[start as usize], &self.image(&letters)))
     }
 
     /// `Δ_F Y` for a `C`-set `Y` over the target.
@@ -185,19 +189,21 @@ impl PresentedFunctor {
         let objects: Vec<u32> = (0..c.object_count())
             .flat_map(|a| std::iter::repeat_n(self.objects[a], size(a as u32)))
             .collect();
+        // The relations borrow the image words instead of copying one per
+        // element.
         let mut relations = Vec::new();
         for (g, letters) in self.images.iter().enumerate() {
             let (a, b) = (c.dom(g as u32) as usize, c.cod(g as u32) as usize);
             let map = x.map(schema.morphism_id(g).expect("a generator"));
             for (element, &image) in map.iter().enumerate() {
-                relations.push(Relation {
+                relations.push(RelationRef {
                     from: offset[a] + element,
-                    letters: letters.clone(),
+                    letters,
                     to: offset[b] + image as usize,
                 });
             }
         }
-        let result = enumerate(&self.target, &objects, &relations, limits)?;
+        let result = enumerate_ref(&self.target, &objects, &relations, limits)?;
         let unit = (0..c.object_count())
             .map(|a| {
                 (0..size(a as u32))
@@ -230,58 +236,104 @@ pub fn representable(
 /// enumeration of every representable (independent of Knuth–Bendix
 /// completion, and terminating whenever the category is finite): the
 /// morphisms `a → b` are the elements of `C(a, -)` at `b`, and `u ; v` is
-/// `u` acted on by a word of `v`. Returns the path behind each morphism.
+/// `u` acted on by any word of `v`. Returns the path behind each morphism.
+///
+/// Composites follow the Yoneda lemma: `v ↦ u ; v` is the map of
+/// `C`-sets `C(b, -) → C(a, -)` sending the identity to `u`, so along a
+/// spanning tree of `C(b, -)` (each element `v = parent(v) · g`),
+/// `u ; v = (u ; parent(v)) · g`, memoized row by row. `limits` applies to
+/// the whole call: one deadline for every enumeration and for the
+/// composites (checked once per row; the axiom checks that
+/// `ValidatedFinCat::from_fn` runs afterwards take no checkpoints).
 pub fn enumerate_category(
     presentation: &Presentation,
     limits: &Limits,
 ) -> Result<(ValidatedFinCat, Vec<Path>)> {
+    let _scope = caylex_core::ResourceScope::enter(limits.resources())?;
     let p = presentation;
+    let n = p.object_count();
     let schema = p.schema();
-    let mut tables = Vec::with_capacity(p.object_count());
-    // Morphisms numbered by (start, end, element).
-    let mut first = vec![vec![0u32; p.object_count()]; p.object_count()];
+    let ids: Vec<_> = schema.morphisms().collect();
+    let too_large = || Error::TooLarge(u32::MAX as usize);
+    let mut tables = Vec::with_capacity(n);
+    // Morphisms numbered by (start, end, element): those `a → b` from
+    // `first[a][b]`, those out of `a` from `block[a]`.
+    let mut first = vec![vec![0u32; n]; n];
+    let mut block = Vec::with_capacity(n + 1);
     let (mut dom, mut cod, mut words) = (Vec::new(), Vec::new(), Vec::new());
     for (a, row) in first.iter_mut().enumerate() {
         let (cset, w) = representable(p, schema.object(a).expect("an object"), limits)?;
-        for (b, start) in row.iter_mut().enumerate() {
-            *start = dom.len() as u32;
-            for word in &w[b] {
+        block.push(u32::try_from(dom.len()).map_err(|_| too_large())?);
+        for (b, (start, list)) in row.iter_mut().zip(w).enumerate() {
+            *start = u32::try_from(dom.len()).map_err(|_| too_large())?;
+            for word in list {
                 dom.push(a as u32);
                 cod.push(b as u32);
-                words.push((a as u32, word.clone()));
+                words.push(word);
             }
         }
         tables.push(cset);
     }
+    let m = u32::try_from(dom.len()).map_err(|_| too_large())?;
+    block.push(m);
     // The generator of C(a, -) is the identity of `a`, with the empty word;
-    // it is element 0 and survives every merge.
-    let identity = (0..p.object_count())
+    // it is element 0 at `a` (it survives every merge and is numbered
+    // first).
+    let identity = (0..n)
         .map(|a| {
-            words
-                .iter()
-                .position(|(s, w)| *s == a as u32 && w.is_empty())
-                .map(|i| i as u32)
-                .ok_or(Error::CertificateRejected("an identity"))
+            let i = first[a][a];
+            let ok = i < m && dom[i as usize] == a as u32 && cod[i as usize] == a as u32;
+            if ok && words[i as usize].is_empty() {
+                Ok(i)
+            } else {
+                Err(Error::CertificateRejected("an identity"))
+            }
         })
         .collect::<Result<Vec<u32>>>()?;
-    let category = ValidatedFinCat::from_fn(
-        p.object_count(),
-        dom.clone(),
-        cod.clone(),
-        identity,
-        |u, v| {
-            let (a, _) = &words[u as usize];
-            let b = cod[u as usize] as usize;
-            let element = u - first[*a as usize][b];
-            let table = &tables[*a as usize];
-            let mut x = element;
-            for &g in &words[v as usize].1 {
-                x = table.map(schema.morphism_id(g as usize).expect("a generator"))[x as usize];
+    // A spanning tree of each C(b, -), breadth-first from the identity.
+    let (mut parent, mut letter) = (vec![NONE; m as usize], vec![NONE; m as usize]);
+    let mut seen = vec![false; m as usize];
+    for (b, table) in tables.iter().enumerate() {
+        let mut queue = vec![identity[b]];
+        seen[identity[b] as usize] = true;
+        let mut head = 0;
+        while head < queue.len() {
+            let x = queue[head];
+            head += 1;
+            let at = cod[x as usize];
+            let element = x - first[b][at as usize];
+            for &g in p.leaving(at) {
+                let y = first[b][p.cod(g) as usize] + table.map(ids[g as usize])[element as usize];
+                if !std::mem::replace(&mut seen[y as usize], true) {
+                    parent[y as usize] = x;
+                    letter[y as usize] = g;
+                    queue.push(y);
+                }
             }
-            let c = cod[v as usize] as usize;
-            Some(first[*a as usize][c] + x)
-        },
-    )?;
-    let paths = words.iter().map(|(a, w)| p.path(*a, w)).collect();
-    Ok((category, paths))
+        }
+        if queue.len() != table.total_size() {
+            return Err(Error::CertificateRejected("generation of the enumeration"));
+        }
+    }
+    let paths = dom
+        .iter()
+        .zip(&words)
+        .map(|(&a, w)| p.path_unchecked(a, w))
+        .collect();
+    drop(words);
+    let mut memo = RowMemo::new(m as usize);
+    let mut row = (NONE, 0usize);
+    let category = ValidatedFinCat::from_fn(n, dom, cod, identity, |u, v| {
+        if row.0 != u {
+            row = (u, block.partition_point(|&s| s <= u) - 1);
+        }
+        let (a, table) = (row.1, &tables[row.1]);
+        memo.compose(u, v, &parent, |x, y| {
+            let g = letter[y as usize];
+            let element = x.checked_sub(first[a][p.dom(g) as usize])?;
+            let image = *table.map(ids[g as usize]).get(element as usize)?;
+            Some(first[a][p.cod(g) as usize] + image)
+        })
+    });
+    Ok((memo.finish(category)?, paths))
 }

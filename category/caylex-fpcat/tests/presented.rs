@@ -40,7 +40,7 @@ fn finite(n: u128) -> HomSize {
     HomSize::Finite(GroupOrder::from_u128(n))
 }
 fn path(p: &Presentation, start: u32, word: &[u32]) -> Path {
-    p.path(start, word)
+    p.path(start, word).unwrap()
 }
 /// Knuth–Bendix and Todd–Coxeter give isomorphic finite categories.
 fn both_ways(p: &Arc<Presentation>) -> ValidatedFinCat {
@@ -62,7 +62,7 @@ fn monoid_presentations() {
     for (n, phi) in [(1usize, 1u32), (5, 4), (12, 4)] {
         let p = present(1, &[(0, 0)], &[(0, &vec![0; n], &[])]);
         let r = complete(&p);
-        assert_eq!(r.hom_size(0, 0), finite(n as u128));
+        assert_eq!(r.hom_size(0, 0).unwrap(), finite(n as u128));
         let c = both_ways(&p);
         assert_eq!(
             c.analyze(&Budget::default())
@@ -83,7 +83,7 @@ fn monoid_presentations() {
             (0, &[0, 1, 0], &[1, 0, 1]),
         ],
     );
-    assert_eq!(complete(&s3).hom_size(0, 0), finite(6));
+    assert_eq!(complete(&s3).hom_size(0, 0).unwrap(), finite(6));
     assert_eq!(
         both_ways(&s3)
             .analyze(&Budget::default())
@@ -95,16 +95,16 @@ fn monoid_presentations() {
     );
     // The idempotent ⟨e | ee = e⟩: two morphisms.
     let idem = present(1, &[(0, 0)], &[(0, &[0, 0], &[0])]);
-    assert_eq!(complete(&idem).hom_size(0, 0), finite(2));
+    assert_eq!(complete(&idem).hom_size(0, 0).unwrap(), finite(2));
     // The free monoid on two letters: 2^(L+1) − 1 words of length ≤ L.
     let free = present(1, &[(0, 0), (0, 0)], &[]);
     let r = complete(&free);
-    assert_eq!(r.hom_size(0, 0), HomSize::Infinite);
+    assert_eq!(r.hom_size(0, 0).unwrap(), HomSize::Infinite);
     assert_eq!(r.morphisms(0, 0, 4, 1000).unwrap().len(), 31);
     // ⟨a, b | ab = ba⟩: normal forms a^i b^j, (L+1)(L+2)/2 of length ≤ L.
     let commutative = present(1, &[(0, 0), (0, 0)], &[(0, &[0, 1], &[1, 0])]);
     let r = complete(&commutative);
-    assert_eq!(r.hom_size(0, 0), HomSize::Infinite);
+    assert_eq!(r.hom_size(0, 0).unwrap(), HomSize::Infinite);
     for l in 0..6 {
         assert_eq!(
             r.morphisms(0, 0, l, 1000).unwrap().len(),
@@ -152,7 +152,11 @@ fn multi_object_presentations() {
     let expected = [[1u128, 1], [2, 3]];
     for (a, row) in expected.iter().enumerate() {
         for (b, &n) in row.iter().enumerate() {
-            assert_eq!(r.hom_size(a as u32, b as u32), finite(n), "hom({a}, {b})");
+            assert_eq!(
+                r.hom_size(a as u32, b as u32).unwrap(),
+                finite(n),
+                "hom({a}, {b})"
+            );
         }
     }
     assert_eq!(both_ways(&reflexive).morphism_count(), 7);
@@ -168,17 +172,17 @@ fn multi_object_presentations() {
         ],
     );
     let r = complete(&cofaces);
-    assert_eq!(r.hom_size(0, 2), finite(3));
-    assert_eq!(r.hom_size(0, 1), finite(2));
-    assert_eq!(r.hom_size(2, 0), finite(0));
+    assert_eq!(r.hom_size(0, 2).unwrap(), finite(3));
+    assert_eq!(r.hom_size(0, 1).unwrap(), finite(2));
+    assert_eq!(r.hom_size(2, 0).unwrap(), finite(0));
     assert_eq!(both_ways(&cofaces).morphism_count(), 11);
     // A loop at x and an arrow x → y: x → x and x → y are infinite.
     let looped = present(2, &[(0, 0), (0, 1)], &[]);
     let r = complete(&looped);
-    assert_eq!(r.hom_size(0, 0), HomSize::Infinite);
-    assert_eq!(r.hom_size(0, 1), HomSize::Infinite);
-    assert_eq!(r.hom_size(1, 0), finite(0));
-    assert_eq!(r.hom_size(1, 1), finite(1));
+    assert_eq!(r.hom_size(0, 0).unwrap(), HomSize::Infinite);
+    assert_eq!(r.hom_size(0, 1).unwrap(), HomSize::Infinite);
+    assert_eq!(r.hom_size(1, 0).unwrap(), finite(0));
+    assert_eq!(r.hom_size(1, 1).unwrap(), finite(1));
     // Todd–Coxeter on an infinite representable runs into its limit.
     let x = looped.schema().object(0).unwrap();
     assert!(matches!(
@@ -274,7 +278,7 @@ impl Finite {
     fn cset(&self, y: &Copresheaf) -> ValidatedCSet {
         let p = self.rewriting.presentation();
         let maps = (0..p.generator_count() as u32)
-            .map(|g| y.map(self.index(&p.path(p.dom(g), &[g]))).to_vec())
+            .map(|g| y.map(self.index(&p.path(p.dom(g), &[g]).unwrap())).to_vec())
             .collect();
         ValidatedCSet::new(
             Arc::clone(p.schema()),
@@ -291,7 +295,7 @@ impl Finite {
         let schema = self.rewriting.presentation().schema();
         let objects = schema
             .objects()
-            .map(|a| f.object(a).index() as u32)
+            .map(|a| f.object(a).unwrap().index() as u32)
             .collect();
         let morphisms = self
             .paths
@@ -321,7 +325,7 @@ fn is_universal(
 ) -> bool {
     let (c, d) = (f.source(), f.target());
     let natural = (0..c.generator_count() as u32).all(|g| {
-        let image = f.apply(&c.path(c.dom(g), &[g])).unwrap();
+        let image = f.apply(&c.path(c.dom(g), &[g]).unwrap()).unwrap();
         let map = x.map(c.schema().morphism_id(g as usize).unwrap());
         map.iter().enumerate().all(|(e, &y)| {
             sigma.follow(&image, unit[c.dom(g) as usize][e]) == unit[c.cod(g) as usize][y as usize]
@@ -332,7 +336,7 @@ fn is_universal(
         .collect();
     let mut stack = Vec::new();
     for (a, elements) in unit.iter().enumerate() {
-        let b = f.object(c.schema().object(a).unwrap()).index();
+        let b = f.object(c.schema().object(a).unwrap()).unwrap().index();
         for &e in elements {
             stack.push((b, e));
         }
@@ -654,7 +658,9 @@ fn random_presentations_two_ways() {
                 for _ in 0..200 {
                     // An element is identified by its object and its number.
                     let (w, end) = word(&mut below, a, 8);
-                    let path = p.path(a as u32, &w.iter().map(|&g| g as u32).collect::<Vec<_>>());
+                    let path = p
+                        .path(a as u32, &w.iter().map(|&g| g as u32).collect::<Vec<_>>())
+                        .unwrap();
                     let element = (end, rep.follow(&path, 0));
                     let nf = r.normal_form(&path).unwrap();
                     assert_eq!(*by_element.entry(element).or_insert_with(|| nf.clone()), nf);
@@ -662,7 +668,7 @@ fn random_presentations_two_ways() {
                 }
                 let total: usize = rep.data().sizes.iter().sum();
                 let counted: u128 = (0..objects as u32)
-                    .map(|b| match r.hom_size(a as u32, b) {
+                    .map(|b| match r.hom_size(a as u32, b).unwrap() {
                         HomSize::Finite(n) => n.to_string().parse::<u128>().unwrap(),
                         HomSize::Infinite => unreachable!(),
                     })
@@ -682,7 +688,8 @@ fn random_presentations_two_ways() {
                         let mut next = Vec::new();
                         for (w, at) in frontier {
                             if at == b {
-                                classes.insert(r.normal_form(&p.path(a as u32, &w)).unwrap());
+                                classes
+                                    .insert(r.normal_form(&p.path(a as u32, &w).unwrap()).unwrap());
                             }
                             for (g, &(from, to)) in generators.iter().enumerate() {
                                 if from == at {
@@ -777,7 +784,11 @@ fn coxeter_group_orders() {
     ));
     for (name, p, order) in cases {
         let r = complete(&p);
-        assert_eq!(r.hom_size(0, 0), finite(order), "{name} by Knuth-Bendix");
+        assert_eq!(
+            r.hom_size(0, 0).unwrap(),
+            finite(order),
+            "{name} by Knuth-Bendix"
+        );
         let (rep, _) =
             representable(&p, p.schema().object(0).unwrap(), &Limits::default()).unwrap();
         assert_eq!(
@@ -786,4 +797,143 @@ fn coxeter_group_orders() {
             "{name} by Todd-Coxeter"
         );
     }
+}
+
+/// Indices from outside a presentation are errors, not panics; limits
+/// count what they say.
+#[test]
+fn invalid_input_and_limits() {
+    // a → c by f (generator 0), a free loop g at c (generator 1).
+    let p = present(2, &[(0, 1), (1, 1)], &[]);
+    let r = complete(&p);
+    assert!(matches!(r.hom_size(0, 2), Err(Error::InvalidPath)));
+    assert!(matches!(r.hom_size(2, 0), Err(Error::InvalidPath)));
+    assert!(matches!(r.hom_sizes(7), Err(Error::InvalidPath)));
+    assert!(matches!(r.morphisms(7, 0, 2, 10), Err(Error::InvalidPath)));
+    assert!(matches!(r.morphisms(0, 7, 2, 10), Err(Error::InvalidPath)));
+    assert!(matches!(p.path(9, &[]), Err(Error::InvalidPath)));
+    assert!(matches!(p.path(0, &[5]), Err(Error::InvalidPath)));
+    // g does not leave a.
+    assert!(matches!(p.path(0, &[1]), Err(Error::InvalidPath)));
+    assert_eq!(p.path(0, &[0, 1]).unwrap().morphisms.len(), 2);
+    let bigger = present(3, &[], &[]);
+    let id = PresentedFunctor::identity(Arc::clone(&p));
+    assert!(matches!(
+        id.object(bigger.schema().object(2).unwrap()),
+        Err(Error::InvalidPath)
+    ));
+    // `limit` bounds the morphisms a → b, not the words to other objects:
+    // C(a, a) = {id} although C(a, c) is infinite.
+    assert_eq!(r.morphisms(0, 0, 1000, 1).unwrap().len(), 1);
+    assert_eq!(r.morphisms(0, 1, 3, 3).unwrap().len(), 3);
+    assert!(matches!(r.morphisms(0, 1, 3, 2), Err(Error::TooLarge(2))));
+    // f g^i for i < 3, in shortlex order.
+    let listed = r.morphisms(0, 1, 3, 10).unwrap();
+    assert_eq!(
+        listed,
+        [&[0][..], &[0, 1], &[0, 1, 1]].map(|w| path(&p, 0, w))
+    );
+    // With no bound on the length, the search still ends at the limit.
+    assert!(matches!(
+        r.morphisms(0, 1, usize::MAX, 50),
+        Err(Error::TooLarge(50))
+    ));
+    // The identity counts towards the limit of `to_fincat` and `morphisms`.
+    let discrete = present(3, &[], &[]);
+    let r = complete(&discrete);
+    for limit in [0, 1, 2] {
+        assert!(matches!(r.to_fincat(limit), Err(Error::TooLarge(l)) if l == limit));
+    }
+    assert_eq!(r.to_fincat(3).unwrap().0.morphism_count(), 3);
+    assert!(matches!(r.morphisms(0, 0, 5, 0), Err(Error::TooLarge(0))));
+    assert_eq!(r.morphisms(0, 0, 5, 1).unwrap().len(), 1);
+    // `max_length` bounds the left sides of a completion (S3 needs sts → tst).
+    let s3 = present(
+        1,
+        &[(0, 0), (0, 0)],
+        &[
+            (0, &[0, 0], &[]),
+            (0, &[1, 1], &[]),
+            (0, &[0, 1, 0], &[1, 0, 1]),
+        ],
+    );
+    assert!(matches!(
+        Rewriting::complete(Arc::clone(&s3), &Limits::default().with_max_length(2)),
+        Err(Error::CompletionLimit { .. })
+    ));
+}
+
+/// Todd–Coxeter compacts its table: `max_elements` bounds the live
+/// elements, and the words recorded for the elements stay correct.
+#[test]
+fn enumeration_compacts() {
+    let a5 = coxeter(5, |i, j| if j == i + 1 { 3 } else { 2 });
+    let x = a5.schema().object(0).unwrap();
+    // S6 has 720 elements; HLT defines several thousand on the way.
+    let (rep, words) = representable(&a5, x, &Limits::default().with_max_elements(1500)).unwrap();
+    assert_eq!(rep.data().sizes, vec![720]);
+    for (element, word) in words[0].iter().enumerate() {
+        assert_eq!(rep.follow(&path(&a5, 0, word), 0), element as u32);
+    }
+    assert!(matches!(
+        representable(&a5, x, &Limits::default().with_max_elements(700)),
+        Err(Error::EnumerationLimit { .. })
+    ));
+    // Σ along C2 → S4 by s_1, with many relations: compaction between them.
+    let s4 = coxeter(3, |i, j| if j == i + 1 { 3 } else { 2 });
+    let c2 = present(1, &[(0, 0)], &[(0, &[0, 0], &[])]);
+    let r = complete(&s4);
+    let f = PresentedFunctor::new(
+        Arc::clone(&c2),
+        &r,
+        vec![s4.schema().object(0).unwrap()],
+        vec![path(&s4, 0, &[0])],
+    )
+    .unwrap();
+    let points = 40;
+    let set = ValidatedCSet::new(
+        Arc::clone(c2.schema()),
+        CSetData {
+            sizes: vec![points],
+            maps: vec![(0..points as u32).map(|i| i ^ 1).collect()],
+            attributes: vec![],
+        },
+    )
+    .unwrap();
+    let (sigma, unit) = f
+        .pushforward(&set, &Limits::default().with_max_elements(1000))
+        .unwrap();
+    assert_eq!(sigma.data().sizes, vec![12 * points]);
+    assert!(is_universal(&f, &set, &sigma, &unit));
+}
+
+/// Deadlines reach the composites of `enumerate_category` and `to_fincat`:
+/// failing their last checkpoint (taken while the composition table is
+/// filled) is reported as the time limit, not as a broken category.
+#[test]
+fn deadlines_reach_the_composites() {
+    use caylex_core::resources::FaultInjection;
+    let s4 = coxeter(3, |i, j| if j == i + 1 { 3 } else { 2 });
+    let r = complete(&s4);
+    let runs: [&dyn Fn() -> Result<usize, Error>; 2] = [
+        &|| enumerate_category(&s4, &Limits::default()).map(|(c, _)| c.morphism_count()),
+        &|| r.to_fincat(1 << 10).map(|(c, _)| c.morphism_count()),
+    ];
+    for run in runs {
+        let checkpoints = {
+            let fault = FaultInjection::counting();
+            assert_eq!(run().unwrap(), 24);
+            fault.checkpoints()
+        };
+        let _fault = FaultInjection::fail_at(checkpoints);
+        assert!(matches!(
+            run(),
+            Err(Error::Engine(caylex_core::Error::TimeLimit { .. }))
+        ));
+    }
+    // A time limit is one deadline for all the enumerations.
+    assert!(matches!(
+        enumerate_category(&s4, &Limits::default().with_time_limit_ms(0)),
+        Err(Error::Engine(caylex_core::Error::TimeLimit { .. }))
+    ));
 }

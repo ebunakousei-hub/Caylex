@@ -284,9 +284,9 @@ impl ValidatedFinCat {
         class_root
     }
 
-    /// The skeleton keeps the least object of each isomorphism class (see
-    /// [`Self::isomorphism_classes`]) and all morphisms between kept
-    /// objects. It is a full subcategory, so closed under composition, and
+    /// The skeleton keeps the least object of each isomorphism class
+    /// (objects `c`, `d` with `f: c -> d`, `g: d -> c`, `f ; g = id_c` and
+    /// `g ; f = id_d`) and all morphisms between kept objects. It is a full subcategory, so closed under composition, and
     /// its axioms are those of `C`. Every skeleton of `C` is isomorphic to
     /// this one, and `C ≃ D` iff their skeletons are isomorphic. Cost
     /// `O(P)` for the classes plus building the subcategory's table (none
