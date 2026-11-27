@@ -53,6 +53,22 @@ pub trait CartesianClosed: HasDirectProducts {
         b: &Self::Object,
         f: &Self::Morphism,
     ) -> Result<Self::Morphism>;
+    /// The inverse of λ (CAP's `CartesianLambdaElimination`): for `g: X →
+    /// B^A`, the morphism `(g × id_A) ; ev: X × A → B`, its source the
+    /// product of `[X, A]`. The default derives it from products and the
+    /// evaluation ([`cartesian_uncurry`]); a category may compute it
+    /// directly.
+    fn cartesian_lambda_elimination(
+        &self,
+        a: &Self::Object,
+        b: &Self::Object,
+        g: &Self::Morphism,
+    ) -> Result<Self::Morphism>
+    where
+        Self: Sized,
+    {
+        cartesian_uncurry(self, a, b, g)
+    }
 }
 
 /// A subobject classifier `true: 1 → Ω`: every monomorphism `m: S → A` is

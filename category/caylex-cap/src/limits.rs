@@ -350,9 +350,10 @@ pub mod derived {
         c.universal_morphism_into_equalizer(&derived.composites, &derived.equalizer, &into_product)
     }
 
-    /// The dual: a pushout as the coequalizer of `f_i ; ι_i` into the
+    /// The dual: a pushout as the coequalizer of `f_i ; ι_i` out of the
     /// coproduct, obtained by running the fiber-product derivation in the
-    /// opposite category.
+    /// opposite category (so `product` holds the coproduct, `composites`
+    /// the morphisms `f_i ; ι_i`, and `equalizer` their coequalizer).
     pub fn pushout_from_coproduct_and_coequalizer<C>(
         c: &C,
         diagram: &[C::Morphism],
@@ -361,6 +362,22 @@ pub mod derived {
         C: HasCoproducts + HasCoequalizers + Clone,
     {
         fiber_product_from_product_and_equalizer(&Opposite(c.clone()), diagram)
+    }
+
+    /// The universal morphism out of the derived pushout: out of the
+    /// coequalizer, then out of the coproduct (the fiber-product one in the
+    /// opposite category). For `tau[i]: B_i → T` with `f_i ; tau[i]` the
+    /// same for every `i`, the unique `u: Q → T` with `ι_i ; u = tau[i]`.
+    pub fn universal_morphism_from_derived_pushout<C>(
+        c: &C,
+        derived: &FiberProductFromProduct<C::Object, C::Morphism>,
+        test: &C::Object,
+        tau: &[C::Morphism],
+    ) -> Result<C::Morphism>
+    where
+        C: HasCoproducts + HasCoequalizers + Clone,
+    {
+        universal_morphism_into_derived_fiber_product(&Opposite(c.clone()), derived, test, tau)
     }
 
     /// `f: A → B` is a monomorphism iff the two projections of its kernel

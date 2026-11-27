@@ -20,7 +20,7 @@
 //! | `IsMonomorphism`, `IsEpimorphism`, `IsIsomorphism`, `InverseForMorphisms` | [`IsomorphismTests`] |
 //! | `ImageObject`, `ImageEmbedding`, `CoastrictionToImage` | [`HasImages`] |
 //! | `Lift`, `Colift` | [`HasLifts`] |
-//! | `ExponentialOnObjects`, `CartesianEvaluationMorphism`, `CartesianLambdaIntroduction` | [`CartesianClosed`] |
+//! | `ExponentialOnObjects`, `CartesianEvaluationMorphism`, `CartesianLambdaIntroduction`, `CartesianLambdaElimination` | [`CartesianClosed`] |
 //! | `SubobjectClassifier`, `TruthMorphismOfTrue`, `ClassifyingMorphismOfSubobject`, `SubobjectOfClassifyingMorphism` | [`HasSubobjectClassifier`] |
 //! | derivations | [`limits::derived`], [`structure::cartesian_uncurry`] |
 //!
