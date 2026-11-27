@@ -140,9 +140,21 @@ fn main() {
     let t = Instant::now();
     let iso = isomorphism(&g, &copy, &options).map(|i| i.is_some());
     let ti = t.elapsed().as_secs_f64();
+    let peak = std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|s| {
+            s.lines()
+                .find(|l| l.starts_with("VmHWM:"))
+                .and_then(|l| l.split_whitespace().nth(1)?.parse::<f64>().ok())
+        })
+        .map_or(f64::NAN, |kib| kib / 1024.0);
+    let iso = match iso {
+        Ok(true) => "yes".to_string(),
+        Ok(false) => "no".to_string(),
+        Err(e) => format!("error: {e}"),
+    };
     println!(
-        "| {name} | {} | {} | {} | {tc:.3} | {points} | {aut} | {out} | {ta:.3} | {iso:?} {ti:.3} |",
-        n,
+        "| {name} | {n} | {} | {} | {tc:.3} | {points} | {aut} | {out} | {ta:.3} | {iso} | {ti:.3} | {peak:.0} |",
         g.order(),
         classes.len()
     );
