@@ -22,7 +22,7 @@
 |---|---|---|
 | [`docs/architecture.md`](docs/architecture.md) | 設計（帰着の数学、クレート構成、証明書、ロードマップ） | 2026-11-26 の改訂案 |
 | [`caylex-cset/`](caylex-cset) | C 固定の（属性つき）C-set の同型、自己同型群、正準形 | Phase 1 の核を実装（2026-11-27、[記録](docs/phase1-2026-11-27.md)） |
-| `caylex-fincat/` | 合成表を持つ有限圏、Aut(C)、骨格 | 未着手（Phase 1b） |
+| [`caylex-fincat/`](caylex-fincat) | 合成表を持つ有限圏、Aut(C)、正準形、骨格による同値判定 | Phase 1b を実装（2026-11-27、[記録](docs/phase1b-2026-11-27.md)） |
 | `caylex-fpcat/` | 有限表示圏、語の問題、Kan 拡張 | 未着手（Phase 2〜3） |
 | `caylex-homsearch/` | C-set 準同型の制約充足 | 未着手（Phase 4） |
 

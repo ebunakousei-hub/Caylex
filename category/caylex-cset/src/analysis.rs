@@ -51,7 +51,9 @@ impl Budget {
         self.memory_limit_bytes = Some(bytes);
         self
     }
-    fn config(self) -> SearchConfig {
+    /// The engine's search configuration for these limits (other layers of
+    /// `category/` use it to call the engine under one budget).
+    pub fn search_config(self) -> SearchConfig {
         SearchConfig {
             node_limit: self.node_limit,
             time_limit_ms: self.time_limit_ms,
@@ -189,9 +191,11 @@ impl ValidatedCSet {
     /// encoding. The group's generators are checked by the engine; the
     /// order is the engine's certified order (see `caylex_bsgs::verify`).
     pub fn analyze(&self, budget: &Budget) -> Result<Analysis> {
-        let _scope = ResourceScope::enter(budget.config().resource_limits())?;
+        let _scope = ResourceScope::enter(budget.search_config().resource_limits())?;
         let encoding = encode(self)?;
-        let result = encoding.digraph.analyze_structural(budget.config())?;
+        let result = encoding
+            .digraph
+            .analyze_structural(budget.search_config())?;
         let offsets = self
             .schema()
             .objects()

@@ -120,6 +120,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "caylex-fincat"
+version = "7.0.0"
+dependencies = [
+ "caylex-bsgs",
+ "caylex-core",
+ "caylex-cset",
+ "caylex-graph",
+ "caylex-permutation",
+]
+
+[[package]]
 name = "caylex-graph"
 version = "7.0.0"
 dependencies = [
