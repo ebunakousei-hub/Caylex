@@ -13,6 +13,7 @@
 //! each object of a diagram in one pass over the morphisms into `b`.
 use crate::category::{Category, FiniteHomSets, FiniteObjects, Opposite};
 use crate::error::{Error, Result};
+use crate::finsets::{FinMap, FinSets};
 use crate::limits::{
     Cone, ConeOf, HasCoequalizers, HasCoproducts, HasDirectProducts, HasEqualizers,
     HasFiberProducts, HasInitialObject, HasPushouts, HasTerminalObject,
@@ -450,5 +451,100 @@ impl HasPushouts for FiniteCategory {
         tau: &[u32],
     ) -> Result<u32> {
         into_fiber_product(&self.op(), diagram, pushout, tau)
+    }
+}
+
+impl crate::hom_structure::HasHomomorphismStructure for FiniteCategory {
+    type Values = FinSets;
+    fn hom_structure_category(&self) -> &FinSets {
+        &FinSets
+    }
+    fn distinguished_object(&self) -> Result<usize> {
+        Ok(1)
+    }
+    /// `|Hom(a, b)|`, from the index.
+    fn hom_structure_on_objects(&self, &a: &u32, &b: &u32) -> Result<usize> {
+        if !self.is_well_defined_object(&a) || !self.is_well_defined_object(&b) {
+            return Err(Error::NotWellDefined("object"));
+        }
+        Ok(self.hom(a, b).len())
+    }
+    /// `h ↦ alpha ; h ; beta` on the positions in the increasing hom-sets,
+    /// read from the index.
+    fn hom_structure_on_morphisms(&self, &alpha: &u32, &beta: &u32) -> Result<FinMap> {
+        let c = &self.category;
+        if !self.is_well_defined_morphism(&alpha) || !self.is_well_defined_morphism(&beta) {
+            return Err(Error::NotWellDefined("morphism"));
+        }
+        let from = self.hom(c.cod(alpha), c.dom(beta));
+        let to = self.hom(c.dom(alpha), c.cod(beta)).len();
+        let images = from
+            .iter()
+            .map(|&h| {
+                let composite = c
+                    .then(alpha, h)
+                    .and_then(|ah| c.then(ah, beta))
+                    .ok_or(Error::NotComposable)?;
+                Ok(self.homs.position[composite as usize])
+            })
+            .collect::<Result<Vec<u32>>>()?;
+        Ok(FinMap::raw(from.len(), to, images))
+    }
+    /// The position of `f` in its increasing hom-set.
+    fn interpret_morphism(&self, &f: &u32) -> Result<FinMap> {
+        if !self.is_well_defined_morphism(&f) {
+            return Err(Error::NotWellDefined("morphism"));
+        }
+        let c = &self.category;
+        let size = self.hom(c.dom(f), c.cod(f)).len();
+        Ok(FinMap::raw(1, size, vec![self.homs.position[f as usize]]))
+    }
+    fn interpret_as_morphism(&self, &a: &u32, &b: &u32, x: &FinMap) -> Result<u32> {
+        let size = self.hom_structure_on_objects(&a, &b)?;
+        if x.source() != 1 || x.range() != size {
+            return Err(Error::NotADiagram);
+        }
+        Ok(self.hom(a, b)[x.images()[0] as usize])
+    }
+}
+
+impl crate::structure::HasLifts for FiniteCategory {
+    /// The least `l` in `Hom(A, B)` with `l ; beta = alpha`, read from the
+    /// composition table: what `hom_structure::derived::lift` finds, as the
+    /// lift of finite sets it takes is the least position `l` with
+    /// `H(id_A, beta)(l) = ν(alpha)`, positions are increasing in the
+    /// index, and in one hom-set they are equal iff the morphisms are.
+    /// [`Error::NotWellDefined`] unless `alpha` and `beta` are morphisms,
+    /// [`Error::NotADiagram`] unless they share their range.
+    fn lift(&self, &alpha: &u32, &beta: &u32) -> Result<Option<u32>> {
+        let c = &self.category;
+        if !self.is_well_defined_morphism(&alpha) || !self.is_well_defined_morphism(&beta) {
+            return Err(Error::NotWellDefined("morphism"));
+        }
+        if c.cod(alpha) != c.cod(beta) {
+            return Err(Error::NotADiagram);
+        }
+        Ok(self
+            .hom(c.dom(alpha), c.dom(beta))
+            .iter()
+            .copied()
+            .find(|&l| c.then(l, beta) == Some(alpha)))
+    }
+    /// The least `l` in `Hom(B, C)` with `beta ; l = alpha`, as for
+    /// [`HasLifts::lift`](crate::HasLifts::lift) ([`Error::NotADiagram`]
+    /// unless `alpha` and `beta` share their source).
+    fn colift(&self, &alpha: &u32, &beta: &u32) -> Result<Option<u32>> {
+        let c = &self.category;
+        if !self.is_well_defined_morphism(&alpha) || !self.is_well_defined_morphism(&beta) {
+            return Err(Error::NotWellDefined("morphism"));
+        }
+        if c.dom(alpha) != c.dom(beta) {
+            return Err(Error::NotADiagram);
+        }
+        Ok(self
+            .hom(c.cod(beta), c.cod(alpha))
+            .iter()
+            .copied()
+            .find(|&l| c.then(beta, l) == Some(alpha)))
     }
 }

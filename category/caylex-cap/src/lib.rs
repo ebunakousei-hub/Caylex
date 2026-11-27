@@ -30,17 +30,29 @@
 //! | derivations | [`limits::derived`], [`structure::cartesian_uncurry`], [`additive::derived`] (limits from kernels, images, homology) |
 //! | `CapFunctor`, `ApplyFunctor`, `IdentityFunctor`, `PreCompose` (of functors), `Opposite` (of a functor) | [`Functor`], [`IdentityFunctor`], [`Composite`], [`OppositeFunctor`] |
 //! | `CapNaturalTransformation`, `ApplyNaturalTransformation`, `IdentityNaturalTransformation`, `VerticalPreCompose`, whiskering | [`NaturalTransformation`], [`IdentityTransformation`], [`VerticalComposite`], [`PostWhiskering`], [`PreWhiskering`] |
+//! | `DirectProductOnMorphisms`, `CoproductOnMorphisms`, `EqualizerFunctorial`, `CoequalizerFunctorial`, `FiberProductFunctorial`, `PushoutFunctorial` | methods of [`HasDirectProducts`], [`HasCoproducts`], [`HasEqualizers`], [`HasCoequalizers`], [`HasFiberProducts`], [`HasPushouts`] |
+//! | `DirectSumFunctorial`, `KernelObjectFunctorial`, `CokernelObjectFunctorial`, `ExponentialOnMorphisms` | methods of [`HasDirectSums`], [`HasKernels`], [`HasCokernels`], [`CartesianClosed`] |
+//! | `DistinguishedObjectOfHomomorphismStructure`, `HomomorphismStructureOnObjects`, `HomomorphismStructureOnMorphisms`, `InterpretMorphismAsMorphismFromDistinguishedObjectToHomomorphismStructure` and its inverse | [`HasHomomorphismStructure`], [`ByListing`]; lifts from it in [`hom_structure::derived`] |
+//! | `Limit`, `ProjectionInFactorOfLimit`, `UniversalMorphismIntoLimit`, and the colimits | [`Diagram`], [`HasFiniteLimits`], [`HasFiniteColimits`] |
+//! | `TensorUnit`, `TensorProductOnObjects`, `TensorProductOnMorphisms`, `AssociatorLeftToRight`, `LeftUnitor`, `RightUnitor`, `Braiding`, `InternalHomOnObjects`, `ClosedMonoidalLeftEvaluationMorphism`, `TensorProductToInternalHomAdjunctionMap` | [`MonoidalCategory`], [`BraidedMonoidalCategory`], [`SymmetricMonoidalCategory`], [`ClosedMonoidalCategory`]; [`CartesianMonoidal`], [`CocartesianMonoidal`] |
+//! | `ProductCategory`, `SliceCategory` (and coslices) | [`ProductCategory`], [`SliceCategory`], [`CosliceCategory`] |
+//! | `IntersectionSubobject`, `UnionSubobject`, `ImplicationSubobject`, `PseudoComplementSubobject` | [`HasSubobjectLattice`] |
 //!
 //! Instances: [`FinSets`] (finite sets, a topos), [`Copresheaves`] (the
-//! `C`-sets over a finite category, limits and colimits pointwise),
+//! `C`-sets over a finite category, limits and colimits pointwise, a
+//! subobject classifier by cosieves, the Heyting algebra of subobjects),
 //! [`FiniteCategory`] (a finite category, its limits and colimits found by
-//! search), and [`MatrixCategory`] (matrices over a prime field, an abelian
-//! category); functors between them in [`functor::instances`] (evaluation,
-//! restriction, representables, the free vector space and the underlying
-//! set, `− × A` and `(−)^A`). [`check`] verifies universal properties,
-//! category, functor and preadditive axioms, naturality, and the
-//! preservation of limits by definition where hom-sets can be listed; the
-//! tests run it on every construction.
+//! search, lifts from its homomorphism structure), and [`MatrixCategory`]
+//! (matrices over a prime field, an abelian category, symmetric monoidal
+//! closed under the Kronecker product); functors between them in
+//! [`functor::instances`] (evaluation, restriction, representables, the
+//! free vector space and the underlying set, `− × A` and `(−)^A`); and
+//! categories built from others in [`constructions`]. [`check`] verifies
+//! by definition, where hom-sets can be listed: universal properties (also
+//! of arbitrary finite diagrams), the category, functor, preadditive,
+//! monoidal, braided and closed axioms, naturality, the preservation of
+//! limits, homomorphism structures, subobject classifiers and the Heyting
+//! algebra of subobjects; the tests run it on every construction.
 //!
 //! ```
 //! use caylex_cap::functor::instances::UnderlyingSet;
@@ -74,21 +86,31 @@
 pub mod additive;
 pub mod category;
 pub mod check;
+pub mod constructions;
 mod copresheaves;
+pub mod diagrams;
 mod error;
 mod finite;
 mod finsets;
 pub mod functor;
+pub mod hom_structure;
 pub mod limits;
 mod matrices;
+pub mod monoidal;
 pub mod search;
 pub mod structure;
+pub mod subobjects;
 
 pub use additive::{
     Biproduct, BiproductOf, HasCokernels, HasDirectSums, HasKernels, HasZeroObject, PreAdditive,
 };
 pub use category::{Category, FiniteHomSets, FiniteObjects, Opposite};
+pub use constructions::{
+    CosliceCategory, DiagonalFunctor, FirstProjection, ProductCategory, SecondProjection,
+    SliceCategory, SliceForgetful, SliceMorphism,
+};
 pub use copresheaves::{CSet, Copresheaves, NaturalMap};
+pub use diagrams::{Diagram, DiagramOf, HasFiniteColimits, HasFiniteLimits};
 pub use error::{Error, Result};
 pub use finite::FiniteCategory;
 pub use finsets::{FinMap, FinSets};
@@ -96,11 +118,17 @@ pub use functor::{
     Composite, Functor, IdentityFunctor, IdentityTransformation, NaturalTransformation,
     OppositeFunctor, PostWhiskering, PreWhiskering, VerticalComposite,
 };
+pub use hom_structure::{ByListing, HasHomomorphismStructure};
 pub use limits::{
     Cone, ConeOf, HasCoequalizers, HasCoproducts, HasDirectProducts, HasEqualizers,
     HasFiberProducts, HasInitialObject, HasPushouts, HasTerminalObject, IsomorphismTests,
 };
 pub use matrices::{Matrix, MatrixCategory, PrimeField};
+pub use monoidal::{
+    BraidedMonoidalCategory, CartesianMonoidal, ClosedMonoidalCategory, CocartesianMonoidal,
+    MonoidalCategory, SymmetricMonoidalCategory,
+};
 pub use structure::{
     CartesianClosed, HasImages, HasLifts, HasSubobjectClassifier, ImageFactorization,
 };
+pub use subobjects::HasSubobjectLattice;

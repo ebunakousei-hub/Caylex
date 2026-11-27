@@ -29,7 +29,7 @@
 //! arguments gives the same values.
 use crate::category::{Category, Opposite};
 use crate::error::{Error, Result};
-use crate::limits::{Cone, ConeOf};
+use crate::limits::{Cone, ConeOf, Side, check_on_morphisms, single_leg};
 use crate::structure::ImageFactorization;
 
 /// Hom-sets that are abelian groups, with composition bilinear.
@@ -95,6 +95,36 @@ pub trait HasDirectSums: PreAdditive {
         test: &Self::Object,
         tau: &[Self::Morphism],
     ) -> Result<Self::Morphism>;
+    /// `f_1 ⊕ … ⊕ f_k: ⊕ A_i → ⊕ B_i` for `f_i: A_i → B_i` (CAP's
+    /// `DirectSumFunctorialWithGivenDirectSums`): the universal morphism of
+    /// `(π_i ; f_i)` into `range`, so that `(f_i) ; π'_i = π_i ; f_i` (and
+    /// `ι_i ; (f_i) = f_i ; ι'_i`). [`Error::WrongLength`] unless there is
+    /// one morphism per projection of each sum, [`Error::NotADiagram`]
+    /// unless `f_i` goes from summand `i` of `source` to that of `range`;
+    /// then the errors of the universal morphism (which checks `range`).
+    /// The injections are not read; the morphisms and projections are taken
+    /// to be well defined (see [`crate::limits`]).
+    fn direct_sum_functorial(
+        &self,
+        source: &BiproductOf<Self>,
+        morphisms: &[Self::Morphism],
+        range: &BiproductOf<Self>,
+    ) -> Result<Self::Morphism> {
+        check_on_morphisms(
+            self,
+            &source.projections,
+            morphisms,
+            &range.projections,
+            Side::Out,
+        )?;
+        let tau = source
+            .projections
+            .iter()
+            .zip(morphisms)
+            .map(|(p, f)| self.pre_compose(p, f))
+            .collect::<Result<Vec<_>>>()?;
+        self.universal_morphism_into_direct_sum(range, &source.vertex, &tau)
+    }
 }
 
 /// CAP's `KernelObject`, `KernelEmbedding` and `KernelLift`.
@@ -110,6 +140,32 @@ pub trait HasKernels: PreAdditive {
         kernel: &ConeOf<Self>,
         tau: &Self::Morphism,
     ) -> Result<Self::Morphism>;
+    /// The morphism `ker f → ker f'` induced by `mu: A → A'`, for `f: A →
+    /// B` and `f': A' → B'` (CAP's `KernelObjectFunctorialWithGivenKernelObjects`):
+    /// the kernel lift of `ι ; mu`, so that `u ; ι' = ι ; mu`. It exists
+    /// when `ι ; mu ; f' = 0`, as when `f ; nu = mu ; f'` for some `nu`;
+    /// otherwise [`Error::NotACone`]. [`Error::WrongLength`] unless each
+    /// kernel cone has one leg, [`Error::NotADiagram`] unless `ι` goes into
+    /// `A`, `ι'` into `A'`, and `mu` from `A` to `A'`. The morphisms and
+    /// legs are taken to be well defined (see [`crate::limits`]).
+    fn kernel_object_functorial(
+        &self,
+        source: (&Self::Morphism, &ConeOf<Self>),
+        mu: &Self::Morphism,
+        range: (&Self::Morphism, &ConeOf<Self>),
+    ) -> Result<Self::Morphism> {
+        let (f, f2) = (source.0, range.0);
+        let (iota, iota2) = (single_leg(source.1)?, single_leg(range.1)?);
+        let (a, a2) = (self.source(f), self.source(f2));
+        if self.range(iota) != a
+            || self.range(iota2) != a2
+            || self.source(mu) != a
+            || self.range(mu) != a2
+        {
+            return Err(Error::NotADiagram);
+        }
+        self.kernel_lift(f2, range.1, &self.pre_compose(iota, mu)?)
+    }
 }
 
 /// CAP's `CokernelObject`, `CokernelProjection` and `CokernelColift`.
@@ -125,6 +181,31 @@ pub trait HasCokernels: PreAdditive {
         cokernel: &ConeOf<Self>,
         tau: &Self::Morphism,
     ) -> Result<Self::Morphism>;
+    /// The morphism `coker f → coker f'` induced by `nu: B → B'`, for `f: A
+    /// → B` and `f': A' → B'` (CAP's
+    /// `CokernelObjectFunctorialWithGivenCokernelObjects`): the cokernel
+    /// colift of `nu ; q'`, so that `q ; u = nu ; q'`; the dual of
+    /// [`HasKernels::kernel_object_functorial`], with its errors
+    /// ([`Error::NotADiagram`] unless `q` goes out of `B`, `q'` out of
+    /// `B'`, and `nu` from `B` to `B'`).
+    fn cokernel_object_functorial(
+        &self,
+        source: (&Self::Morphism, &ConeOf<Self>),
+        nu: &Self::Morphism,
+        range: (&Self::Morphism, &ConeOf<Self>),
+    ) -> Result<Self::Morphism> {
+        let (f, f2) = (source.0, range.0);
+        let (q, q2) = (single_leg(source.1)?, single_leg(range.1)?);
+        let (b, b2) = (self.range(f), self.range(f2));
+        if self.source(q) != b
+            || self.source(q2) != b2
+            || self.source(nu) != b
+            || self.range(nu) != b2
+        {
+            return Err(Error::NotADiagram);
+        }
+        self.cokernel_colift(f, source.1, &self.pre_compose(nu, q2)?)
+    }
 }
 
 /// Derived constructions (see the module documentation).
@@ -225,7 +306,7 @@ pub mod derived {
     ) -> Result<ConeOf<C>> {
         let (sum, d) = cospan_difference(c, diagram)?;
         let kernel = c.kernel(&d)?;
-        let iota = &kernel.legs[0];
+        let iota = single_leg(&kernel)?;
         let legs = sum
             .projections
             .iter()
@@ -287,7 +368,7 @@ pub mod derived {
     ) -> Result<ConeOf<C>> {
         let (sum, d) = span_difference(c, diagram)?;
         let cokernel = c.cokernel(&d)?;
-        let q = &cokernel.legs[0];
+        let q = single_leg(&cokernel)?;
         let legs = sum
             .injections
             .iter()
@@ -326,15 +407,21 @@ pub mod derived {
         f: &C::Morphism,
     ) -> Result<ImageFactorization<C::Object, C::Morphism>> {
         let cokernel = c.cokernel(f)?;
-        let q = &cokernel.legs[0];
+        let q = single_leg(&cokernel)?;
         let kernel = c.kernel(q)?;
         let coastriction = c.kernel_lift(q, &kernel, f)?;
         // The kernel's vertex and embedding, moved out rather than copied.
-        let Cone { vertex, mut legs } = kernel;
+        let Cone { vertex, legs } = kernel;
+        let [embedding]: [C::Morphism; 1] =
+            legs.try_into().map_err(|legs: Vec<_>| Error::WrongLength {
+                what: "legs of a cone with one leg",
+                expected: 1,
+                actual: legs.len(),
+            })?;
         Ok(ImageFactorization {
             image: vertex,
             coastriction,
-            embedding: legs.swap_remove(0),
+            embedding,
         })
     }
 

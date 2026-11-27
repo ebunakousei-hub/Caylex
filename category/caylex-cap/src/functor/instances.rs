@@ -266,7 +266,7 @@ fn find_near<C: Category>(
 /// 1` comparisons for nothing; so the windows are given up, for the rest of
 /// the call, once they have missed more than `16 (hits + 1)` times, and the
 /// searches start from the start.
-fn by_positions<C: Category>(
+pub(crate) fn by_positions<C: Category>(
     c: &C,
     from: &[C::Morphism],
     to: &[C::Morphism],
@@ -763,8 +763,9 @@ impl<C: HasDirectProducts> Functor for ProductWith<C> {
     }
 }
 
-/// `B ↦ B^A` and `g ↦ λ(ev ; g)`, on a cartesian closed category: `g^A:
-/// B^A → C^A` is the transpose of `B^A × A --ev--> B --g--> C`.
+/// `B ↦ B^A` and `g ↦ g^A = id_A ⇒ g` ([`CartesianClosed::exponential_on_morphisms`]
+/// with the identity of `A`), on a cartesian closed category: `g^A: B^A →
+/// C^A` is the transpose of `B^A × A --ev--> B --g--> C`.
 #[derive(Clone, Debug)]
 pub struct ExponentialWith<C: Category> {
     category: C,
@@ -791,10 +792,6 @@ impl<C: CartesianClosed> Functor for ExponentialWith<C> {
     }
     fn apply_morphism(&self, g: &C::Morphism) -> Result<C::Morphism> {
         let c = &self.category;
-        let a = &self.exponent;
-        let b = c.source(g);
-        let product = c.direct_product(&[c.exponential(a, &b)?, a.clone()])?;
-        let f = c.pre_compose(&c.evaluation(a, &b)?, g)?;
-        c.cartesian_lambda(&product, &c.range(g), &f)
+        c.exponential_on_morphisms(&c.identity_morphism(&self.exponent), g)
     }
 }
