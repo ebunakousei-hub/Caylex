@@ -95,7 +95,7 @@ impl NaturalMap {
     /// A natural map whose naturality holds by proof; every caller states
     /// the proof. Debug builds check it as [`Self::new`] does (the tests
     /// exercise the proofs), release builds skip the pass.
-    fn proven(source: CSet, range: CSet, components: Vec<Vec<u32>>) -> Self {
+    pub(crate) fn proven(source: CSet, range: CSet, components: Vec<Vec<u32>>) -> Self {
         debug_assert!(
             same_category(source.category(), range.category())
                 && source.is_natural(&range, &components),
@@ -247,7 +247,7 @@ impl Copresheaves {
     fn objects(&self) -> u32 {
         self.category.object_count() as u32
     }
-    fn check(&self, x: &CSet) -> Result<()> {
+    pub(crate) fn check(&self, x: &CSet) -> Result<()> {
         if same_category(x.category(), &self.category) {
             Ok(())
         } else {
