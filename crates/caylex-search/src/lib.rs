@@ -1370,8 +1370,9 @@ pub fn extra_vertex_digraph_stabilizer(
 
 /// Version 2 orders leaves by exact refinement trace and then structural code.
 /// Relative keys from the earlier coset-enumeration algorithm must be regenerated.
-/// This does not change Graph's CANONICAL_CODE_VERSION.
-pub const RELATIVE_CANONICAL_CODE_VERSION: u32 = 2;
+/// Version 3 (7.0.0) refines with Hopcroft's rule, which changes the trace
+/// (see `CANONICAL_CODE_VERSION` 6); version-2 keys must be regenerated.
+pub const RELATIVE_CANONICAL_CODE_VERSION: u32 = 3;
 
 #[derive(Clone, Debug)]
 pub struct CanonicalInGroupResult {

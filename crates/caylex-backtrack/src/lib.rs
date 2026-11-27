@@ -72,6 +72,14 @@ impl Partition {
     pub fn split_events_since(&self, mark: usize) -> impl Iterator<Item = (usize, usize)> + '_ {
         self.undo[mark..].iter().map(|s| (s.start, s.new_start))
     }
+    /// The splits since `mark`, in order, as `(start, new_start, length)`:
+    /// the cell at `start` of `length` points became `start..new_start` and
+    /// `new_start..start + length`.
+    pub fn splits_since(&self, mark: usize) -> impl Iterator<Item = (usize, usize, usize)> + '_ {
+        self.undo[mark..]
+            .iter()
+            .map(|s| (s.start, s.new_start, s.old_len))
+    }
     pub fn cells(&self) -> Cells<'_> {
         Cells {
             partition: self,
