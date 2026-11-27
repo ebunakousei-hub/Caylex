@@ -8,7 +8,7 @@
 //! | [`Representable`] `Hom(a, −)` | any `C` with finite hom-sets | finite sets | limits |
 //! | [`Linearization`] `n ↦ F_p^n` | finite sets | matrices | colimits (left adjoint of the next) |
 //! | [`UnderlyingSet`] `V ↦ V` as a set | matrices | finite sets | limits |
-//! | [`ProductWith`] `X ↦ X × A` | cartesian closed `C` | `C` | colimits (left adjoint of the next) |
+//! | [`ProductWith`] `X ↦ X × A` | any `C` with products | `C` | colimits if `C` is cartesian closed (left adjoint of the next) |
 //! | [`ExponentialWith`] `B ↦ B^A` | cartesian closed `C` | `C` | limits |
 //!
 //! The natural transformations: [`EvaluationAlong`] `X(f): X(a) → X(b)`
@@ -16,13 +16,31 @@
 //! Hom(a', −)` given by `h: a' → a`, and the unit [`LinearizationUnit`] and
 //! counit [`LinearizationCounit`] of the adjunction `Linearization ⊣
 //! UnderlyingSet`.
+//!
+//! **Costs.** The underlying set of `A: F_p^n → F_p^m` is computed in
+//! blocks of vectors that share their first digits, `O(1)` per vector for
+//! `p = 2` and otherwise a few vectorized operations per non-zero digit of
+//! the block's first part ([`UnderlyingSet`]'s `apply_morphism`).
+//! `Hom(a, g)` and `Hom(h, b)` list each hom-set once (once for both when
+//! they are the same) and find the position of each composite by
+//! comparisons, since morphisms can only be compared: first among the
+//! `⌊√N⌋` places on either side of the previous composite's position (`N`
+//! the size of the listed hom-set), nearest first, then among the others
+//! from the start. Listings name each morphism once, so the position found
+//! is the same wherever the search starts. A search costs at most
+//! `2⌊√N⌋ + 1` comparisons more than one from the start, and far fewer
+//! when successive composites lie close together, as for maps of finite
+//! sets in lexicographic order (`Hom(a, b)` with `a ≥ 2`, where a change of
+//! the last image moves `h ; g` by fewer than `|c| ≤ ⌊√N⌋` places); when
+//! the composites jump about (as for matrices), the windows are given up
+//! after a few misses, and the searches start from the start.
 use super::{Composite, Functor, IdentityFunctor, NaturalTransformation};
 use crate::category::{Category, FiniteHomSets};
 use crate::copresheaves::{CSet, Copresheaves, NaturalMap};
 use crate::error::{Error, Result};
 use crate::finsets::{FinMap, FinSets};
-use crate::limits::HasDirectProducts;
-use crate::matrices::{Matrix, MatrixCategory};
+use crate::limits::{Cone, ConeOf, HasDirectProducts};
+use crate::matrices::{Matrix, MatrixCategory, PrimeField};
 use crate::structure::{CartesianClosed, product_of_morphisms};
 use caylex_fincat::FinFunctor;
 use std::sync::Arc;
@@ -126,6 +144,7 @@ pub struct Restriction {
 }
 
 impl Restriction {
+    /// `Δ_F` for `F = along`.
     pub fn new(along: FinFunctor) -> Self {
         let source = Copresheaves::new(Arc::clone(along.target()));
         let range = Copresheaves::new(Arc::clone(along.source()));
@@ -150,9 +169,16 @@ impl Functor for Restriction {
         self.source.check(x)?;
         Ok(Arc::new(x.pullback(&self.along)?))
     }
+    /// The source and the range are pulled back once each, or once for both
+    /// when they are the same `C`-set (an `Arc` shared, as by an identity).
     fn apply_morphism(&self, alpha: &NaturalMap) -> Result<NaturalMap> {
-        let source = self.apply_object(&self.source.source(alpha))?;
-        let range = self.apply_object(&self.source.range(alpha))?;
+        let (x, y) = (self.source.source(alpha), self.source.range(alpha));
+        let source = self.apply_object(&x)?;
+        let range = if Arc::ptr_eq(&x, &y) {
+            Arc::clone(&source)
+        } else {
+            self.apply_object(&y)?
+        };
         let components = self
             .along
             .object_map()
@@ -168,7 +194,12 @@ impl Functor for Restriction {
 /// `b` goes to the number of morphisms `a → b`, and `g: b → c` to the map
 /// taking (the position of) `h: a → b` to (the position of) `h ; g` in the
 /// listed hom-sets. Hom-sets with more than `limit` morphisms are an
-/// error.
+/// error ([`Error::LimitExceeded`]), and so is a composite missing from a
+/// listing ([`Error::NotWellDefined`]).
+///
+/// A listing names each morphism once, so the position of `h ; g` is that
+/// of the only listed morphism equal to it; it is looked for first near
+/// the position of the previous composite (see the module documentation).
 #[derive(Clone, Debug)]
 pub struct Representable<C: Category> {
     category: C,
@@ -177,6 +208,7 @@ pub struct Representable<C: Category> {
 }
 
 impl<C: FiniteHomSets> Representable<C> {
+    /// `Hom(object, −)`, refusing hom-sets of more than `limit` morphisms.
     pub fn new(category: C, object: C::Object, limit: usize) -> Self {
         Self {
             category,
@@ -184,28 +216,85 @@ impl<C: FiniteHomSets> Representable<C> {
             limit,
         }
     }
-    /// The position of `h` in `listed`, which must contain it.
-    fn position(&self, listed: &[C::Morphism], h: &C::Morphism) -> Result<u32> {
-        listed
-            .iter()
-            .position(|x| self.category.is_equal_for_morphisms(x, h))
-            .map(|i| i as u32)
-            .ok_or(Error::NotWellDefined(
+}
+
+/// The position of `y` in `listed`: first among the places within `r` of
+/// `near` (the window), nearest first, and then among the others from the
+/// start. Each place is compared at most once, and the places before the
+/// window only if `y` is not in it, so this costs at most `2r + 1`
+/// comparisons more than a search from the start.
+fn find_near<C: Category>(
+    c: &C,
+    listed: &[C::Morphism],
+    y: &C::Morphism,
+    near: usize,
+    r: usize,
+) -> Option<usize> {
+    let equal = |i: usize| c.is_equal_for_morphisms(&listed[i], y);
+    let len = listed.len();
+    if near >= len {
+        return (0..len).find(|&i| equal(i));
+    }
+    if equal(near) {
+        return Some(near);
+    }
+    for d in 1..=r {
+        if near + d < len && equal(near + d) {
+            return Some(near + d);
+        }
+        if d <= near && equal(near - d) {
+            return Some(near - d);
+        }
+    }
+    let (low, high) = (near.saturating_sub(r), (near + r + 1).min(len));
+    (0..low).chain(high..len).find(|&i| equal(i))
+}
+
+/// The map taking (the position of) each morphism `x` of `from` to (the
+/// position of) `image(x)` in `to`, a listing of a hom-set of `N`
+/// morphisms ([`Error::NotWellDefined`] if an image is missing there).
+///
+/// A listing names each morphism once, so the position of `image(x)` is
+/// that of the only listed morphism equal to it, wherever the search for
+/// it starts. Each search starts in the window of `r = ⌊√N⌋` places on
+/// either side of the previous position ([`find_near`]), which pays when
+/// the images move little from one morphism to the next: for `h ↦ h ; g`
+/// on `Hom(a, b)` with `g: b → c` in finite sets (maps listed in
+/// lexicographic order, the last image fastest), a change of the last
+/// image of `h` moves `h ; g` by less than `c = N^{1/a} ≤ r` places for
+/// `a ≥ 2`. When the images jump about instead, a window costs up to `2r +
+/// 1` comparisons for nothing; so the windows are given up, for the rest of
+/// the call, once they have missed more than `16 (hits + 1)` times, and the
+/// searches start from the start.
+fn by_positions<C: Category>(
+    c: &C,
+    from: &[C::Morphism],
+    to: &[C::Morphism],
+    image: impl Fn(&C::Morphism) -> Result<C::Morphism>,
+) -> Result<FinMap> {
+    let r = to.len().isqrt();
+    let (mut near, mut hits, mut misses) = (0usize, 0usize, 0usize);
+    let images = from
+        .iter()
+        .map(|x| {
+            let y = image(x)?;
+            let found = if misses <= 16 * (hits + 1) {
+                let found = find_near(c, to, &y, near, r);
+                match found {
+                    Some(i) if i.abs_diff(near) <= r => hits += 1,
+                    _ => misses += 1,
+                }
+                found
+            } else {
+                to.iter().position(|z| c.is_equal_for_morphisms(z, &y))
+            };
+            near = found.ok_or(Error::NotWellDefined(
                 "hom-set listing (a composite is missing)",
-            ))
-    }
-    /// `h ↦ h ; g` from `Hom(a, b)` to `Hom(a, c)` for `g: b → c`, by
-    /// positions.
-    fn post_composition(&self, a: &C::Object, g: &C::Morphism) -> Result<FinMap> {
-        let c = &self.category;
-        let from = c.morphisms(a, &c.source(g), self.limit)?;
-        let to = c.morphisms(a, &c.range(g), self.limit)?;
-        let images = from
-            .iter()
-            .map(|h| self.position(&to, &c.pre_compose(h, g)?))
-            .collect::<Result<_>>()?;
-        Ok(FinMap::raw(from.len(), to.len(), images))
-    }
+            ))?;
+            Ok(near as u32)
+        })
+        .collect::<Result<_>>()?;
+    Ok(FinMap::raw(from.len(), to.len(), images))
 }
 
 impl<C: FiniteHomSets> Functor for Representable<C> {
@@ -220,8 +309,20 @@ impl<C: FiniteHomSets> Functor for Representable<C> {
     fn apply_object(&self, b: &C::Object) -> Result<usize> {
         Ok(self.category.morphisms(&self.object, b, self.limit)?.len())
     }
+    /// `Hom(a, b)` and `Hom(a, c)` are listed once each, or once for both
+    /// when `b = c` (the listing is in a fixed order).
     fn apply_morphism(&self, g: &C::Morphism) -> Result<FinMap> {
-        self.post_composition(&self.object, g)
+        let c = &self.category;
+        let (b, d) = (c.source(g), c.range(g));
+        let from = c.morphisms(&self.object, &b, self.limit)?;
+        let listed;
+        let to = if b == d {
+            &from
+        } else {
+            listed = c.morphisms(&self.object, &d, self.limit)?;
+            &listed
+        };
+        by_positions(c, &from, to, |h| c.pre_compose(h, g))
     }
 }
 
@@ -236,14 +337,21 @@ pub struct RepresentableTransformation<C: Category> {
 }
 
 impl<C: FiniteHomSets + Clone> RepresentableTransformation<C> {
+    /// The transformation given by `morphism: a' → a`, between
+    /// representables that refuse hom-sets of more than `limit` morphisms.
     pub fn new(category: C, morphism: C::Morphism, limit: usize) -> Self {
-        let source = Representable::new(category.clone(), category.range(&morphism), limit);
-        let range = Representable::new(category.clone(), category.source(&morphism), limit);
+        let (a, a_prime) = (category.range(&morphism), category.source(&morphism));
+        let source = Representable::new(category.clone(), a, limit);
+        let range = Representable::new(category, a_prime, limit);
         Self {
             morphism,
             source,
             range,
         }
+    }
+    /// `h: a' → a`.
+    pub fn morphism(&self) -> &C::Morphism {
+        &self.morphism
     }
 }
 
@@ -256,15 +364,20 @@ impl<C: FiniteHomSets> NaturalTransformation for RepresentableTransformation<C> 
     fn range_functor(&self) -> &Representable<C> {
         &self.range
     }
+    /// `Hom(a, b)` and `Hom(a', b)` are listed once each, or once for both
+    /// when `a = a'` (the two representables have the same limit, and the
+    /// listing is in a fixed order).
     fn component(&self, b: &C::Object) -> Result<FinMap> {
         let c = &self.source.category;
         let from = c.morphisms(&self.source.object, b, self.source.limit)?;
-        let to = c.morphisms(&self.range.object, b, self.range.limit)?;
-        let images = from
-            .iter()
-            .map(|g| self.range.position(&to, &c.pre_compose(&self.morphism, g)?))
-            .collect::<Result<_>>()?;
-        Ok(FinMap::raw(from.len(), to.len(), images))
+        let listed;
+        let to = if self.source.object == self.range.object {
+            &from
+        } else {
+            listed = c.morphisms(&self.range.object, b, self.range.limit)?;
+            &listed
+        };
+        by_positions(c, &from, to, |g| c.pre_compose(&self.morphism, g))
     }
 }
 
@@ -317,11 +430,11 @@ impl UnderlyingSet {
     pub fn new(matrices: MatrixCategory) -> Self {
         Self { matrices }
     }
-    /// The number of the vector `x`: `Σ_i x_i · p^{n−1−i}`.
-    fn code(&self, x: &[u32]) -> u32 {
-        let p = self.matrices.field().characteristic();
-        x.iter().fold(0, |code, &d| code * p + d)
-    }
+}
+
+/// The number of the vector `x` over `F_p`: `Σ_i x_i · p^{n−1−i}`.
+fn code(p: u32, x: &[u32]) -> u32 {
+    x.iter().fold(0, |code, &d| code * p + d)
 }
 
 /// `p^n`, if it is the size of a finite set.
@@ -331,6 +444,53 @@ fn power(p: u32, n: usize) -> Result<usize> {
         .and_then(|n| (p as usize).checked_pow(n))
         .filter(|&size| size <= u32::MAX as usize)
         .ok_or(Error::TooLarge)
+}
+
+/// A block of [`UnderlyingSet::apply_morphism`] has at most this many
+/// vectors (unless `p` alone is more), so that its codes and digits stay
+/// in the cache.
+const BLOCK: usize = 2048;
+
+/// `x · B` for `x` running over `F_p^k` in order, where `B` is the `k`
+/// rows `first..first + k` of a matrix: an odometer on the digits of `x`
+/// (the last fastest), keeping `y = x · B`. Raising digit `i` by one
+/// modulo `p` (from `d` to `d + 1`, or from `p − 1` to `0`) adds row `B_i`
+/// to `y` in both cases, as `−(p − 1) ≡ 1`; so a step costs the rows it
+/// changes, `p / (p − 1)` on average.
+struct Odometer<'a> {
+    field: PrimeField,
+    matrix: &'a Matrix,
+    first: usize,
+    x: Vec<u32>,
+    y: Vec<u32>,
+}
+
+impl<'a> Odometer<'a> {
+    fn new(field: PrimeField, matrix: &'a Matrix, first: usize, k: usize) -> Self {
+        Self {
+            field,
+            matrix,
+            first,
+            x: vec![0; k],
+            y: vec![0; matrix.cols()],
+        }
+    }
+    /// Moves to the next `x`; `false` after the last one (and then `x = y =
+    /// 0` again).
+    fn advance(&mut self) -> bool {
+        let p = self.field.characteristic();
+        for (i, digit) in self.x.iter_mut().enumerate().rev() {
+            for (s, &r) in self.y.iter_mut().zip(self.matrix.row(self.first + i)) {
+                *s = self.field.add(*s, r);
+            }
+            *digit += 1;
+            if *digit < p {
+                return true;
+            }
+            *digit = 0;
+        }
+        false
+    }
 }
 
 impl Functor for UnderlyingSet {
@@ -345,37 +505,89 @@ impl Functor for UnderlyingSet {
     fn apply_object(&self, &n: &usize) -> Result<usize> {
         power(self.matrices.field().characteristic(), n)
     }
-    /// The vectors `x` in order, by an odometer on their digits, keeping `y
-    /// = x · A`: raising digit `i` by one modulo `p` (from `d` to `d + 1`,
-    /// or from `p − 1` to `0`) adds row `A_i` to `y` in both cases, as
-    /// `−(p − 1) ≡ 1`. So each vector costs the rows its step changes, `p /
-    /// (p − 1)` on average, and the number of `y`.
+    /// The vectors `x = (x_hi, x_lo)` in blocks of `P = p^k`, `x_lo` the
+    /// last `k` digits (`k ≤ n` as large as keeps `P` within 2048, and `k ≥
+    /// 1` if `n ≥ 1`), so that `x` is number `x_hi · P + x_lo`. The `P`
+    /// vectors `v = x_lo · A_lo` (`A_lo` the last `k` rows) are computed
+    /// once, with their codes and digits, by an odometer on the digits of
+    /// `x_lo` that keeps `v` (raising digit `i` by one modulo `p` adds row
+    /// `i` in both cases, from `d` to `d + 1` or from `p − 1` to `0`, as
+    /// `−(p − 1) ≡ 1`); then each `u = x_hi · A_hi`, from an odometer on the
+    /// other rows, gives a block: the codes of the digitwise sums `u + v`
+    /// modulo `p`.
+    /// - For `p = 2`, `code(u + v) = code(u) XOR code(v)`.
+    /// - Otherwise digit `j` of `u + v` is `u_j + v_j − p` exactly when
+    ///   `v_j ≥ p − u_j` (never when `u_j = 0`), and `p · p^{m−1−j} =
+    ///   p^{m−j}`, so `code(u + v) = code(u) + code(v) − Σ_j [v_j ≥ p − u_j]
+    ///   · p^{m−j}`: one pass over the block for each digit `u_j ≠ 0`. The
+    ///   value is below `p^m < 2^32`, so the partial sums may wrap around
+    ///   in `u32`.
+    ///
+    /// So a vector costs `O(1)` for `p = 2`, and otherwise a comparison and
+    /// a subtraction per non-zero digit of `u`, in passes that vectorize;
+    /// an odometer over all of `x` would add `p / (p − 1)` rows and compute
+    /// a code of `m` digits for each.
     fn apply_morphism(&self, a: &Matrix) -> Result<FinMap> {
         let field = self.matrices.field();
         let p = field.characteristic();
         let (n, m) = (a.rows(), a.cols());
         let (from, to) = (power(p, n)?, power(p, m)?);
-        let mut images = Vec::with_capacity(from);
-        let mut x = vec![0u32; n];
-        let mut y = vec![0u32; m];
+        // `block = p^k ≤ from`, which fits.
+        let (mut k, mut block) = (n.min(1), if n == 0 { 1 } else { p as usize });
+        while k < n && block.saturating_mul(p as usize) <= BLOCK {
+            k += 1;
+            block *= p as usize;
+        }
+        let binary = p == 2;
+        // `codes[l]` and `digits[j * block + l]` (digit `j`) of the vector
+        // `v` number `l`; the digits only for blocks to come with `p > 2`.
+        let with_digits = !binary && k < n;
+        let mut codes = Vec::with_capacity(block);
+        let mut digits = vec![0u32; if with_digits { m * block } else { 0 }];
+        let mut low = Odometer::new(field, a, n - k, k);
         loop {
-            images.push(self.code(&y));
-            let mut i = n;
-            loop {
-                if i == 0 {
-                    return Ok(FinMap::raw(from, to, images));
+            let l = codes.len();
+            codes.push(code(p, &low.y));
+            if with_digits {
+                for (column, &d) in digits.chunks_exact_mut(block).zip(&low.y) {
+                    column[l] = d;
                 }
-                i -= 1;
-                for (s, &r) in y.iter_mut().zip(a.row(i)) {
-                    *s = field.add(*s, r);
-                }
-                x[i] += 1;
-                if x[i] < p {
-                    break;
-                }
-                x[i] = 0;
+            }
+            if !low.advance() {
+                break;
             }
         }
+        if k == n {
+            return Ok(FinMap::raw(from, to, codes));
+        }
+        let mut images = Vec::with_capacity(from);
+        let mut high = Odometer::new(field, a, 0, n - k);
+        loop {
+            let u = &high.y;
+            let cu = code(p, u);
+            if binary {
+                images.extend(codes.iter().map(|&cv| cu ^ cv));
+            } else {
+                let start = images.len();
+                images.extend(codes.iter().map(|&cv| cu.wrapping_add(cv)));
+                let out = &mut images[start..];
+                // `p^{m−j}`, from `p^m = to < 2^32`.
+                let mut carry = to as u32;
+                for (&uj, column) in u.iter().zip(digits.chunks_exact(block)) {
+                    if uj != 0 {
+                        let threshold = p - uj;
+                        for (o, &v) in out.iter_mut().zip(column) {
+                            *o = o.wrapping_sub(if v >= threshold { carry } else { 0 });
+                        }
+                    }
+                    carry /= p;
+                }
+            }
+            if !high.advance() {
+                break;
+            }
+        }
+        Ok(FinMap::raw(from, to, images))
     }
 }
 
@@ -484,8 +696,22 @@ pub struct ProductWith<C: Category> {
 }
 
 impl<C: HasDirectProducts> ProductWith<C> {
+    /// `− × factor`.
     pub fn new(category: C, factor: C::Object) -> Self {
         Self { category, factor }
+    }
+    /// `f × id_A` by [`product_of_morphisms`], for product cones that do
+    /// not have two legs (which a category with products does not give),
+    /// as that function takes them.
+    fn by_identity(
+        &self,
+        sources: &ConeOf<C>,
+        ranges: &ConeOf<C>,
+        f: &C::Morphism,
+    ) -> Result<C::Morphism> {
+        let c = &self.category;
+        let morphisms = [f.clone(), c.identity_morphism(&self.factor)];
+        product_of_morphisms(c, sources, ranges, &morphisms)
     }
 }
 
@@ -504,16 +730,36 @@ impl<C: HasDirectProducts> Functor for ProductWith<C> {
             .direct_product(&[x.clone(), self.factor.clone()])?
             .vertex)
     }
+    /// `f × id_A = ⟨π_X ; f, π_A⟩: X × A → Y × A` for `f: X → Y`, as `π_A ;
+    /// id_A = π_A`. When `X = Y` the product `X × A` is computed once and
+    /// serves as both (it is computed from the factors alone); otherwise
+    /// the projection `π_A` is moved out of its cone rather than copied.
     fn apply_morphism(&self, f: &C::Morphism) -> Result<C::Morphism> {
         let c = &self.category;
-        let sources = c.direct_product(&[c.source(f), self.factor.clone()])?;
-        let ranges = c.direct_product(&[c.range(f), self.factor.clone()])?;
-        product_of_morphisms(
-            c,
-            &sources,
-            &ranges,
-            &[f.clone(), c.identity_morphism(&self.factor)],
-        )
+        let (x, y) = (c.source(f), c.range(f));
+        if x == y {
+            let product = c.direct_product(&[x, self.factor.clone()])?;
+            let [p, q] = product.legs.as_slice() else {
+                return self.by_identity(&product, &product, f);
+            };
+            let tau = [c.pre_compose(p, f)?, q.clone()];
+            return c.universal_morphism_into_direct_product(&product, &product.vertex, &tau);
+        }
+        let sources = c.direct_product(&[x, self.factor.clone()])?;
+        let ranges = c.direct_product(&[y, self.factor.clone()])?;
+        match <[C::Morphism; 2]>::try_from(sources.legs) {
+            Ok([p, q]) => {
+                let tau = [c.pre_compose(&p, f)?, q];
+                c.universal_morphism_into_direct_product(&ranges, &sources.vertex, &tau)
+            }
+            Err(legs) => {
+                let sources = Cone {
+                    vertex: sources.vertex,
+                    legs,
+                };
+                self.by_identity(&sources, &ranges, f)
+            }
+        }
     }
 }
 

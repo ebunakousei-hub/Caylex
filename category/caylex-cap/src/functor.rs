@@ -13,6 +13,7 @@
 //! morphisms: `F ; G` is first `F`, then `G` (the functor `G ∘ F`).
 use crate::category::{Category, Opposite};
 use crate::error::{Error, Result};
+use std::fmt;
 
 pub mod instances;
 
@@ -28,7 +29,11 @@ pub trait Functor {
     type Range: Category;
     fn source_category(&self) -> &Self::Source;
     fn range_category(&self) -> &Self::Range;
+    /// `F a`; an error if it cannot be computed (it is too large, say, or
+    /// `a` is not an object of the source category).
     fn apply_object(&self, a: &ObjectOf<Self::Source>) -> Result<ObjectOf<Self::Range>>;
+    /// `F f: F a → F b` for `f: a → b`; an error as for
+    /// [`Functor::apply_object`].
     fn apply_morphism(&self, f: &MorphismOf<Self::Source>) -> Result<MorphismOf<Self::Range>>;
 }
 
@@ -96,9 +101,11 @@ impl<F: Functor, G: Functor<Source = F::Range>> Composite<F, G> {
         }
         Ok(Self { first, second })
     }
+    /// `F`, applied first.
     pub fn first(&self) -> &F {
         &self.first
     }
+    /// `G`, applied second.
     pub fn second(&self) -> &G {
         &self.second
     }
@@ -136,6 +143,8 @@ where
     F::Source: Clone,
     F::Range: Clone,
 {
+    /// `F^op`, holding `F` and copies of its source and range categories
+    /// (a reference to a functor is a functor, so `F` may be one).
     pub fn new(functor: F) -> Self {
         let source = Opposite(functor.source_category().clone());
         let range = Opposite(functor.range_category().clone());
@@ -144,6 +153,13 @@ where
             source,
             range,
         }
+    }
+}
+
+impl<F: Functor> OppositeFunctor<F> {
+    /// `F`.
+    pub fn functor(&self) -> &F {
+        &self.functor
     }
 }
 
@@ -158,6 +174,20 @@ where
             source: self.source.clone(),
             range: self.range.clone(),
         }
+    }
+}
+
+impl<F: Functor + fmt::Debug> fmt::Debug for OppositeFunctor<F>
+where
+    F::Source: fmt::Debug,
+    F::Range: fmt::Debug,
+{
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OppositeFunctor")
+            .field("functor", &self.functor)
+            .field("source", &self.source)
+            .field("range", &self.range)
+            .finish()
     }
 }
 
@@ -191,6 +221,22 @@ pub trait NaturalTransformation {
         &self,
         a: &ObjectOf<SourceOf<Self::SourceFunctor>>,
     ) -> Result<MorphismOf<RangeOf<Self::SourceFunctor>>>;
+}
+
+/// A reference to a natural transformation is the same transformation (so
+/// that [`VerticalComposite`] and the whiskerings can borrow one).
+impl<N: NaturalTransformation + ?Sized> NaturalTransformation for &N {
+    type SourceFunctor = N::SourceFunctor;
+    type RangeFunctor = N::RangeFunctor;
+    fn source_functor(&self) -> &N::SourceFunctor {
+        (**self).source_functor()
+    }
+    fn range_functor(&self) -> &N::RangeFunctor {
+        (**self).range_functor()
+    }
+    fn component(&self, a: &ObjectOf<DomainOf<N>>) -> Result<MorphismOf<CodomainOf<N>>> {
+        (**self).component(a)
+    }
 }
 
 /// The source category of a natural transformation's functors.
@@ -238,6 +284,14 @@ where
     pub fn new(first: A, second: B) -> Self {
         Self { first, second }
     }
+    /// `α`, the first.
+    pub fn first(&self) -> &A {
+        &self.first
+    }
+    /// `β`, the second.
+    pub fn second(&self) -> &B {
+        &self.second
+    }
 }
 
 impl<A, B> NaturalTransformation for VerticalComposite<A, B>
@@ -278,6 +332,9 @@ where
     H: Functor<Source = CodomainOf<N>> + Clone,
     CodomainOf<N>: PartialEq,
 {
+    /// [`Error::CategoryMismatch`] unless `H` starts where the functors of
+    /// `η` end. The composites `F ; H` and `G ; H` hold copies of `F`, `G`
+    /// and `H` (a reference to a functor is a functor, so `H` may be one).
     pub fn new(transformation: N, functor: H) -> Result<Self> {
         let source = Composite::new(transformation.source_functor().clone(), functor.clone())?;
         let range = Composite::new(transformation.range_functor().clone(), functor)?;
@@ -286,6 +343,49 @@ where
             source,
             range,
         })
+    }
+}
+
+impl<N: NaturalTransformation, H> PostWhiskering<N, H> {
+    /// `η`.
+    pub fn transformation(&self) -> &N {
+        &self.transformation
+    }
+    /// `H`.
+    pub fn functor(&self) -> &H {
+        &self.source.second
+    }
+}
+
+impl<N, H> Clone for PostWhiskering<N, H>
+where
+    N: NaturalTransformation + Clone,
+    N::SourceFunctor: Clone,
+    N::RangeFunctor: Clone,
+    H: Clone,
+{
+    fn clone(&self) -> Self {
+        Self {
+            transformation: self.transformation.clone(),
+            source: self.source.clone(),
+            range: self.range.clone(),
+        }
+    }
+}
+
+impl<N, H> fmt::Debug for PostWhiskering<N, H>
+where
+    N: NaturalTransformation + fmt::Debug,
+    N::SourceFunctor: fmt::Debug,
+    N::RangeFunctor: fmt::Debug,
+    H: fmt::Debug,
+{
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PostWhiskering")
+            .field("transformation", &self.transformation)
+            .field("source", &self.source)
+            .field("range", &self.range)
+            .finish()
     }
 }
 
@@ -314,7 +414,8 @@ where
 /// `PreWhiskering`/`WhiskerLeft`); natural as an instance of the
 /// naturality of `η` at `K f`. With [`PostWhiskering`] and
 /// [`VerticalComposite`] it gives the horizontal composite: `α * β = (α ;
-/// H) ; (G ; β)` for `α: F ⇒ G` and `β: H ⇒ K`.
+/// H) ; (G ; β)` for `α: F ⇒ G` (between functors `C → D`) and `β: H ⇒ K`
+/// (between functors `D → E`), with components `H(α_a) ; β_{G a}`.
 pub struct PreWhiskering<K, N: NaturalTransformation> {
     transformation: N,
     source: Composite<K, N::SourceFunctor>,
@@ -329,6 +430,10 @@ where
     K: Functor<Range = DomainOf<N>> + Clone,
     DomainOf<N>: PartialEq,
 {
+    /// [`Error::CategoryMismatch`] unless `K` ends where the functors of
+    /// `η` start. The composites `K ; F` and `K ; G` hold copies of `K`,
+    /// `F` and `G` (a reference to a functor is a functor, so `K` may be
+    /// one).
     pub fn new(functor: K, transformation: N) -> Result<Self> {
         let source = Composite::new(functor.clone(), transformation.source_functor().clone())?;
         let range = Composite::new(functor, transformation.range_functor().clone())?;
@@ -337,6 +442,49 @@ where
             source,
             range,
         })
+    }
+}
+
+impl<K, N: NaturalTransformation> PreWhiskering<K, N> {
+    /// `K`.
+    pub fn functor(&self) -> &K {
+        &self.source.first
+    }
+    /// `η`.
+    pub fn transformation(&self) -> &N {
+        &self.transformation
+    }
+}
+
+impl<K, N> Clone for PreWhiskering<K, N>
+where
+    K: Clone,
+    N: NaturalTransformation + Clone,
+    N::SourceFunctor: Clone,
+    N::RangeFunctor: Clone,
+{
+    fn clone(&self) -> Self {
+        Self {
+            transformation: self.transformation.clone(),
+            source: self.source.clone(),
+            range: self.range.clone(),
+        }
+    }
+}
+
+impl<K, N> fmt::Debug for PreWhiskering<K, N>
+where
+    K: fmt::Debug,
+    N: NaturalTransformation + fmt::Debug,
+    N::SourceFunctor: fmt::Debug,
+    N::RangeFunctor: fmt::Debug,
+{
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PreWhiskering")
+            .field("transformation", &self.transformation)
+            .field("source", &self.source)
+            .field("range", &self.range)
+            .finish()
     }
 }
 
