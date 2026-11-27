@@ -2,9 +2,11 @@
 //! insertion; inverse edges are used for BFS, not duplicated in the SGS.
 //! Random elements and the giant test (`random`) shorten construction when
 //! the order is known or provable, without weakening the certificate.
+mod blocks;
 mod random;
 mod rebase;
 mod slp;
+mod verify;
 use caylex_core::resources::checkpoint;
 use caylex_core::{Error, GroupOrder, Result, validate_degree};
 use caylex_permutation::Permutation;
@@ -13,6 +15,7 @@ use std::collections::{HashMap, hash_map::DefaultHasher};
 use std::hash::{Hash, Hasher};
 use std::mem::size_of;
 use std::sync::Arc;
+pub use verify::{VerificationMethod, VerificationReport};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct GeneratorId(usize);
@@ -614,24 +617,6 @@ fn find_root(parent: &mut [usize], mut x: usize) -> usize {
     }
     x
 }
-/// Whether the bijection `images` is an even permutation:
-/// `n - (number of cycles)` transpositions.
-fn is_even(images: &[u32], seen: &mut Vec<bool>) -> bool {
-    seen.clear();
-    seen.resize(images.len(), false);
-    let mut transpositions = 0;
-    for start in 0..images.len() {
-        let mut x = start;
-        let mut length = 0usize;
-        while !seen[x] {
-            seen[x] = true;
-            x = images[x] as usize;
-            length += 1;
-        }
-        transpositions += length.saturating_sub(1);
-    }
-    transpositions % 2 == 0
-}
 fn is_identity(images: &[u32]) -> bool {
     images.iter().enumerate().all(|(i, &x)| i == x as usize)
 }
@@ -727,193 +712,6 @@ pub struct BuildStats {
 pub struct MembershipWorkspace {
     images: Vec<u32>,
 }
-/// How [`PermutationGroup::verify`] proved that the accepted set is a group.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum VerificationMethod {
-    /// Every Schreier relation of every level was sifted.
-    SchreierClosure,
-    /// The accepted set lies in a Young subgroup (possibly intersected with
-    /// `Alt(n)`) of the same order, so it is that subgroup. No Schreier
-    /// relation was sifted.
-    YoungOvergroup,
-}
-impl VerificationMethod {
-    /// A stable snake-case name, as the CLI reports it.
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::SchreierClosure => "schreier_closure",
-            Self::YoungOvergroup => "young_overgroup",
-        }
-    }
-}
-#[derive(Clone, Debug)]
-#[non_exhaustive]
-pub struct VerificationReport {
-    pub levels: usize,
-    /// Schreier relations sifted; zero for [`VerificationMethod::YoungOvergroup`].
-    pub schreier_relations: u64,
-    pub order: GroupOrder,
-    pub method: VerificationMethod,
-}
-
-/// Buffers shared by the per-point checks of `verify`.
-#[derive(Default)]
-struct AuditScratch {
-    transversal: Vec<u32>,
-    residue: Vec<u32>,
-    path: Vec<GeneratorId>,
-    seen: Vec<bool>,
-}
-
-/// How `verify` shows that the accepted set is closed (see its comment).
-enum LevelAudit {
-    Overgroup(YoungOvergroup),
-    Schreier(SchreierAudit),
-}
-
-/// The Young subgroup `Y = ∏ Sym(Ω_j)` of the orbits `Ω_j` of the chain's
-/// `generators()`, or `Y ∩ Alt(n)`, whichever has exactly the chain's order.
-///
-/// Every generator lies in `Y`, and when all generators are even, in
-/// `Y ∩ Alt(n)`; so `<generators()>` lies in the chosen group. A chain whose
-/// transversals all lie in it and whose order equals its order accepts
-/// exactly that group (see [`PermutationGroup::verify`]).
-struct YoungOvergroup {
-    /// The root of each point's orbit.
-    orbit_of: Vec<u32>,
-    /// Whether the group is `Y ∩ Alt(n)` rather than `Y`.
-    even: bool,
-}
-impl YoungOvergroup {
-    fn matching(group: &PermutationGroup) -> Option<Self> {
-        let n = group.degree;
-        let mut parent: Vec<usize> = (0..n).collect();
-        let mut seen = Vec::new();
-        let mut all_even = true;
-        for g in group.generators() {
-            for (x, &y) in g.images().iter().enumerate() {
-                let (a, b) = (
-                    find_root(&mut parent, x),
-                    find_root(&mut parent, y as usize),
-                );
-                if a != b {
-                    parent[a] = b;
-                }
-            }
-            all_even &= is_even(g.images(), &mut seen);
-        }
-        let orbit_of: Vec<u32> = (0..n).map(|x| find_root(&mut parent, x) as u32).collect();
-        let mut sizes = vec![0u32; n];
-        for &root in &orbit_of {
-            sizes[root as usize] += 1;
-        }
-        let mut young = GroupOrder::one();
-        for size in sizes {
-            for factor in 2..=size {
-                young.multiply(factor);
-            }
-        }
-        let order = group.order();
-        if order == young {
-            return Some(Self {
-                orbit_of,
-                even: false,
-            });
-        }
-        // `Y` contains a transposition unless it is trivial, so then
-        // `|Y ∩ Alt(n)| = |Y| / 2`.
-        let (half, rest) = young.div_rem_u32(2)?;
-        (all_even && rest == 0 && order == half).then_some(Self {
-            orbit_of,
-            even: true,
-        })
-    }
-    /// Whether the bijection `images` lies in the group.
-    fn contains(&self, images: &[u32], seen: &mut Vec<bool>) -> bool {
-        images
-            .iter()
-            .enumerate()
-            .all(|(x, &y)| self.orbit_of[x] == self.orbit_of[y as usize])
-            && (!self.even || is_even(images, seen))
-    }
-}
-
-/// The Schreier-closure audit of `verify`: `U_i` as levels are entered from
-/// the deepest, and the relations sifted so far.
-struct SchreierAudit {
-    /// `U_i`, one orientation per generator.
-    union: Vec<GeneratorId>,
-    /// Membership of both orientations in `union`.
-    in_union: Vec<bool>,
-    residue: Vec<u32>,
-    relations: u64,
-}
-impl SchreierAudit {
-    fn new(group: &PermutationGroup) -> Self {
-        Self {
-            union: Vec::new(),
-            in_union: vec![false; group.arena.permutations.len()],
-            residue: vec![0; group.degree],
-            relations: 0,
-        }
-    }
-    /// Extends `U_{i+1}` to `U_i` and checks that the level's orbit is the
-    /// orbit of `<U_i>` and that its tree edges lie in `U_i`.
-    fn enter_level(&mut self, group: &PermutationGroup, i: usize, l: &Level) -> Result<()> {
-        let arena = &group.arena;
-        for &id in &l.generators {
-            if !self.in_union[id.0] {
-                self.in_union[id.0] = true;
-                self.in_union[arena.inverse(id).0] = true;
-                self.union.push(id);
-            }
-        }
-        let mut rebuilt = Level::new(group.degree, group.base[i]);
-        for &id in &self.union {
-            rebuilt.add_generator(id, arena)?;
-        }
-        // The shape audit matched the orbit list with the membership array.
-        if rebuilt.orbit.len() != l.orbit.len() || !rebuilt.orbit.iter().all(|&p| l.contains(p)) {
-            return Err(Error::Verification("orbit mismatch".into()));
-        }
-        // Incremental tree paths need not equal a fresh BFS's paths, so the
-        // edges are audited instead of assuming identical representatives.
-        if l.orbit[1..].iter().any(|&p| !self.in_union[l.edge_at(p).0]) {
-            return Err(Error::Verification("invalid Schreier tree edge".into()));
-        }
-        Ok(())
-    }
-    /// Sifts `t_x u t_{x^u}^-1` through levels `i + 1..` for every `u ∈ U_i`,
-    /// where `transversal` is `t_x`. A finite set closed under right
-    /// multiplication by `u` is closed under `u^-1`, so one orientation of
-    /// each generator suffices.
-    fn relations_at(
-        &mut self,
-        group: &PermutationGroup,
-        i: usize,
-        l: &Level,
-        point: u32,
-        transversal: &[u32],
-    ) -> Result<()> {
-        for &id in &self.union {
-            let u = group.arena.get(id).images();
-            for (r, &t) in self.residue.iter_mut().zip(transversal) {
-                *r = u[t as usize];
-            }
-            l.strip::<false>(&mut self.residue, u[point as usize], &group.arena);
-            let end = sift::<false>(&mut self.residue, &group.levels, &group.arena, i + 1);
-            if end != group.levels.len() || !is_identity(&self.residue) {
-                return Err(Error::Verification(format!(
-                    "Schreier closure at level {i}"
-                )));
-            }
-            self.relations += 1;
-        }
-        Ok(())
-    }
-}
-
 /// Complete chains share immutable arenas AND levels when cloned or taking a
 /// prefix stabilizer. Incremental insertion copies only shared, affected levels.
 #[derive(Clone, Debug)]
@@ -2244,199 +2042,6 @@ impl PermutationGroup {
         g.finish_storage()?;
         Ok(g)
     }
-    /// Exact audit of the chain, independent of how it was built.
-    ///
-    /// Let `T_i` be the transversal of level `i` (the elements sifting strips)
-    /// and `A_i = A_{i+1} T_i` (`A_k = {1}`) the set the levels `i..` accept.
-    /// Every level is first checked for its shape (see `audit_level_shape`
-    /// and `audit_transversal`): the orbit is a list of distinct points that
-    /// matches the membership array, tree edges lead from earlier points, and
-    /// each `t_x ∈ T_i` maps `base[i]` to `x`, fixes `base[..i]`, is the
-    /// inverse of the row sifting uses, and `t_{base[i]} = 1`. Then elements
-    /// of `A_0` have pairwise distinct base images, so `|A_0| = ∏ |orbit_i|`,
-    /// and the elements of `A_0` fixing `base[..i]` are exactly `A_i`.
-    /// Whether `A_0` is a group is decided in one of two ways
-    /// ([`VerificationMethod`]):
-    ///
-    /// - **Young overgroup.** Let `Y` be the Young subgroup `∏ Sym(Ω_j)` of
-    ///   the orbits `Ω_j` of `<generators()>`, or `Y ∩ Alt(n)` when every
-    ///   generator is even, chosen so that `|Y|` equals the chain's order. If
-    ///   every `t_x` lies in `Y`, then `A_0 ⊆ Y` and `|A_0| = |Y|`, so
-    ///   `A_0 = Y` is a group. Cost: one pass over each transversal; no
-    ///   Schreier relation is sifted. A correct chain always passes, because
-    ///   its `t_x` lie in `<generators()> ⊆ Y`.
-    /// - **Schreier closure.** Let `S_i` be the generators of level `i` and
-    ///   `U_i = S_i ∪ S_{i+1} ∪ …`. Deepest level first: every `u ∈ U_i`
-    ///   fixes `base[..i]`; the orbit of `base[i]` under `<U_i>` is the
-    ///   level's orbit; every tree edge lies in `U_i`; and every Schreier
-    ///   element `t_x u t_{x^u}^-1` is accepted by `A_{i+1}`. If
-    ///   `A_{i+1} = <U_{i+1}>`, the last condition gives `A_i u ⊆ A_i` for
-    ///   every `u`, so `A_i ⊇ <U_i>`; the tree words give `A_i ⊆ <U_i>`.
-    ///   Checking only `u ∈ S_i` would not do: with `S_0 = {(0 1)}` and
-    ///   `S_1 = {(1 2)}` on base `(0, 1)` the accepted set has 4 elements and
-    ///   is not a group.
-    ///
-    /// Finally the level and strong generators and `generators()` must lie in
-    /// the group `A_0` and, conversely, `generators()` must generate a group
-    /// of the same order (one construction certified by that order), so the
-    /// chain describes exactly `<generators()>`.
-    pub fn verify(&self) -> Result<VerificationReport> {
-        let method = match YoungOvergroup::matching(self) {
-            Some(overgroup) => LevelAudit::Overgroup(overgroup),
-            None => LevelAudit::Schreier(SchreierAudit::new(self)),
-        };
-        self.verify_by(method)
-    }
-    fn verify_by(&self, mut method: LevelAudit) -> Result<VerificationReport> {
-        checkpoint()?;
-        if self.levels.len() != self.base.len() {
-            return Err(Error::Verification("base mismatch".into()));
-        }
-        let mut scratch = AuditScratch::default();
-        for (i, l) in self.levels.iter().enumerate().rev() {
-            checkpoint()?;
-            self.audit_level_shape(i, l)?;
-            if let LevelAudit::Schreier(audit) = &mut method {
-                audit.enter_level(self, i, l)?;
-            }
-            for &point in &l.orbit {
-                self.audit_transversal(i, l, point, &mut scratch)?;
-                match &mut method {
-                    LevelAudit::Overgroup(overgroup) => {
-                        if !overgroup.contains(&scratch.transversal, &mut scratch.seen) {
-                            return Err(Error::Verification(
-                                "transversal outside the Young overgroup".into(),
-                            ));
-                        }
-                    }
-                    LevelAudit::Schreier(audit) => {
-                        audit.relations_at(self, i, l, point, &scratch.transversal)?;
-                    }
-                }
-            }
-        }
-        self.audit_generation(&mut scratch.transversal)?;
-        let (method, schreier_relations) = match method {
-            LevelAudit::Overgroup(_) => (VerificationMethod::YoungOvergroup, 0),
-            LevelAudit::Schreier(audit) => (VerificationMethod::SchreierClosure, audit.relations),
-        };
-        Ok(VerificationReport {
-            levels: self.levels.len(),
-            schreier_relations,
-            order: self.order(),
-            method,
-        })
-    }
-    /// The shape of level `i`: its base point, generators fixing
-    /// `base[..i]`, an orbit list of distinct points (position `k` holds the
-    /// point whose index is `k`) that is exactly the set the level reports as
-    /// members, and tree edges from earlier orbit points that map the parent
-    /// to the child. Earlier parents make every tree path finite.
-    fn audit_level_shape(&self, i: usize, l: &Level) -> Result<()> {
-        if l.base != self.base[i] || l.orbit.first() != Some(&l.base) {
-            return Err(Error::Verification("base mismatch".into()));
-        }
-        for &id in &l.generators {
-            if !fixes(self.arena.get(id), &self.base[..i]) {
-                return Err(Error::Verification(
-                    "generator moves an earlier base point".into(),
-                ));
-            }
-        }
-        let listed = l
-            .orbit
-            .iter()
-            .enumerate()
-            .all(|(k, &point)| l.contains(point) && l.index_at(point) == k);
-        let members = (0..self.degree as u32).filter(|&p| l.contains(p)).count();
-        if !listed || members != l.orbit.len() {
-            return Err(Error::Verification("orbit mismatch".into()));
-        }
-        for &point in &l.orbit[1..] {
-            let parent = l.parent[point as usize];
-            if !l.contains(parent)
-                || l.index_at(parent) >= l.index_at(point)
-                || self.arena.get(l.edge_at(point)).images()[parent as usize] != point
-            {
-                return Err(Error::Verification("invalid Schreier tree edge".into()));
-            }
-        }
-        Ok(())
-    }
-    /// Leaves `t_x` in `scratch.transversal` after checking that it maps
-    /// `base[i]` to `x`, fixes `base[..i]`, and that stripping it at `x`
-    /// gives the identity (so it is the inverse of the row sifting uses, a
-    /// bijection, and `t_{base[i]} = 1`).
-    fn audit_transversal(
-        &self,
-        i: usize,
-        l: &Level,
-        point: u32,
-        scratch: &mut AuditScratch,
-    ) -> Result<()> {
-        l.transversal(
-            point,
-            &self.arena,
-            &mut scratch.transversal,
-            &mut scratch.path,
-        );
-        let t = &scratch.transversal;
-        if t[l.base as usize] != point || self.base[..i].iter().any(|&b| t[b as usize] != b) {
-            return Err(Error::Verification("invalid transversal".into()));
-        }
-        scratch.residue.clone_from(t);
-        l.strip::<false>(&mut scratch.residue, point, &self.arena);
-        if !is_identity(&scratch.residue) {
-            return Err(Error::Verification("inverse cache mismatch".into()));
-        }
-        Ok(())
-    }
-    /// With `A_0` a group: every level, strong and input generator lies in
-    /// it, and `generators()` generate all of it.
-    fn audit_generation(&self, images: &mut Vec<u32>) -> Result<()> {
-        // Sift directly: `contains` may answer from the cyclic coordinates,
-        // which this audit does not cover. A level generator fixes
-        // `base[..i]` (shape audit), so lying in `A_0` puts it in `A_i`.
-        let level_generators = self.levels.iter().flat_map(|l| &l.generators);
-        let members = self
-            .generators()
-            .chain(self.strong_generators())
-            .chain(level_generators.map(|&id| self.arena.get(id)));
-        for p in members {
-            images.clear();
-            images.extend_from_slice(p.images());
-            let end = sift::<false>(images, &self.levels, &self.arena, 0);
-            if end != self.levels.len() || !is_identity(images) {
-                return Err(Error::Verification("generator rejected".into()));
-            }
-        }
-        if self
-            .strong
-            .iter()
-            .any(|&id| fixes(self.arena.get(id), &self.base))
-        {
-            return Err(Error::Verification("nontrivial final stabilizer".into()));
-        }
-        // `<generators()> ⊆ A_0` is shown; the orbit product of a chain of
-        // `<generators()>` reaches `|A_0|` only if the two groups are equal.
-        // The bound `|A_0|` is proved above, so it needs no sampling. (A bound
-        // is passed, so this construction never calls `verify`.)
-        let order = self.order();
-        let generated = Self::bounded(
-            self.degree,
-            self.generators().cloned().collect(),
-            &self.base,
-            &order,
-            OrderCertificate::Trusted,
-        )?;
-        if generated.order() != order {
-            return Err(Error::Verification(format!(
-                "the generators generate a group of order {}, not the chain's {order}",
-                generated.order()
-            )));
-        }
-        Ok(())
-    }
     /// Whether every order-certified chain is audited by [`Self::verify`] when
     /// it is built: always in debug builds, and in release builds with the
     /// `audit-certificates` feature (of this crate or of the `caylex` facade).
@@ -3411,12 +3016,9 @@ impl PermutationGroup {
         if n <= 2 || !self.is_transitive() {
             return Ok(Vec::new());
         }
-        let find = find_root;
         let gens: Vec<&[u32]> = self.generators().map(Permutation::images).collect();
         let mut zero_blocks: Vec<(Vec<u32>, Vec<u32>)> = Vec::new();
-        let mut parent = vec![0usize; n];
-        let mut size = vec![1usize; n];
-        let mut queue = Vec::with_capacity(n);
+        let mut finder = blocks::BlockFinder::new(n);
         // If g fixes 0 and maps alpha to beta, the congruence generated by
         // (0,beta) is the image under g of the one generated by (0,alpha).
         // A congruence is G-invariant, so the two are equal: one point per
@@ -3430,7 +3032,6 @@ impl PermutationGroup {
         };
         let mut seen_suborbit = vec![false; n];
         seen_suborbit[suborbits[0] as usize] = true;
-
         for alpha in 1..n {
             checkpoint()?;
             if std::mem::replace(&mut seen_suborbit[suborbits[alpha] as usize], true) {
@@ -3439,56 +3040,12 @@ impl PermutationGroup {
             // Containment in a previously found block does not imply the
             // same minimal congruence. E.g. in C12, (0,2) generates a block
             // of size 6, while (0,4) generates a strictly smaller one of size 3.
-            for i in 0..n {
-                parent[i] = i;
-                size[i] = 1;
+            if let Some(labeling) = finder.finest_containing(&gens, alpha)? {
+                let zblock = (0..n as u32)
+                    .filter(|&v| labeling[v as usize] == 0)
+                    .collect();
+                zero_blocks.push((zblock, labeling));
             }
-            queue.clear();
-            parent[alpha] = 0;
-            size[0] = 2;
-            queue.push((0usize, alpha));
-            let mut collapsed = false;
-            while let Some((u, v)) = queue.pop() {
-                checkpoint()?;
-                for &g in &gens {
-                    let gu = g[u] as usize;
-                    let gv = g[v] as usize;
-                    let ru = find(&mut parent, gu);
-                    let rv = find(&mut parent, gv);
-                    if ru != rv {
-                        let (keep, drop) = if ru < rv { (ru, rv) } else { (rv, ru) };
-                        parent[drop] = keep;
-                        size[keep] += size[drop];
-                        if size[keep] == n {
-                            collapsed = true;
-                            break;
-                        }
-                        queue.push((gu, gv));
-                    }
-                }
-                if collapsed {
-                    break;
-                }
-            }
-            if collapsed {
-                continue;
-            }
-            let mut zblock = Vec::with_capacity(size[0]);
-            let mut ids = vec![u32::MAX; n];
-            let mut next_id = 0u32;
-            let mut labeling = Vec::with_capacity(n);
-            for v in 0..n {
-                let r = find(&mut parent, v);
-                if r == 0 {
-                    zblock.push(v as u32);
-                }
-                if ids[r] == u32::MAX {
-                    ids[r] = next_id;
-                    next_id += 1;
-                }
-                labeling.push(ids[r]);
-            }
-            zero_blocks.push((zblock, labeling));
         }
         let mut minimal = Vec::new();
         for (i, (zb_i, labels_i)) in zero_blocks.iter().enumerate() {
@@ -4000,236 +3557,5 @@ mod local_rebase_tests {
         );
         changed.verify().unwrap();
         group.verify().unwrap();
-    }
-}
-#[cfg(test)]
-mod verify_tests {
-    use super::*;
-
-    /// Base `(0, 1)`, `S_0 = {(0 1)}`, `S_1 = {(1 2)}`: each level's own
-    /// relations hold, but the accepted set `{1, (0 1), (1 2), (1 2)(0 1)}` is
-    /// not a group (the inputs generate `Sym(3)`). `verify` must reject it.
-    #[test]
-    fn verify_rejects_a_chain_whose_levels_are_not_nested() {
-        let a = Permutation::from_cycles(3, &[&[0, 1]]).unwrap();
-        let b = Permutation::from_cycles(3, &[&[1, 2]]).unwrap();
-        let mut group = PermutationGroup::empty(
-            3,
-            &[0, 1],
-            BuildOptions::default(),
-            Arc::new(GeneratorArena::default()),
-        )
-        .unwrap();
-        let (ia, ib) = {
-            let arena = Arc::make_mut(&mut group.arena);
-            (arena.insert(a, 0), arena.insert(b, 1))
-        };
-        group.inputs = vec![ia, ib];
-        group.original = vec![ia, ib];
-        group.strong = vec![ia, ib];
-        let arena = Arc::clone(&group.arena);
-        for (level, id) in [(0, ia), (1, ib)] {
-            let l = Arc::make_mut(&mut group.levels[level]);
-            l.add_generator(id, &arena).unwrap();
-            l.checked.fill(l.orbit.len());
-        }
-        assert!(matches!(group.verify(), Err(Error::Verification(_))));
-    }
-
-    /// A chain of order 2 on base `(0)` whose tree reaches 1 through the
-    /// 3-cycle `(0 1 2)`, while the generators `{(0 1)}` have the Young
-    /// subgroup `Sym({0, 1})` of the same order. The transversal leaves the
-    /// overgroup, so the counting argument does not apply and the chain
-    /// (which accepts `{1, (0 1 2)}`, not a group) is rejected.
-    #[test]
-    fn young_overgroup_rejects_a_transversal_outside_it() {
-        let swap = Permutation::from_cycles(3, &[&[0, 1]]).unwrap();
-        let cycle = Permutation::from_cycles(3, &[&[0, 1, 2]]).unwrap();
-        let group = hand_built_root(3, vec![swap], &[(0, cycle)]);
-        assert!(YoungOvergroup::matching(&group).is_some());
-        assert_outside_overgroup(group.verify());
-    }
-
-    /// The generator `(0 1 2)` is even, so the overgroup of order 3 is
-    /// `Sym({0, 1, 2}) ∩ Alt(3)`. A tree reaching 1 through the odd `(0 1)`
-    /// and 2 through `(0 2)` has the right order and stays in the Young
-    /// subgroup, but not in its even part: it must be rejected.
-    #[test]
-    fn even_young_overgroup_rejects_an_odd_transversal() {
-        let cycle = Permutation::from_cycles(3, &[&[0, 1, 2]]).unwrap();
-        let a = Permutation::from_cycles(3, &[&[0, 1]]).unwrap();
-        let b = Permutation::from_cycles(3, &[&[0, 2]]).unwrap();
-        let group = hand_built_root(3, vec![cycle], &[(0, a), (0, b)]);
-        let overgroup = YoungOvergroup::matching(&group).unwrap();
-        assert!(overgroup.even);
-        assert_outside_overgroup(group.verify());
-    }
-
-    fn assert_outside_overgroup(result: Result<VerificationReport>) {
-        match result {
-            Err(Error::Verification(message)) => assert!(message.contains("Young"), "{message}"),
-            other => panic!("expected a Young-overgroup rejection, got {other:?}"),
-        }
-    }
-
-    /// A one-level chain with base `(0)`, inputs `inputs`, and a tree whose
-    /// edge `(parent, p)` reaches `parent^p` (the edge generators become the
-    /// level's generators; nothing is checked).
-    fn hand_built_root(
-        degree: usize,
-        inputs: Vec<Permutation>,
-        edges: &[(u32, Permutation)],
-    ) -> PermutationGroup {
-        let mut group = PermutationGroup::empty(
-            degree,
-            &[0],
-            BuildOptions::default(),
-            Arc::new(GeneratorArena::default()),
-        )
-        .unwrap();
-        let arena = Arc::make_mut(&mut group.arena);
-        let input_ids: Vec<_> = inputs
-            .into_iter()
-            .enumerate()
-            .map(|(k, p)| arena.insert(p, k))
-            .collect();
-        let edge_ids: Vec<_> = edges
-            .iter()
-            .map(|(parent, p)| (*parent, arena.insert(p.clone(), input_ids.len())))
-            .collect();
-        group.inputs = input_ids.clone();
-        group.original = input_ids;
-        group.strong = edge_ids.iter().map(|&(_, id)| id).collect();
-        let arena = Arc::clone(&group.arena);
-        let l = Arc::make_mut(&mut group.levels[0]);
-        for &(parent, id) in &edge_ids {
-            l.generators.push(id);
-            l.checked.push(0);
-            l.discover(parent, id, &arena);
-        }
-        l.checked.fill(l.orbit.len());
-        group
-    }
-
-    /// Both ways of proving closure accept the same correct chains, and the
-    /// overgroup path is chosen exactly for groups that are Young subgroups
-    /// (or their even parts).
-    #[test]
-    fn overgroup_and_schreier_audits_agree_on_correct_chains() {
-        let cycle = |n: usize, points: &[u32]| Permutation::from_cycles(n, &[points]).unwrap();
-        let full = |n: usize| (0..n as u32).collect::<Vec<_>>();
-        let cases: Vec<(PermutationGroup, bool)> = vec![
-            // Sym(9) and Alt(9).
-            (
-                PermutationGroup::new(9, vec![cycle(9, &full(9)), cycle(9, &[0, 1])]).unwrap(),
-                true,
-            ),
-            (
-                PermutationGroup::new(9, vec![cycle(9, &full(9)), cycle(9, &[0, 1, 2])]).unwrap(),
-                true,
-            ),
-            // Sym(3) x Sym(4) x Sym(1) on separate orbits, and its even part.
-            (
-                PermutationGroup::new(
-                    8,
-                    vec![
-                        cycle(8, &[0, 1, 2]),
-                        cycle(8, &[0, 1]),
-                        cycle(8, &[3, 4, 5, 6]),
-                        cycle(8, &[3, 4]),
-                    ],
-                )
-                .unwrap(),
-                true,
-            ),
-            (
-                PermutationGroup::new(
-                    7,
-                    vec![
-                        cycle(7, &[0, 1, 2]),
-                        Permutation::from_cycles(7, &[&[0, 1], &[3, 4]]).unwrap(),
-                        cycle(7, &[3, 4, 5]),
-                        cycle(7, &[4, 5, 6]),
-                    ],
-                )
-                .unwrap(),
-                true,
-            ),
-            // Transitive but not giant: the dihedral group of order 16.
-            (
-                PermutationGroup::new(
-                    8,
-                    vec![
-                        cycle(8, &full(8)),
-                        Permutation::from_cycles(8, &[&[1, 7], &[2, 6], &[3, 5]]).unwrap(),
-                    ],
-                )
-                .unwrap(),
-                false,
-            ),
-            // The trivial group.
-            (PermutationGroup::new(5, vec![]).unwrap(), true),
-        ];
-        for (k, (group, young)) in cases.iter().enumerate() {
-            let chosen = group.verify().unwrap();
-            let schreier = group
-                .verify_by(LevelAudit::Schreier(SchreierAudit::new(group)))
-                .unwrap();
-            assert_eq!(chosen.order, schreier.order, "case {k}");
-            assert_eq!(
-                chosen.method == VerificationMethod::YoungOvergroup,
-                *young,
-                "case {k}"
-            );
-            assert_eq!(schreier.method, VerificationMethod::SchreierClosure);
-        }
-    }
-
-    /// Every false bound below `|Sym(4)| = 24` is rejected. Without the
-    /// sampled audit, bounds 4 and 12 equal the orbit product of a partial
-    /// chain and certified an incomplete chain that is not a group.
-    #[test]
-    fn false_order_bounds_are_rejected_not_certified() {
-        let s4 = || {
-            vec![
-                Permutation::from_cycles(4, &[&[0, 1, 2, 3]]).unwrap(),
-                Permutation::from_cycles(4, &[&[0, 1]]).unwrap(),
-            ]
-        };
-        for bound in 1..24u128 {
-            let result = PermutationGroup::with_base_and_order_bound(
-                4,
-                s4(),
-                &[0, 1, 2],
-                &GroupOrder::from_u128(bound),
-            );
-            assert!(
-                matches!(result, Err(Error::Verification(_))),
-                "bound {bound}"
-            );
-        }
-        let exact = PermutationGroup::with_base_and_order_bound(
-            4,
-            s4(),
-            &[0, 1, 2],
-            &GroupOrder::from_u128(24),
-        )
-        .unwrap();
-        exact.verify().unwrap();
-    }
-
-    /// A complete chain of `Sym(4)` whose `generators()` generate only a
-    /// subgroup: membership and every Schreier relation are fine, but the
-    /// object does not describe `<generators()>`.
-    #[test]
-    fn verify_rejects_generators_of_a_proper_subgroup() {
-        let inputs = vec![
-            Permutation::from_cycles(4, &[&[0, 1]]).unwrap(),
-            Permutation::from_cycles(4, &[&[0, 1, 2, 3]]).unwrap(),
-        ];
-        let mut group = PermutationGroup::new(4, inputs).unwrap();
-        group.verify().unwrap();
-        group.original.truncate(1);
-        assert!(matches!(group.verify(), Err(Error::Verification(_))));
     }
 }

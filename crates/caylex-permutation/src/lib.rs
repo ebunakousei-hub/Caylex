@@ -132,6 +132,16 @@ impl Permutation {
         Ok(Self::from_valid_images(images))
     }
 
+    /// `self <- self * rhs` in place (apply `self`, then `rhs`), without
+    /// allocating. On a degree error, `self` is unchanged.
+    pub fn compose_assign(&mut self, rhs: &Self) -> Result<()> {
+        self.check_same_degree(rhs)?;
+        for x in self.images.iter_mut() {
+            *x = rhs.images[*x as usize];
+        }
+        Ok(())
+    }
+
     /// Reuse the caller's allocation. On a degree error, `out` is unchanged.
     pub fn compose_into(&self, rhs: &Self, out: &mut Vec<u32>) -> Result<()> {
         self.check_same_degree(rhs)?;
