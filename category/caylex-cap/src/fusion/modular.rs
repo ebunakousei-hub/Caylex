@@ -134,10 +134,18 @@ impl<K: Field> FusionCategory<K> {
     }
     /// The Gauss sums `(p_+, p_-) = (Σ_a θ_a d_a², Σ_a θ_a⁻¹ d_a²)`.
     pub fn gauss_sums(&self) -> Result<(K::Element, K::Element)> {
-        let k = self.field();
         let (d, theta) = (self.dimensions()?, self.twists()?);
+        self.gauss_sums_of(&d, &theta)
+    }
+    /// [`FusionCategory::gauss_sums`] from the dimensions and twists.
+    fn gauss_sums_of(
+        &self,
+        d: &[K::Element],
+        theta: &[K::Element],
+    ) -> Result<(K::Element, K::Element)> {
+        let k = self.field();
         let (mut plus, mut minus) = (k.zero(), k.zero());
-        for (d, t) in d.iter().zip(&theta) {
+        for (d, t) in d.iter().zip(theta) {
             let square = k.times(d, d)?;
             plus = k.plus(&plus, &k.times(t, &square)?)?;
             minus = k.plus(&minus, &k.divide(&square, t)?)?;
@@ -184,16 +192,22 @@ impl<K: Field> FusionCategory<K> {
             })
             .collect()
     }
-    /// Everything above at once.
+    /// Everything above at once (each piece computed once: the twists
+    /// give `T` and, with the dimensions, the Gauss sums).
     pub fn modular_data(&self) -> Result<ModularData<K::Element>> {
         let s = self.s_matrix()?;
         let modular = self.is_spherical()? && s.rank(self.field())? == self.rank();
+        let dimensions = self.dimensions()?;
+        let global_dimension = self.global_dimension()?;
+        let twists = self.twists()?;
+        let t = DenseMatrix::diagonal(self.field(), &twists)?;
+        let gauss_sums = self.gauss_sums_of(&dimensions, &twists)?;
         Ok(ModularData {
-            dimensions: self.dimensions()?,
-            global_dimension: self.global_dimension()?,
-            twists: self.twists()?,
-            t: self.t_matrix()?,
-            gauss_sums: self.gauss_sums()?,
+            dimensions,
+            global_dimension,
+            twists,
+            t,
+            gauss_sums,
             s,
             modular,
         })
@@ -202,17 +216,25 @@ impl<K: Field> FusionCategory<K> {
     /// The relations of a modular category (see the module documentation),
     /// each an [`Error::AxiomFails`] naming it if it fails; also
     /// [`Error::NotWellDefined`] if the category is not modular.
+    ///
+    /// Each of `S`, the twists and the dimensions is computed once (in the
+    /// order of the first failure of [`FusionCategory::is_modular`], then
+    /// `T`, the dimensions and `dim C`), and the inverses of `s_{0x}` and
+    /// `dim C` in the Verlinde formula once each, when first needed.
     pub fn check_modular_relations(&self) -> Result<()> {
         let fail = Error::AxiomFails;
         let k = self.field();
         let r = self.rank();
-        if !self.is_modular()? {
-            return Err(Error::NotWellDefined(
-                "modular relations (not a modular category)",
-            ));
+        let not_modular = Error::NotWellDefined("modular relations (not a modular category)");
+        if !self.is_spherical()? {
+            return Err(not_modular);
         }
         let s = self.s_matrix()?;
-        let t = self.t_matrix()?;
+        if s.rank(k)? != r {
+            return Err(not_modular);
+        }
+        let theta = self.twists()?;
+        let t = DenseMatrix::diagonal(k, &theta)?;
         let d = self.dimensions()?;
         let dim = self.global_dimension()?;
         if s.transpose() != s {
@@ -225,8 +247,7 @@ impl<K: Field> FusionCategory<K> {
         if s2 != self.charge_conjugation()?.scale(k, &dim)? {
             return Err(fail("S² ≠ dim C · E"));
         }
-        let (theta, plus_minus) = (self.twists()?, self.gauss_sums()?);
-        let (plus, minus) = plus_minus;
+        let (plus, minus) = self.gauss_sums_of(&d, &theta)?;
         for a in 0..r {
             for b in 0..r {
                 let mut sum = k.zero();
@@ -258,6 +279,15 @@ impl<K: Field> FusionCategory<K> {
         if k.times(&plus, &minus)? != dim {
             return Err(fail("p_+ p_- ≠ dim C"));
         }
+        // `u / v = u · v⁻¹` (`Field::divide`), with each `v⁻¹` computed
+        // the first time it is needed.
+        let mut inverses: Vec<Option<K::Element>> = vec![None; r + 1];
+        let mut divide = |u: &K::Element, at: usize, v: &K::Element| -> Result<K::Element> {
+            if inverses[at].is_none() {
+                inverses[at] = Some(k.invert(v)?);
+            }
+            k.times(u, inverses[at].as_ref().unwrap_or(v))
+        };
         for a in 0..r {
             for b in 0..r {
                 for c in 0..r {
@@ -266,10 +296,10 @@ impl<K: Field> FusionCategory<K> {
                     for x in 0..r {
                         let num =
                             k.times(&k.times(s.entry(a, x), s.entry(b, x))?, s.entry(x, cd))?;
-                        sum = k.plus(&sum, &k.divide(&num, s.entry(0, x))?)?;
+                        sum = k.plus(&sum, &divide(&num, x, s.entry(0, x))?)?;
                     }
                     let n = k.integer(self.rules().multiplicity(a, b, c) as i64);
-                    if k.divide(&sum, &dim)? != n {
+                    if divide(&sum, r, &dim)? != n {
                         return Err(fail("the Verlinde formula fails"));
                     }
                 }
