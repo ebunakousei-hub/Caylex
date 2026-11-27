@@ -446,11 +446,17 @@ impl Cyclotomic {
     }
 
     /// The image of `a` under `Q(ζ_n) → Q(ζ_m)`, `ζ_n ↦ ζ_m^{m/n}`, for a
-    /// multiple `m` of `n` ([`Error::NotWellDefined`] otherwise).
+    /// multiple `m` of `n` ([`Error::NotWellDefined`] otherwise, or if `a`
+    /// has not the `φ(n)` coefficients of an element of this field).
     pub fn embed(&self, a: &CyclotomicNumber, target: &Cyclotomic) -> Result<CyclotomicNumber> {
         if target.n % self.n != 0 {
             return Err(Error::NotWellDefined(
                 "embedding of cyclotomic fields (the order does not divide)",
+            ));
+        }
+        if a.numerator.len() != self.degree() {
+            return Err(Error::NotWellDefined(
+                "embedding of cyclotomic fields (not an element of the source)",
             ));
         }
         let step = (target.n / self.n) as usize;
@@ -650,9 +656,23 @@ impl CyclotomicReduction {
     pub fn target(&self) -> PrimeField {
         self.field
     }
-    /// The image of `a`; [`Error::NotInvertible`] if `p` divides its
-    /// denominator (then `a` is not `p`-integral and has no image).
+    /// The image of `a`; [`Error::NotInvertible`] if `p` divides the
+    /// denominator `d` of its representation, and [`Error::NotWellDefined`]
+    /// if `a` has not the `φ(n)` coefficients of an element of the source.
+    ///
+    /// The refusal for `p | d` is conservative: `a` may still lie in the
+    /// local ring of the prime `𝔭 = (p, ζ − r)`, the kernel of `ζ ↦ r`, and
+    /// so have an image. For `n = 3`, `p = 7`, `r = 2`: `(ζ − 2) / 7 = 1 /
+    /// (ζ² − 2)` (as `(ζ − 2)(ζ² − 2) = 7`) would map to `1 / 2 = 4`, but its
+    /// denominator is `7`. The map is a ring homomorphism on the elements it
+    /// accepts (they form the subring `Z[ζ]` localized at the integers prime
+    /// to `p`), so an accepted value is never wrong.
     pub fn apply(&self, a: &CyclotomicNumber) -> Result<u32> {
+        if a.numerator.len() != self.powers.len() {
+            return Err(Error::NotWellDefined(
+                "reduction of a cyclotomic number (not an element of the source)",
+            ));
+        }
         let f = self.field;
         let p = i128::from(PrimeField::characteristic(f));
         let to_field = |x: i128| x.rem_euclid(p) as u32;

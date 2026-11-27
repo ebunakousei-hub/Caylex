@@ -280,14 +280,22 @@ impl<K: Field> FusionCategory<K> {
 }
 
 impl FusionCategory<Cyclotomic> {
-    /// The central charge modulo 4, as a fraction `(num, den)` in lowest
-    /// terms with `0 ≤ num / den < 4`: `p_+ / p_- = e^{2πi c / 4}` is a root
-    /// of unity of the field, recognized exactly
-    /// ([`Cyclotomic::as_root_of_unity`]). Its value modulo 8 would need
-    /// `√dim C`, which need not lie in the field. [`Error::NotWellDefined`]
-    /// if the ratio is not a root of unity (the category is then not
-    /// modular).
+    /// The central charge modulo 4 of a modular category, as a fraction
+    /// `(num, den)` in lowest terms with `0 ≤ num / den < 4`: `p_+ / p_- =
+    /// e^{2πi c / 4}` under the embedding `ζ_n ↦ e^{2πi/n}` (a Galois
+    /// conjugate embedding gives a conjugate `c`) is a root of unity of the
+    /// field, recognized exactly ([`Cyclotomic::as_root_of_unity`]). Its
+    /// value modulo 8 would need `√dim C`, which need not lie in the field.
+    /// [`Error::NotWellDefined`] if the category is not modular (a
+    /// degenerate one can have a root of unity for `p_+ / p_-`: `Z_4^{(2)}`
+    /// has `i`, with `p_+ p_- = 8 ≠ dim C = 4`), or if the ratio is not a
+    /// root of unity.
     pub fn central_charge_mod_4(&self) -> Result<(u64, u64)> {
+        if !self.is_modular()? {
+            return Err(Error::NotWellDefined(
+                "central charge (not a modular category)",
+            ));
+        }
         let k = self.field();
         let (plus, minus) = self.gauss_sums()?;
         let ratio = k.divide(&plus, &minus)?;

@@ -343,6 +343,16 @@ impl Layout {
     }
 }
 
+/// The axiom `what` for the failure of [`Field::invert`] on zero; any other
+/// error (an [`Error::Overflow`] while inverting a nonzero element) is
+/// passed on, not read as the axiom failing.
+fn zero_as(e: Error, what: &'static str) -> Error {
+    match e {
+        Error::NotInvertible => Error::AxiomFails(what),
+        e => e,
+    }
+}
+
 /// `F^{abc}_d` read at the admissible indices, `0` elsewhere.
 fn f_or_zero<'a, E>(m: Option<&'a E>, zero: &'a E) -> &'a E {
     m.unwrap_or(zero)
@@ -421,13 +431,22 @@ impl<K: Field> FusionCategory<K> {
         let r = self.rules.rank;
         &self.f[((a * r + b) * r + c) * r + d]
     }
-    /// `F^{abc}_{d; e, f}` if the indices are admissible.
+    /// `F^{abc}_{d; e, f}` if the indices are admissible (`None` otherwise,
+    /// also for indices that are not simples).
     pub fn f_symbol(&self, [a, b, c, d, e, f]: [usize; 6]) -> Option<&K::Element> {
+        let r = self.rules.rank;
+        if [a, b, c, d].iter().any(|&x| x >= r) {
+            return None;
+        }
         self.symbol(a, b, c, d).get(e, f)
     }
-    /// `R^{ab}_c` if the category is braided and `N_{ab}^c = 1`.
+    /// `R^{ab}_c` if the category is braided and `N_{ab}^c = 1` (`None` for
+    /// indices that are not simples).
     pub fn r_symbol(&self, [a, b, c]: [usize; 3]) -> Option<&K::Element> {
         let r = self.rules.rank;
+        if [a, b, c].iter().any(|&x| x >= r) {
+            return None;
+        }
         let braiding = self.braiding.as_ref()?;
         self.rules
             .has(a, b, c)
@@ -584,8 +603,8 @@ impl<K: Field> FusionCategory<K> {
                 let first = self.symbol(a, d, a, a).get(0, 0).ok_or(Error::AxiomFails(
                     "rigidity: F^{a a* a}_a has no entry (0, 0)",
                 ))?;
-                let e = k.invert(first).map_err(|_| {
-                    Error::AxiomFails("rigidity: F^{a a* a}_{a; 0, 0} = 0, so a has no dual")
+                let e = k.invert(first).map_err(|e| {
+                    zero_as(e, "rigidity: F^{a a* a}_{a; 0, 0} = 0, so a has no dual")
                 })?;
                 let second = self
                     .symbol(d, a, d, d)
@@ -634,7 +653,7 @@ impl<K: Field> FusionCategory<K> {
                     let at = (a * n + b) * n + c;
                     inverse[at] = k
                         .invert(&value)
-                        .map_err(|_| Error::AxiomFails("an R-symbol is zero"))?;
+                        .map_err(|e| zero_as(e, "an R-symbol is zero"))?;
                     values[at] = value;
                 }
             }
@@ -747,7 +766,7 @@ impl<K: Field> FusionCategory<K> {
                     ));
                 }
                 k.invert(x)
-                    .map_err(|_| Error::AxiomFails("a pivotal coefficient is zero"))
+                    .map_err(|e| zero_as(e, "a pivotal coefficient is zero"))
             })
             .collect::<Result<Vec<_>>>()?;
         let category = Self {
@@ -776,9 +795,15 @@ impl<K: Field> FusionCategory<K> {
 
     /// Whether the pivotal structure is spherical: `d^L_a = d^R_a` for
     /// every simple `a` (see the module documentation;
-    /// [`Error::DoesNotExist`] without a pivotal structure).
+    /// [`Error::DoesNotExist`] without a pivotal structure, and the errors
+    /// of the arithmetic, such as [`Error::Overflow`], are passed on rather
+    /// than read as "not spherical").
     pub fn is_spherical(&self) -> Result<bool> {
-        Ok(check::spherical_coherence(self, &self.simples()).is_ok())
+        match check::spherical_coherence(self, &self.simples()) {
+            Ok(()) => Ok(true),
+            Err(Error::AxiomFails(_)) => Ok(false),
+            Err(e) => Err(e),
+        }
     }
 
     /// The same structure over another field, through a ring homomorphism
