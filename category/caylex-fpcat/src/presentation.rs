@@ -1,0 +1,186 @@
+//! A finitely presented category: the free category on the generating
+//! morphisms of a [`Schema`] (without attributes) modulo its equations.
+//!
+//! Morphisms are represented by paths. Internally a path is its start
+//! object and its word of generator indices ("letters"), in diagrammatic
+//! order; the empty word is the identity of its start.
+use crate::error::{Error, Result};
+use caylex_cset::{Path, Schema};
+use caylex_fincat::ValidatedFinCat;
+use std::sync::Arc;
+
+/// A schema without attributes, read as a presentation of a category.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Presentation {
+    schema: Arc<Schema>,
+    dom: Vec<u32>,
+    cod: Vec<u32>,
+    /// The generators leaving each object, in increasing order.
+    leaving: Vec<Vec<u32>>,
+    /// The equations as `(start, lhs, rhs)` words.
+    equations: Vec<(u32, Vec<u32>, Vec<u32>)>,
+}
+
+impl Presentation {
+    pub fn new(schema: Arc<Schema>) -> Result<Self> {
+        if schema.attributes().len() != 0 {
+            return Err(Error::Attributes);
+        }
+        let dom: Vec<u32> = schema
+            .morphisms()
+            .map(|f| schema.dom(f).index() as u32)
+            .collect();
+        let cod: Vec<u32> = schema
+            .morphisms()
+            .map(|f| schema.cod(f).index() as u32)
+            .collect();
+        let mut leaving = vec![Vec::new(); schema.object_count()];
+        for (g, &a) in dom.iter().enumerate() {
+            leaving[a as usize].push(g as u32);
+        }
+        let letters = |p: &Path| p.morphisms.iter().map(|f| f.index() as u32).collect();
+        let equations = schema
+            .equations()
+            .iter()
+            .map(|(l, r)| (l.start.index() as u32, letters(l), letters(r)))
+            .collect();
+        Ok(Self {
+            schema,
+            dom,
+            cod,
+            leaving,
+            equations,
+        })
+    }
+    pub fn schema(&self) -> &Arc<Schema> {
+        &self.schema
+    }
+    pub fn object_count(&self) -> usize {
+        self.leaving.len()
+    }
+    pub fn generator_count(&self) -> usize {
+        self.dom.len()
+    }
+    pub fn dom(&self, g: u32) -> u32 {
+        self.dom[g as usize]
+    }
+    pub fn cod(&self, g: u32) -> u32 {
+        self.cod[g as usize]
+    }
+    /// The generators with domain `object`, in increasing order.
+    pub fn leaving(&self, object: u32) -> &[u32] {
+        &self.leaving[object as usize]
+    }
+    pub(crate) fn equations(&self) -> &[(u32, Vec<u32>, Vec<u32>)] {
+        &self.equations
+    }
+    /// Where the word `letters` from `start` ends, if it composes.
+    pub fn end(&self, start: u32, letters: &[u32]) -> Option<u32> {
+        if start as usize >= self.object_count() {
+            return None;
+        }
+        let mut at = start;
+        for &g in letters {
+            if g as usize >= self.dom.len() || self.dom[g as usize] != at {
+                return None;
+            }
+            at = self.cod[g as usize];
+        }
+        Some(at)
+    }
+    /// The start and letters of a path of this presentation.
+    pub fn letters(&self, path: &Path) -> Result<(u32, Vec<u32>)> {
+        let start = path.start.index() as u32;
+        if start as usize >= self.object_count() {
+            return Err(Error::InvalidPath);
+        }
+        let letters: Vec<u32> = path.morphisms.iter().map(|f| f.index() as u32).collect();
+        self.end(start, &letters).ok_or(Error::InvalidPath)?;
+        Ok((start, letters))
+    }
+    /// The path with the given start and letters.
+    pub fn path(&self, start: u32, letters: &[u32]) -> Path {
+        let object = self
+            .schema
+            .object(start as usize)
+            .expect("an object of the presentation");
+        Path::new(
+            object,
+            letters
+                .iter()
+                .map(|&g| self.schema.morphism_id(g as usize).expect("a generator")),
+        )
+    }
+
+    /// A presentation of a finite category: one generator per element of a
+    /// generating set `S` (`generators[i]` is the morphism behind generator
+    /// `i`), and the equations `w(f) · s = w(f ; s)` for every morphism `f`
+    /// and composable `s ∈ S`, where `w(f)` is a word reaching `f` by
+    /// composing generators on the right (and `w(id) = ε`). These relations
+    /// rewrite every word to the chosen word of the morphism it composes
+    /// to, so the presented category is `C` itself.
+    pub fn of_fincat(category: &ValidatedFinCat) -> Result<(Self, Vec<u32>)> {
+        let c = category;
+        let generators = c.generating_set();
+        let mut b = Schema::builder();
+        let objects: Vec<_> = (0..c.object_count())
+            .map(|a| b.object(format!("o{a}")))
+            .collect();
+        let ids: Vec<_> = generators
+            .iter()
+            .enumerate()
+            .map(|(i, &s)| {
+                b.morphism(
+                    format!("s{i}"),
+                    objects[c.dom(s) as usize],
+                    objects[c.cod(s) as usize],
+                )
+            })
+            .collect();
+        // Words by composing generators on the right, prefixes first.
+        let mut word: Vec<Option<Vec<usize>>> = vec![None; c.morphism_count()];
+        let mut queue = Vec::new();
+        for a in 0..c.object_count() as u32 {
+            word[c.identity(a) as usize] = Some(Vec::new());
+            queue.push(c.identity(a));
+        }
+        let mut head = 0;
+        while head < queue.len() {
+            let e = queue[head];
+            head += 1;
+            for (i, &s) in generators.iter().enumerate() {
+                if c.dom(s) == c.cod(e) {
+                    let x = c.then(e, s).expect("composable");
+                    if word[x as usize].is_none() {
+                        let mut w = word[e as usize].clone().expect("reached");
+                        w.push(i);
+                        word[x as usize] = Some(w);
+                        queue.push(x);
+                    }
+                }
+            }
+        }
+        let path =
+            |start: u32, w: &[usize]| Path::new(objects[start as usize], w.iter().map(|&i| ids[i]));
+        for f in 0..c.morphism_count() as u32 {
+            let wf = word[f as usize]
+                .clone()
+                .ok_or(Error::CertificateRejected("a generating set"))?;
+            for (i, &s) in generators.iter().enumerate() {
+                if c.dom(s) != c.cod(f) {
+                    continue;
+                }
+                let mut lhs = wf.clone();
+                lhs.push(i);
+                let rhs = word[c.then(f, s).expect("composable") as usize]
+                    .clone()
+                    .expect("reached");
+                if lhs != rhs {
+                    let (l, r) = (path(c.dom(f), &lhs), path(c.dom(f), &rhs));
+                    b.equation(l, r);
+                }
+            }
+        }
+        Ok((Self::new(Arc::new(b.build()?))?, generators))
+    }
+}
