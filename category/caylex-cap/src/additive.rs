@@ -29,7 +29,7 @@
 //! arguments gives the same values.
 use crate::category::{Category, Opposite};
 use crate::error::{Error, Result};
-use crate::limits::{Cone, ConeOf};
+use crate::limits::{Cone, ConeOf, Side, check_on_morphisms, single_leg};
 use crate::structure::ImageFactorization;
 
 /// Hom-sets that are abelian groups, with composition bilinear.
@@ -95,6 +95,33 @@ pub trait HasDirectSums: PreAdditive {
         test: &Self::Object,
         tau: &[Self::Morphism],
     ) -> Result<Self::Morphism>;
+    /// `f_1 ⊕ … ⊕ f_k: ⊕ A_i → ⊕ B_i` for `f_i: A_i → B_i` (CAP's
+    /// `DirectSumFunctorialWithGivenDirectSums`): the universal morphism of
+    /// `(π_i ; f_i)` into `range`, so that `(f_i) ; π'_i = π_i ; f_i` (and
+    /// `ι_i ; (f_i) = f_i ; ι'_i`). [`Error::WrongLength`] unless there is
+    /// one morphism per summand, [`Error::NotADiagram`] unless `f_i` goes
+    /// from summand `i` of `source` to that of `range`.
+    fn direct_sum_functorial(
+        &self,
+        source: &BiproductOf<Self>,
+        morphisms: &[Self::Morphism],
+        range: &BiproductOf<Self>,
+    ) -> Result<Self::Morphism> {
+        check_on_morphisms(
+            self,
+            &source.projections,
+            morphisms,
+            &range.projections,
+            Side::Out,
+        )?;
+        let tau = source
+            .projections
+            .iter()
+            .zip(morphisms)
+            .map(|(p, f)| self.pre_compose(p, f))
+            .collect::<Result<Vec<_>>>()?;
+        self.universal_morphism_into_direct_sum(range, &source.vertex, &tau)
+    }
 }
 
 /// CAP's `KernelObject`, `KernelEmbedding` and `KernelLift`.
@@ -110,6 +137,24 @@ pub trait HasKernels: PreAdditive {
         kernel: &ConeOf<Self>,
         tau: &Self::Morphism,
     ) -> Result<Self::Morphism>;
+    /// The morphism `ker f → ker f'` induced by `mu: A → A'`, for `f: A →
+    /// B` and `f': A' → B'` (CAP's `KernelObjectFunctorialWithGivenKernelObjects`):
+    /// the kernel lift of `ι ; mu`, so that `u ; ι' = ι ; mu`. It exists
+    /// when `ι ; mu ; f' = 0`, as when `f ; nu = mu ; f'` for some `nu`;
+    /// otherwise [`Error::NotACone`]. [`Error::NotADiagram`] unless `mu`
+    /// goes from `A` to `A'`.
+    fn kernel_object_functorial(
+        &self,
+        source: (&Self::Morphism, &ConeOf<Self>),
+        mu: &Self::Morphism,
+        range: (&Self::Morphism, &ConeOf<Self>),
+    ) -> Result<Self::Morphism> {
+        let iota = single_leg(source.1)?;
+        if self.source(mu) != self.source(source.0) || self.range(mu) != self.source(range.0) {
+            return Err(Error::NotADiagram);
+        }
+        self.kernel_lift(range.0, range.1, &self.pre_compose(iota, mu)?)
+    }
 }
 
 /// CAP's `CokernelObject`, `CokernelProjection` and `CokernelColift`.
@@ -125,6 +170,23 @@ pub trait HasCokernels: PreAdditive {
         cokernel: &ConeOf<Self>,
         tau: &Self::Morphism,
     ) -> Result<Self::Morphism>;
+    /// The morphism `coker f → coker f'` induced by `nu: B → B'`, for `f: A
+    /// → B` and `f': A' → B'` (CAP's
+    /// `CokernelObjectFunctorialWithGivenCokernelObjects`): the cokernel
+    /// colift of `nu ; q'`, so that `q ; u = nu ; q'`; the dual of
+    /// [`HasKernels::kernel_object_functorial`].
+    fn cokernel_object_functorial(
+        &self,
+        source: (&Self::Morphism, &ConeOf<Self>),
+        nu: &Self::Morphism,
+        range: (&Self::Morphism, &ConeOf<Self>),
+    ) -> Result<Self::Morphism> {
+        let q = single_leg(range.1)?;
+        if self.source(nu) != self.range(source.0) || self.range(nu) != self.range(range.0) {
+            return Err(Error::NotADiagram);
+        }
+        self.cokernel_colift(source.0, source.1, &self.pre_compose(nu, q)?)
+    }
 }
 
 /// Derived constructions (see the module documentation).

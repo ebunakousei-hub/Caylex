@@ -731,6 +731,33 @@ impl MatrixCategory {
             entries.iter().map(|&x| self.field.reduce(x)).collect(),
         )
     }
+    /// The Kronecker product `A ⊗ B`, an `(r r') × (c c')` matrix for `A`
+    /// of `r × c` and `B` of `r' × c'`: entry `(i r' + k, j c' + l)` is
+    /// `A[i][j] · B[k][l]` (pairs of indices numbered lexicographically).
+    /// With rows as vectors, `(x ⊗ y) · (A ⊗ B) = (x · A) ⊗ (y · B)`.
+    pub fn kronecker(&self, a: &Matrix, b: &Matrix) -> Result<Matrix> {
+        let rows = a.rows.checked_mul(b.rows).ok_or(Error::TooLarge)?;
+        let cols = a.cols.checked_mul(b.cols).ok_or(Error::TooLarge)?;
+        rows.checked_mul(cols).ok_or(Error::TooLarge)?;
+        let reducer = Reducer::new(self.field);
+        let mut out = Matrix::zero(rows, cols);
+        for i in 0..a.rows {
+            for k in 0..b.rows {
+                let row = out.row_mut(i * b.rows + k);
+                for (j, &x) in a.row(i).iter().enumerate() {
+                    if x == 0 {
+                        continue;
+                    }
+                    let block = &mut row[j * b.cols..(j + 1) * b.cols];
+                    for (o, &y) in block.iter_mut().zip(b.row(k)) {
+                        // Both below `p < 2^32`, so the product fits.
+                        *o = reducer.reduce(u64::from(x) * u64::from(y)) as u32;
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
     /// The rank of a matrix, by elimination below the pivots only.
     pub fn rank(&self, a: &Matrix) -> usize {
         let block = Block::Plain(a);

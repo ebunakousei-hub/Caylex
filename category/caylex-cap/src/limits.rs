@@ -66,6 +66,29 @@ pub trait HasDirectProducts: Category {
         test: &Self::Object,
         tau: &[Self::Morphism],
     ) -> Result<Self::Morphism>;
+    /// `f_1 × … × f_k: Π A_i → Π B_i` for `f_i: A_i → B_i` (CAP's
+    /// `DirectProductOnMorphismsWithGivenDirectProducts`), `source` and
+    /// `range` the product cones of the `A_i` and of the `B_i`: the
+    /// universal morphism of `(π_i ; f_i)` into `range`, so that `(f_i) ;
+    /// π'_i = π_i ; f_i`. [`Error::WrongLength`] unless there is one
+    /// morphism per factor, [`Error::NotADiagram`] unless `f_i` goes from
+    /// the `i`-th factor of `source` to that of `range`. The default derives
+    /// it so; a category may compute it directly.
+    fn direct_product_on_morphisms(
+        &self,
+        source: &ConeOf<Self>,
+        morphisms: &[Self::Morphism],
+        range: &ConeOf<Self>,
+    ) -> Result<Self::Morphism> {
+        check_on_morphisms(self, &source.legs, morphisms, &range.legs, Side::Out)?;
+        let tau = source
+            .legs
+            .iter()
+            .zip(morphisms)
+            .map(|(p, f)| self.pre_compose(p, f))
+            .collect::<Result<Vec<_>>>()?;
+        self.universal_morphism_into_direct_product(range, &source.vertex, &tau)
+    }
 }
 
 /// CAP's `Coproduct`, `InjectionOfCofactorOfCoproduct` and
@@ -81,6 +104,24 @@ pub trait HasCoproducts: Category {
         test: &Self::Object,
         tau: &[Self::Morphism],
     ) -> Result<Self::Morphism>;
+    /// `f_1 + … + f_k: ∐ A_i → ∐ B_i` for `f_i: A_i → B_i` (CAP's
+    /// `CoproductOnMorphismsWithGivenCoproducts`), the universal morphism
+    /// of `(f_i ; ι'_i)` out of `source`, so that `ι_i ; (f_i) = f_i ;
+    /// ι'_i`; errors as for [`HasDirectProducts::direct_product_on_morphisms`].
+    fn coproduct_on_morphisms(
+        &self,
+        source: &ConeOf<Self>,
+        morphisms: &[Self::Morphism],
+        range: &ConeOf<Self>,
+    ) -> Result<Self::Morphism> {
+        check_on_morphisms(self, &source.legs, morphisms, &range.legs, Side::In)?;
+        let tau = morphisms
+            .iter()
+            .zip(&range.legs)
+            .map(|(f, i)| self.pre_compose(f, i))
+            .collect::<Result<Vec<_>>>()?;
+        self.universal_morphism_from_coproduct(source, &range.vertex, &tau)
+    }
 }
 
 /// CAP's `Equalizer`, `EmbeddingOfEqualizer` and
@@ -96,6 +137,25 @@ pub trait HasEqualizers: Category {
         equalizer: &ConeOf<Self>,
         tau: &Self::Morphism,
     ) -> Result<Self::Morphism>;
+    /// The morphism `E → E'` between the equalizers of `f_i: A → B` and
+    /// `f'_i: A' → B'` induced by `mu: A → A'` (CAP's
+    /// `EqualizerFunctorialWithGivenEqualizers`): the universal morphism of
+    /// `e ; mu` into `E'`, so that `u ; e' = e ; mu`. It exists when `e ;
+    /// mu` equalizes the `f'_i`, as when `f_i ; nu = mu ; f'_i` for some
+    /// `nu: B → B'`; otherwise [`Error::NotACone`].
+    /// [`Error::NotADiagram`] unless `mu` goes from `A` to `A'`.
+    fn equalizer_functorial(
+        &self,
+        source: (&[Self::Morphism], &ConeOf<Self>),
+        mu: &Self::Morphism,
+        range: (&[Self::Morphism], &ConeOf<Self>),
+    ) -> Result<Self::Morphism> {
+        let e = single_leg(source.1)?;
+        if self.source(mu) != self.range(e) || self.range(mu) != self.range(single_leg(range.1)?) {
+            return Err(Error::NotADiagram);
+        }
+        self.universal_morphism_into_equalizer(range.0, range.1, &self.pre_compose(e, mu)?)
+    }
 }
 
 /// CAP's `Coequalizer`, `ProjectionOntoCoequalizer` and
@@ -111,6 +171,24 @@ pub trait HasCoequalizers: Category {
         coequalizer: &ConeOf<Self>,
         tau: &Self::Morphism,
     ) -> Result<Self::Morphism>;
+    /// The morphism `Q → Q'` between the coequalizers of `f_i: A → B` and
+    /// `f'_i: A' → B'` induced by `nu: B → B'` (CAP's
+    /// `CoequalizerFunctorialWithGivenCoequalizers`): the universal
+    /// morphism of `nu ; q'` out of `Q`, so that `q ; u = nu ; q'`; the dual
+    /// of [`HasEqualizers::equalizer_functorial`].
+    fn coequalizer_functorial(
+        &self,
+        source: (&[Self::Morphism], &ConeOf<Self>),
+        nu: &Self::Morphism,
+        range: (&[Self::Morphism], &ConeOf<Self>),
+    ) -> Result<Self::Morphism> {
+        let q = single_leg(range.1)?;
+        if self.range(nu) != self.source(q) || self.source(nu) != self.source(single_leg(source.1)?)
+        {
+            return Err(Error::NotADiagram);
+        }
+        self.universal_morphism_from_coequalizer(source.0, source.1, &self.pre_compose(nu, q)?)
+    }
 }
 
 /// CAP's `FiberProduct`, `ProjectionInFactorOfFiberProduct` and
@@ -126,6 +204,29 @@ pub trait HasFiberProducts: Category {
         fiber_product: &ConeOf<Self>,
         tau: &[Self::Morphism],
     ) -> Result<Self::Morphism>;
+    /// The morphism `P → P'` between the fiber products of `f_i: A_i → B`
+    /// and `f'_i: A'_i → B'` induced by `mu_i: A_i → A'_i` (CAP's
+    /// `FiberProductFunctorialWithGivenFiberProducts`): the universal
+    /// morphism of `(p_i ; mu_i)` into `P'`, so that `u ; p'_i = p_i ;
+    /// mu_i`. It exists when the `p_i ; mu_i ; f'_i` agree, as when `f_i ;
+    /// nu = mu_i ; f'_i` for some `nu: B → B'`; otherwise
+    /// [`Error::NotACone`].
+    fn fiber_product_functorial(
+        &self,
+        source: (&[Self::Morphism], &ConeOf<Self>),
+        mu: &[Self::Morphism],
+        range: (&[Self::Morphism], &ConeOf<Self>),
+    ) -> Result<Self::Morphism> {
+        check_on_morphisms(self, &source.1.legs, mu, &range.1.legs, Side::Out)?;
+        let tau = source
+            .1
+            .legs
+            .iter()
+            .zip(mu)
+            .map(|(p, m)| self.pre_compose(p, m))
+            .collect::<Result<Vec<_>>>()?;
+        self.universal_morphism_into_fiber_product(range.0, range.1, &tau)
+    }
 }
 
 /// CAP's `Pushout`, `InjectionOfCofactorOfPushout` and
@@ -141,6 +242,25 @@ pub trait HasPushouts: Category {
         pushout: &ConeOf<Self>,
         tau: &[Self::Morphism],
     ) -> Result<Self::Morphism>;
+    /// The morphism `Q → Q'` between the pushouts of `f_i: A → B_i` and
+    /// `f'_i: A' → B'_i` induced by `nu_i: B_i → B'_i` (CAP's
+    /// `PushoutFunctorialWithGivenPushouts`): the universal morphism of
+    /// `(nu_i ; ι'_i)` out of `Q`; the dual of
+    /// [`HasFiberProducts::fiber_product_functorial`].
+    fn pushout_functorial(
+        &self,
+        source: (&[Self::Morphism], &ConeOf<Self>),
+        nu: &[Self::Morphism],
+        range: (&[Self::Morphism], &ConeOf<Self>),
+    ) -> Result<Self::Morphism> {
+        check_on_morphisms(self, &source.1.legs, nu, &range.1.legs, Side::In)?;
+        let tau = nu
+            .iter()
+            .zip(&range.1.legs)
+            .map(|(n, i)| self.pre_compose(n, i))
+            .collect::<Result<Vec<_>>>()?;
+        self.universal_morphism_from_pushout(source.0, source.1, &tau)
+    }
 }
 
 /// Monomorphisms, epimorphisms, isomorphisms and inverses.
@@ -150,6 +270,61 @@ pub trait IsomorphismTests: Category {
     fn is_isomorphism(&self, f: &Self::Morphism) -> Result<bool>;
     /// The inverse of an isomorphism ([`Error::NotInvertible`] otherwise).
     fn inverse(&self, f: &Self::Morphism) -> Result<Self::Morphism>;
+}
+
+/// Whether legs point out of the vertex (limits) or into it (colimits).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Side {
+    Out,
+    In,
+}
+
+/// The checks of the `…_on_morphisms` and `…_functorial` operations: one
+/// morphism per leg ([`Error::WrongLength`]), the `i`-th going from the
+/// `i`-th end of the source cone to that of the range cone
+/// ([`Error::NotADiagram`]); the ends are the ranges of the legs for
+/// limits, their sources for colimits.
+pub(crate) fn check_on_morphisms<C: Category + ?Sized>(
+    c: &C,
+    source: &[C::Morphism],
+    morphisms: &[C::Morphism],
+    range: &[C::Morphism],
+    side: Side,
+) -> Result<()> {
+    for (what, legs) in [("morphisms", source), ("range legs", range)] {
+        if legs.len() != morphisms.len() {
+            return Err(Error::WrongLength {
+                what,
+                expected: legs.len(),
+                actual: morphisms.len(),
+            });
+        }
+    }
+    let end = |l: &C::Morphism| match side {
+        Side::Out => c.range(l),
+        Side::In => c.source(l),
+    };
+    if source
+        .iter()
+        .zip(morphisms)
+        .zip(range)
+        .any(|((s, f), r)| c.source(f) != end(s) || c.range(f) != end(r))
+    {
+        return Err(Error::NotADiagram);
+    }
+    Ok(())
+}
+
+/// The only leg of an (co)equalizer or (co)kernel cone.
+pub(crate) fn single_leg<O, M>(cone: &Cone<O, M>) -> Result<&M> {
+    match cone.legs.as_slice() {
+        [leg] => Ok(leg),
+        legs => Err(Error::WrongLength {
+            what: "legs of a cone with one leg",
+            expected: 1,
+            actual: legs.len(),
+        }),
+    }
 }
 
 // Duality: each construction of `C` is the dual construction of `C^op`.

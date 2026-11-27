@@ -69,6 +69,29 @@ pub trait CartesianClosed: HasDirectProducts {
     {
         cartesian_uncurry(self, a, b, g)
     }
+    /// `beta^alpha: B^A → B'^{A'}` for `alpha: A' → A` and `beta: B → B'`,
+    /// `φ ↦ alpha ; φ ; beta` (CAP's `ExponentialOnMorphisms`; contravariant
+    /// in the exponent): the transpose of `B^A × A' --id × alpha--> B^A × A
+    /// --ev--> B --beta--> B'`. The default derives it so; a category may
+    /// compute it directly.
+    fn exponential_on_morphisms(
+        &self,
+        alpha: &Self::Morphism,
+        beta: &Self::Morphism,
+    ) -> Result<Self::Morphism> {
+        let (a_prime, a) = (self.source(alpha), self.range(alpha));
+        let (b, b_prime) = (self.source(beta), self.range(beta));
+        let exp = self.exponential(&a, &b)?;
+        let sources = self.direct_product(&[exp.clone(), a_prime])?;
+        let ranges = self.direct_product(&[exp.clone(), a.clone()])?;
+        let shift = self.direct_product_on_morphisms(
+            &sources,
+            &[self.identity_morphism(&exp), alpha.clone()],
+            &ranges,
+        )?;
+        let f = self.pre_compose_list(&[shift, self.evaluation(&a, &b)?, beta.clone()])?;
+        self.cartesian_lambda(&sources, &b_prime, &f)
+    }
 }
 
 /// A subobject classifier `true: 1 → Ω`: every monomorphism `m: S → A` is
@@ -92,13 +115,7 @@ pub fn product_of_morphisms<C: HasDirectProducts>(
     ranges: &ConeOf<C>,
     morphisms: &[C::Morphism],
 ) -> Result<C::Morphism> {
-    let tau = sources
-        .legs
-        .iter()
-        .zip(morphisms)
-        .map(|(p, f)| c.pre_compose(p, f))
-        .collect::<Result<Vec<_>>>()?;
-    c.universal_morphism_into_direct_product(ranges, &sources.vertex, &tau)
+    c.direct_product_on_morphisms(sources, morphisms, ranges)
 }
 
 /// The inverse of λ: `g ↦ (g × id_A) ; ev` for `g: X → B^A` (CAP's

@@ -1326,6 +1326,29 @@ impl CartesianClosed for FinSets {
         }
         Ok(FinMap::raw(n, b, images))
     }
+    /// `φ ↦ alpha ; φ ; beta` on the codes directly: `φ` runs over the
+    /// `|A|`-tuples of `B` in order (an odometer), and its image is the
+    /// `|A'|`-tuple `(beta(φ(alpha(i))))_i` of `B'`, by Horner's rule. This
+    /// needs only `B^A` and `B'^{A'}` to fit, not `B^A × A'`.
+    fn exponential_on_morphisms(&self, alpha: &FinMap, beta: &FinMap) -> Result<FinMap> {
+        let (a, b, b_prime) = (alpha.range, beta.source, beta.range);
+        let from = self.exponential(&a, &b)?;
+        let to = self.exponential(&alpha.source, &b_prime)?;
+        let mut images = Vec::with_capacity(from);
+        if from > 0 {
+            let mut phi = vec![0u32; a];
+            loop {
+                let code = alpha.images.iter().fold(0usize, |acc, &i| {
+                    acc * b_prime + beta.images[phi[i as usize] as usize] as usize
+                });
+                images.push(code as u32);
+                if !next_tuple(&mut phi, b) {
+                    break;
+                }
+            }
+        }
+        Ok(FinMap::raw(from, to, images))
+    }
 }
 
 impl HasSubobjectClassifier for FinSets {
