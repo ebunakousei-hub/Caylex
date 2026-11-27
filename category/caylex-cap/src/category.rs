@@ -9,7 +9,13 @@ use std::fmt::Debug;
 /// Composition is written in diagrammatic order: `pre_compose(f, g)` is
 /// `f ; g`, first `f` and then `g` (the usual `g ∘ f`), defined when
 /// `range(f) = source(g)`. Implementations must satisfy the category
-/// axioms; the instances of this crate are tested against them.
+/// axioms; the instances of this crate are tested against them. The
+/// equality of morphisms is [`Category::is_equal_for_morphisms`], an
+/// equivalence relation, and every operation (composition here, and the
+/// operations of the capabilities, such as the addition of
+/// [`crate::PreAdditive`]) takes equal morphisms to equal results: the
+/// checks of [`crate::check`] compose listed representatives and rely on
+/// it.
 pub trait Category {
     type Object: Clone + PartialEq + Debug;
     type Morphism: Clone + Debug;

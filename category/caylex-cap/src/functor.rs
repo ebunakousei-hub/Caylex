@@ -23,7 +23,9 @@ pub type ObjectOf<C> = <C as Category>::Object;
 pub type MorphismOf<C> = <C as Category>::Morphism;
 
 /// A functor `Source → Range`: it must take `f: a → b` to `F f: F a → F
-/// b`, identities to identities and `f ; g` to `F f ; F g`.
+/// b`, identities to identities and `f ; g` to `F f ; F g`, and equal
+/// morphisms to equal morphisms (as [`crate::check::functor_axioms`]
+/// applies `F` to a listed morphism equal to `f ; g`).
 pub trait Functor {
     type Source: Category;
     type Range: Category;

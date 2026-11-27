@@ -14,10 +14,19 @@
 //!   B^{k−1}`, `d = ⟨π_1 ; f_1 − π_i ; f_i⟩_{i≥2}`, with legs `ι ; π_i`: a
 //!   cone `(τ_i)` is a morphism `⟨τ_i⟩: T → ⊕A_i` killed by `d`;
 //! - dually, coequalizers and pushouts are cokernels;
-//! - the image of `f` is the kernel of its cokernel projection, `f`
-//!   factoring through it by the kernel lift (as `f ; q = 0`);
+//! - the image of `f` is the kernel of its cokernel projection `q`, `f`
+//!   factoring through it by the kernel lift (as `f ; q = 0`): the image
+//!   in an abelian category, and in any case the smallest kernel through
+//!   which `f` factors (if `f` factors through `ker g`, then `f ; g = 0`,
+//!   so `g = q ; h` and `ker q ⊆ ker g`);
 //! - the homology of `A --α--> B --β--> C` with `α ; β = 0` is the
 //!   cokernel of the kernel lift `A → ker β` of `α`.
+//!
+//! The derived universal morphisms take the computed cone back, as every
+//! universal morphism here does, and recompute from the diagram what they
+//! need (the direct sums and the morphism `d`): the cone alone does not
+//! hold them, and recomputing them with the same operations on the same
+//! arguments gives the same values.
 use crate::category::{Category, Opposite};
 use crate::error::{Error, Result};
 use crate::limits::{Cone, ConeOf};
@@ -109,7 +118,7 @@ pub trait HasCokernels: PreAdditive {
     /// `q: B → Q`.
     fn cokernel(&self, f: &Self::Morphism) -> Result<ConeOf<Self>>;
     /// For `tau: B → T` with `f ; tau = 0`, the unique `u: Q → T` with
-    /// `q ; u = tau`.
+    /// `q ; u = tau` ([`Error::NotACone`] if `f ; tau ≠ 0`).
     fn cokernel_colift(
         &self,
         f: &Self::Morphism,
@@ -320,10 +329,12 @@ pub mod derived {
         let q = &cokernel.legs[0];
         let kernel = c.kernel(q)?;
         let coastriction = c.kernel_lift(q, &kernel, f)?;
+        // The kernel's vertex and embedding, moved out rather than copied.
+        let Cone { vertex, mut legs } = kernel;
         Ok(ImageFactorization {
-            image: kernel.vertex.clone(),
+            image: vertex,
             coastriction,
-            embedding: kernel.legs[0].clone(),
+            embedding: legs.swap_remove(0),
         })
     }
 
@@ -341,10 +352,21 @@ pub mod derived {
         alpha: &C::Morphism,
         beta: &C::Morphism,
     ) -> Result<Homology<C::Object, C::Morphism>> {
-        let composite = c.pre_compose(alpha, beta)?;
-        if !c.is_zero_for_morphisms(&composite)? {
+        if !is_complex(c, alpha, beta)? {
             return Err(Error::NotWellDefined("a complex (α ; β ≠ 0)"));
         }
+        homology_of_complex(c, alpha, beta)
+    }
+    /// Whether `α ; β = 0`.
+    fn is_complex<C: PreAdditive>(c: &C, alpha: &C::Morphism, beta: &C::Morphism) -> Result<bool> {
+        c.is_zero_for_morphisms(&c.pre_compose(alpha, beta)?)
+    }
+    /// [`homology`] of a pair already known to be a complex.
+    fn homology_of_complex<C: HasKernels + HasCokernels>(
+        c: &C,
+        alpha: &C::Morphism,
+        beta: &C::Morphism,
+    ) -> Result<Homology<C::Object, C::Morphism>> {
         let kernel = c.kernel(beta)?;
         let lift = c.kernel_lift(beta, &kernel, alpha)?;
         let cokernel = c.cokernel(&lift)?;
@@ -359,17 +381,18 @@ pub mod derived {
         c.is_zero_for_morphisms(&c.identity_morphism(a))
     }
     /// Whether `A --α--> B --β--> C` is exact at `B`: a complex with zero
-    /// homology.
+    /// homology. The composite `α ; β` is formed and tested once: once it
+    /// is zero, [`homology`] would form and test it again with the same
+    /// result, so its homology is taken directly.
     pub fn is_exact<C: HasKernels + HasCokernels>(
         c: &C,
         alpha: &C::Morphism,
         beta: &C::Morphism,
     ) -> Result<bool> {
-        let composite = c.pre_compose(alpha, beta)?;
-        if !c.is_zero_for_morphisms(&composite)? {
+        if !is_complex(c, alpha, beta)? {
             return Ok(false);
         }
-        let h = homology(c, alpha, beta)?;
+        let h = homology_of_complex(c, alpha, beta)?;
         is_zero_object(c, &h.cokernel.vertex)
     }
 }

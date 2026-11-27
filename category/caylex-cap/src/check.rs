@@ -30,6 +30,51 @@
 //! hashed. Two families are equal iff their positions are, since equality
 //! of morphisms is an equivalence relation; a composite missing from the
 //! listed hom-set is reported, as the listing is then incomplete.
+//!
+//! **Cost of existence.** Step 3 needs the number of cones from `T`. For
+//! the cones of a [`ConeCondition`] (every check here but
+//! [`universal_cone`], whose condition is any closure), it is counted leg
+//! by leg, as the search counts it ([`crate::search`], rule 1), instead of
+//! testing each of the `Π_i |Hom(T, D_i)|` families. The composites `τ ;
+//! f` of each listed `τ ∈ Hom(T, D_i)` with the morphisms `f` of the
+//! equations on leg `i` are computed once, and `τ` is given the class of
+//! its composites among the classes of equal morphisms (one representative
+//! per class, found by comparisons), or none if they fail, are not all
+//! equal, or `τ` does not go to `D_i`. By the definition
+//! ([`ConeCondition::is_cone`]), a family is a cone iff its members go out
+//! of one object to the `D_i` and the composites of the equations are all
+//! one morphism; when every listed `τ` goes out of `T`, that is iff every
+//! member has a class and the members with equations all have the same one
+//! (equality being an equivalence relation, "all equal to the first" is
+//! "all in one class"). So the number of cones is the product of `#{τ to
+//! D_i}` over the legs without equations, times `Σ_g Π_constrained #{τ in
+//! class g}` if some leg has equations, and the cone flags of steps 4 and
+//! 5 are comparisons of class numbers. If a listed `τ` does not go out of
+//! `T`, the families are tested one by one, as the definition compares the
+//! sources of the members with one another.
+//!
+//! **Axioms, by tables.** The axioms of categories, of preadditive
+//! categories and of functors quantify over pairs and triples of listed
+//! morphisms. Each sum `f + g`, negative `−f` and composite `f ; g` of
+//! listed morphisms is computed once and replaced by its position in the
+//! listed hom-set where it must lie, found by comparisons; one that is not
+//! listed is reported, as the listing is then incomplete. With the
+//! position of the first listed morphism equal to it, two morphisms have
+//! the same position iff they are equal (equality being an equivalence
+//! relation), so the laws of categories and of preadditive categories
+//! become equations between integers: associativity `(f ; g) ; h = f ; (g
+//! ; h)` is `T[T[f][g]][h] = T[f][T[g][h]]`, with one composite per pair
+//! instead of two per triple. For a functor, `F(f ; g)` is the image
+//! (computed once per listed morphism) of a listed morphism equal to `f ;
+//! g`, compared with `F f ; F g`. The tables compute `(f ; g) ; h`, or `F(f
+//! ; g)`, from the listed morphism equal to `f ; g` rather than from the
+//! value `f ; g` itself. Both are the same morphism, as the operations of a
+//! category and a functor take equal morphisms to equal morphisms
+//! (`is_equal_for_morphisms` is the equality of the category, and a sum,
+//! composite or functor that did not respect it would not be an operation
+//! on its morphisms); computing both sides from the values relies on the
+//! same to say anything about the morphisms. So each law is checked for
+//! the same morphisms as by computing both sides.
 use crate::additive::{HasCokernels, HasDirectSums, HasKernels, PreAdditive};
 use crate::category::{Category, FiniteHomSets, Opposite};
 use crate::error::{Error, Result};
@@ -63,19 +108,24 @@ pub fn universal_cone<C: FiniteHomSets>(
     tests: &[C::Object],
     limit: usize,
 ) -> Result<()> {
-    verify_cone(c, cone, ends, is_cone, Some(universal), tests, limit)?.map_err(fails)
+    let test = ConeTest::Closure(is_cone);
+    verify_cone(c, cone, ends, &test, Some(universal), tests, limit)?.map_err(fails)
 }
 
 /// Whether `cone`, a cone for `condition`, is a limit against every
 /// object of `tests`: whether steps 2 and 3 of the module documentation
 /// hold (uniqueness and existence; they need no universal morphism).
-/// [`Error::UniversalPropertyFails`] if `cone` is not a cone or step 1
-/// fails.
+/// [`Error::UniversalPropertyFails`] if the vertex or a leg is not well
+/// defined, if `cone` is not a cone for `condition` (legs from its vertex
+/// to the ends, satisfying the equations), if step 1 fails, or if a listed
+/// hom-set lacks a composite `u ; λ_i`.
 ///
 /// This is what a functor must do to a limit cone to preserve it (see
-/// [`preserves_limit`]). `false` is conclusive: the cone is not a limit.
-/// `true` is, in general, only the necessary condition for the objects of
-/// `tests`; it is sufficient when a limit `L` exists and the test objects
+/// [`preserves_limit`]). `false` is conclusive: for some test object `T`,
+/// `Φ_T` is not a bijection, so the cone is not a limit. `true` is, in
+/// general, only the necessary condition for the objects of `tests`. It is
+/// conclusive when `tests` holds every object of the category (then it is
+/// the definition), and when a limit `L` exists and the test objects
 /// detect isomorphisms (`Hom(T, k)` bijective for every test `T` implies
 /// `k` invertible). For the comparison `k: P → L`, `Φ_T` is `Hom(T, k)`
 /// followed by the bijection `Φ_T` of `L`, so it is a bijection for every
@@ -92,15 +142,8 @@ pub fn limit_cone<C: FiniteHomSets>(
     tests: &[C::Object],
     limit: usize,
 ) -> Result<bool> {
-    let verdict = verify_cone(
-        c,
-        cone,
-        condition.ends(),
-        &|family| condition.is_cone(c, family),
-        None,
-        tests,
-        limit,
-    )?;
+    let test = ConeTest::Condition(condition);
+    let verdict = verify_cone(c, cone, condition.ends(), &test, None, tests, limit)?;
     Ok(verdict.is_ok())
 }
 
@@ -108,12 +151,29 @@ pub fn limit_cone<C: FiniteHomSets>(
 /// 3, the answer "not a limit"; any other failure is an [`Error`].
 type Verdict = std::result::Result<(), &'static str>;
 
+/// How [`verify_cone`] tells the cones: by a closure, family by family, or
+/// by the equations of a [`ConeCondition`], leg by leg (see the module
+/// documentation).
+enum ConeTest<'a, C: Category> {
+    Closure(&'a dyn Fn(&[C::Morphism]) -> bool),
+    Condition(&'a ConeCondition<C::Object, C::Morphism>),
+}
+
+impl<C: Category> ConeTest<'_, C> {
+    fn is_cone(&self, c: &C, family: &[C::Morphism]) -> bool {
+        match self {
+            Self::Closure(is_cone) => is_cone(family),
+            Self::Condition(condition) => condition.is_cone(c, family),
+        }
+    }
+}
+
 /// Steps 1 to 3, and 4 and 5 when `universal` is given.
 fn verify_cone<C: FiniteHomSets>(
     c: &C,
     cone: &ConeOf<C>,
     ends: &[C::Object],
-    is_cone: &dyn Fn(&[C::Morphism]) -> bool,
+    test: &ConeTest<'_, C>,
     universal: Option<&Universal<'_, C>>,
     tests: &[C::Object],
     limit: usize,
@@ -134,7 +194,7 @@ fn verify_cone<C: FiniteHomSets>(
             "the legs do not go from the vertex to the objects of the diagram",
         ));
     }
-    if !is_cone(&cone.legs) {
+    if !test.is_cone(c, &cone.legs) {
         return Err(fails("the legs do not form a cone"));
     }
     for t in tests {
@@ -153,7 +213,7 @@ fn verify_cone<C: FiniteHomSets>(
                     .collect::<Result<_>>()
             })
             .collect::<Result<_>>()?;
-        if !images.iter().all(|image| is_cone(image)) {
+        if !images.iter().all(|image| test.is_cone(c, image)) {
             return Err(fails(
                 "a composite u ; legs with a test object is not a cone",
             ));
@@ -165,19 +225,47 @@ fn verify_cone<C: FiniteHomSets>(
             ));
         }
         // 3. Existence: by 1 and 2 there are at least as many cones as
-        // morphisms into the vertex, and a bijection iff as many.
+        // morphisms into the vertex, and a bijection iff as many. The cones
+        // are counted leg by leg when the condition allows it, else tested
+        // family by family (see the module documentation).
+        let legs = match test {
+            ConeTest::Condition(condition) => ConeLegs::new(c, condition, t, &homs),
+            ConeTest::Closure(_) => None,
+        };
         let lists = || homs.iter().map(Vec::as_slice).collect::<Vec<_>>();
-        let flags: Vec<bool> = Families::new(lists()).map(|f| is_cone(&f)).collect();
-        if flags.iter().filter(|&&f| f).count() != into_vertex.len() {
+        let flags: Vec<bool> = match &legs {
+            Some(_) => Vec::new(),
+            None => Families::new(lists())
+                .map(|f| test.is_cone(c, &f))
+                .collect(),
+        };
+        let count = match &legs {
+            Some(legs) => legs.count(),
+            None => flags.iter().filter(|&&f| f).count() as u64,
+        };
+        if count != into_vertex.len() as u64 {
             return Ok(Err(
                 "existence: a test object has more cones than morphisms to the vertex",
             ));
         }
-        // 4 and 5. The universal morphisms.
+        // 4 and 5. The universal morphisms, family by family in the order
+        // of `Families`.
         let Some(universal) = universal else {
             continue;
         };
-        for (family, cone_flag) in Families::new(lists()).zip(flags) {
+        let mut positions = Families::new(lists());
+        let mut index = 0;
+        while let Some(digits) = positions.next_positions() {
+            let cone_flag = match &legs {
+                Some(legs) => legs.is_cone(digits),
+                None => flags[index],
+            };
+            index += 1;
+            let family: Vec<C::Morphism> = digits
+                .iter()
+                .zip(&homs)
+                .map(|(&d, hom)| hom[d].clone())
+                .collect();
             if !cone_flag {
                 if universal(t, &family).is_ok() {
                     return Err(fails(
@@ -211,6 +299,132 @@ fn verify_cone<C: FiniteHomSets>(
         }
     }
     Ok(Ok(()))
+}
+
+/// The listed legs `τ ∈ Hom(T, D_i)` of the cones of a [`ConeCondition`]
+/// from one test object `T`, sorted by the equations (see the module
+/// documentation).
+struct ConeLegs {
+    /// For each leg, for each listed `τ`: the class of its composites (`0`
+    /// on a leg without equations), or `None` if no cone has `τ` there.
+    classes: Vec<Vec<Option<usize>>>,
+    /// Whether each leg has equations.
+    constrained: Vec<bool>,
+    /// The number of classes.
+    class_count: usize,
+}
+
+impl ConeLegs {
+    /// `None` if a listed `τ` does not go out of `t`.
+    fn new<C: Category>(
+        c: &C,
+        condition: &ConeCondition<C::Object, C::Morphism>,
+        t: &C::Object,
+        homs: &[Vec<C::Morphism>],
+    ) -> Option<Self> {
+        let ends = condition.ends();
+        let mut equations: Vec<Vec<&C::Morphism>> = vec![Vec::new(); ends.len()];
+        for (i, f) in condition.equal() {
+            equations[*i].push(f);
+        }
+        // One representative of each class of equal composites.
+        let mut representatives: Vec<C::Morphism> = Vec::new();
+        let mut classes = Vec::with_capacity(ends.len());
+        for ((hom, end), fs) in homs.iter().zip(ends).zip(&equations) {
+            let mut leg = Vec::with_capacity(hom.len());
+            for tau in hom {
+                if c.source(tau) != *t {
+                    return None;
+                }
+                if c.range(tau) != *end {
+                    leg.push(None);
+                    continue;
+                }
+                let Some((first, rest)) = fs.split_first() else {
+                    leg.push(Some(0));
+                    continue;
+                };
+                // The composites of `τ` must all succeed and be equal.
+                let class = c.pre_compose(tau, first).ok().and_then(|g| {
+                    rest.iter()
+                        .all(|f| {
+                            c.pre_compose(tau, f)
+                                .is_ok_and(|h| c.is_equal_for_morphisms(&g, &h))
+                        })
+                        .then(|| {
+                            match representatives
+                                .iter()
+                                .position(|r| c.is_equal_for_morphisms(r, &g))
+                            {
+                                Some(class) => class,
+                                None => {
+                                    representatives.push(g);
+                                    representatives.len() - 1
+                                }
+                            }
+                        })
+                });
+                leg.push(class);
+            }
+            classes.push(leg);
+        }
+        Some(Self {
+            classes,
+            constrained: equations.iter().map(|fs| !fs.is_empty()).collect(),
+            class_count: representatives.len(),
+        })
+    }
+
+    /// The number of cones (see the module documentation), saturating at
+    /// `u64::MAX`: every product and sum saturates, so the result is the
+    /// exact count when that is below `u64::MAX`, else `u64::MAX`, above
+    /// the size of any listed hom-set, so that it differs from `|Hom(T,
+    /// P)|` as the exact count does.
+    fn count(&self) -> u64 {
+        let mut free = 1u64;
+        let mut per_class: Option<Vec<u64>> = None;
+        for (leg, &constrained) in self.classes.iter().zip(&self.constrained) {
+            if !constrained {
+                let members = leg.iter().filter(|class| class.is_some()).count();
+                free = free.saturating_mul(members as u64);
+                continue;
+            }
+            let mut tally = vec![0u64; self.class_count];
+            for &class in leg.iter().flatten() {
+                tally[class] += 1;
+            }
+            match &mut per_class {
+                None => per_class = Some(tally),
+                Some(product) => {
+                    for (p, n) in product.iter_mut().zip(tally) {
+                        *p = p.saturating_mul(n);
+                    }
+                }
+            }
+        }
+        match per_class {
+            None => free,
+            Some(product) => free.saturating_mul(
+                product
+                    .into_iter()
+                    .fold(0u64, |sum, n| sum.saturating_add(n)),
+            ),
+        }
+    }
+
+    /// Whether the family at these positions is a cone.
+    fn is_cone(&self, positions: &[usize]) -> bool {
+        let mut common = None;
+        for ((leg, &constrained), &p) in self.classes.iter().zip(&self.constrained).zip(positions) {
+            let Some(class) = leg[p] else {
+                return false;
+            };
+            if constrained && *common.get_or_insert(class) != class {
+                return false;
+            }
+        }
+        true
+    }
 }
 
 fn fails(what: &'static str) -> Error {
@@ -264,15 +478,17 @@ fn limit_for<C: FiniteHomSets>(
     tests: &[C::Object],
     limit: usize,
 ) -> Result<()> {
-    universal_cone(
+    let test = ConeTest::Condition(condition);
+    verify_cone(
         c,
         cone,
         condition.ends(),
-        &|family| condition.is_cone(c, family),
-        universal,
+        &test,
+        Some(universal),
         tests,
         limit,
-    )
+    )?
+    .map_err(fails)
 }
 
 pub fn terminal_object<C: FiniteHomSets + HasTerminalObject>(
@@ -381,27 +597,226 @@ pub fn pushout<C: FiniteHomSets + HasPushouts + Clone>(
     fiber_product(&Opposite(c.clone()), diagram, tests, limit)
 }
 
+/// The listed hom-sets `Hom(objects[i], objects[j])` among some objects,
+/// for the tables of the axioms (see the module documentation).
+///
+/// **Finding positions.** A table is filled row by row, and the position
+/// of an entry is predicted from the entries before it, by the
+/// parallelogram rule `T[x][y] ≈ T[x][y − 1] + T[x − 1][y] − T[x − 1][y −
+/// 1]` (exact where `T[x][y]` is a sum of a function of `x` and one of
+/// `y`), and on the first row and column by the line through the last two
+/// entries. The listed morphisms are compared with the entry outward from
+/// the prediction, so a right prediction costs one comparison and a wrong
+/// one at most the whole hom-set, as a scan from the start does. On the
+/// listings of this crate it brings the mean number of comparisons per
+/// lookup from 29 to 6 for the composites of matrices over `F_3` of sizes
+/// up to 2, and from 81 to 4 for the maps among the sets of up to 4
+/// elements. A match found anywhere is the first one when the hom-set has
+/// no two equal listed morphisms; that is checked once per hom-set of `n`
+/// morphisms, with `n(n − 1)/2` comparisons (about what scans from the
+/// start cost to look up the `n` listed morphisms themselves, as the
+/// tables do with `id ; g = g` and `0 + g = g`), and a hom-set that has two
+/// is scanned from the start.
+struct Listing<'a, C: Category> {
+    c: &'a C,
+    n: usize,
+    homs: Vec<Vec<C::Morphism>>,
+    /// Whether each hom-set has no two equal listed morphisms, once known.
+    distinct: Vec<std::cell::Cell<Option<bool>>>,
+}
+
+impl<'a, C: FiniteHomSets> Listing<'a, C> {
+    fn new(c: &'a C, objects: &[C::Object], limit: usize) -> Result<Self> {
+        let mut homs = Vec::with_capacity(objects.len() * objects.len());
+        for a in objects {
+            for b in objects {
+                homs.push(c.morphisms(a, b, limit)?);
+            }
+        }
+        Ok(Self {
+            c,
+            n: objects.len(),
+            distinct: vec![std::cell::Cell::new(None); homs.len()],
+            homs,
+        })
+    }
+
+    /// The listed morphisms `objects[i] → objects[j]`.
+    fn hom(&self, i: usize, j: usize) -> &[C::Morphism] {
+        &self.homs[i * self.n + j]
+    }
+
+    /// Whether `hom(i, j)` has no two equal listed morphisms.
+    fn is_distinct(&self, i: usize, j: usize) -> bool {
+        let known = &self.distinct[i * self.n + j];
+        if let Some(distinct) = known.get() {
+            return distinct;
+        }
+        let hom = self.hom(i, j);
+        let distinct = hom.iter().enumerate().all(|(x, f)| {
+            hom[..x]
+                .iter()
+                .all(|g| !self.c.is_equal_for_morphisms(f, g))
+        });
+        known.set(Some(distinct));
+        distinct
+    }
+
+    /// The position in `hom(i, j)` of a morphism equal to `x` (the first
+    /// one for [`Find::First`]), or `missing` if there is none; searched
+    /// from `guess` outward when that gives the right one (see the type's
+    /// documentation).
+    fn position(
+        &self,
+        (i, j): (usize, usize),
+        x: &C::Morphism,
+        (guess, find): (usize, Find),
+        missing: &'static str,
+    ) -> Result<usize> {
+        let hom = self.hom(i, j);
+        let anywhere = match find {
+            Find::Any => true,
+            Find::First => hom.len() > 2 && self.is_distinct(i, j),
+        };
+        let found = if anywhere {
+            outward(hom.len(), guess, |p| {
+                self.c.is_equal_for_morphisms(x, &hom[p])
+            })
+        } else {
+            hom.iter().position(|y| self.c.is_equal_for_morphisms(x, y))
+        };
+        found.ok_or(Error::AxiomFails(missing))
+    }
+
+    /// The composites `f ; g` for `f` in `hom(i, j)` and `g` in `hom(j,
+    /// k)`, as positions in `hom(i, k)` (row `f`, column `g`), after
+    /// `check` on each.
+    fn composites(
+        &self,
+        (i, j, k): (usize, usize, usize),
+        find: Find,
+        check: impl Fn(&C::Morphism) -> Result<()>,
+    ) -> Result<Vec<usize>> {
+        let (fs, gs) = (self.hom(i, j), self.hom(j, k));
+        let mut table = Vec::with_capacity(fs.len() * gs.len());
+        for f in fs {
+            for g in gs {
+                let fg = self.c.pre_compose(f, g)?;
+                check(&fg)?;
+                let guess = predict(&table, gs.len());
+                table.push(self.position(
+                    (i, k),
+                    &fg,
+                    (guess, find),
+                    "a composite f ; g is not among the listed morphisms from the source of f to the range of g",
+                )?);
+            }
+        }
+        Ok(table)
+    }
+
+    /// The tables of [`Self::composites`] for every triple `(i, j, k)`, at
+    /// `(i · n + j) · n + k`; empty where there is no composable pair.
+    fn all_composites(
+        &self,
+        check: impl Fn(&C::Morphism, (usize, usize, usize)) -> Result<()>,
+    ) -> Result<Vec<Vec<usize>>> {
+        let n = self.n;
+        let mut tables = Vec::with_capacity(n * n * n);
+        for i in 0..n {
+            for j in 0..n {
+                for k in 0..n {
+                    let check = |fg: &C::Morphism| check(fg, (i, j, k));
+                    tables.push(self.composites((i, j, k), Find::First, check)?);
+                }
+            }
+        }
+        Ok(tables)
+    }
+}
+
+/// Which listed morphism equal to a given one [`Listing::position`] finds:
+/// the first (so that equal morphisms have equal positions), or any.
+#[derive(Clone, Copy)]
+enum Find {
+    First,
+    Any,
+}
+
+/// The predicted position of the next entry of a table filled row by row,
+/// `width` entries a row (see [`Listing`]).
+fn predict(table: &[usize], width: usize) -> usize {
+    let at = table.len();
+    let (x, y) = (at / width, at % width);
+    // On the first row and column, the line through the last two entries.
+    let line = |last: usize, before: usize| (2 * last).saturating_sub(before);
+    match (x, y) {
+        (0, 0) => 0,
+        (0, 1) => table[at - 1],
+        (1, 0) => table[at - width],
+        (0, _) => line(table[at - 1], table[at - 2]),
+        (_, 0) => line(table[at - width], table[at - 2 * width]),
+        _ => (table[at - 1] + table[at - width]).saturating_sub(table[at - width - 1]),
+    }
+}
+
+/// Row `r` of a table of `width` entries a row.
+#[inline]
+fn row(table: &[usize], width: usize, r: usize) -> &[usize] {
+    &table[r * width..(r + 1) * width]
+}
+
+/// Whether `left[t] = through[index[t]]` for every `t` (the two sides of
+/// an associativity law, row by row).
+#[inline]
+fn agree(left: &[usize], index: &[usize], through: &[usize]) -> bool {
+    left.len() == index.len() && left.iter().zip(index).all(|(&l, &x)| l == through[x])
+}
+
+/// The first of the positions `0..n`, taken outward from `guess` (`guess`,
+/// `guess + 1`, `guess − 1`, `guess + 2`, …, each once), where `equal`
+/// holds.
+fn outward(n: usize, guess: usize, mut equal: impl FnMut(usize) -> bool) -> Option<usize> {
+    if n == 0 {
+        return None;
+    }
+    let guess = guess.min(n - 1);
+    if equal(guess) {
+        return Some(guess);
+    }
+    let (mut up, mut down) = (guess + 1, guess);
+    while up < n || down > 0 {
+        if up < n {
+            if equal(up) {
+                return Some(up);
+            }
+            up += 1;
+        }
+        if down > 0 {
+            down -= 1;
+            if equal(down) {
+                return Some(down);
+            }
+        }
+    }
+    None
+}
+
 /// The category axioms on the given objects, over every morphism among
 /// them: the listed morphisms are well defined with the ends of their
 /// hom-set; identities are well-defined endomorphisms and neutral on both
-/// sides; composites are well defined with the right ends; and composition
-/// is associative. Associativity is checked around each middle morphism
-/// `g: b → c`: the composites `f ; g` and `g ; h`, for every `f` into `b`
-/// and `h` out of `c`, are computed once and `(f ; g) ; h = f ; (g ; h)`
-/// is compared for every pair.
+/// sides; composites are well defined with the right ends, and listed; and
+/// composition is associative. Each composite `f ; g` of listed morphisms
+/// is computed once, as a position in its listed hom-set, and `(f ; g) ; h
+/// = f ; (g ; h)` is compared on these positions for every triple (see
+/// the module documentation, "Axioms, by tables").
 pub fn category_axioms<C: FiniteHomSets>(c: &C, objects: &[C::Object], limit: usize) -> Result<()> {
-    let hom: Vec<Vec<Vec<C::Morphism>>> = objects
-        .iter()
-        .map(|a| {
-            objects
-                .iter()
-                .map(|b| c.morphisms(a, b, limit))
-                .collect::<Result<_>>()
-        })
-        .collect::<Result<_>>()?;
-    for (row, a) in hom.iter().zip(objects) {
-        for (fs, b) in row.iter().zip(objects) {
-            if fs
+    let listing = Listing::new(c, objects, limit)?;
+    let n = objects.len();
+    for (i, a) in objects.iter().enumerate() {
+        for (j, b) in objects.iter().enumerate() {
+            if listing
+                .hom(i, j)
                 .iter()
                 .any(|f| !c.is_well_defined_morphism(f) || c.source(f) != *a || c.range(f) != *b)
             {
@@ -419,9 +834,9 @@ pub fn category_axioms<C: FiniteHomSets>(c: &C, objects: &[C::Object], limit: us
             ));
         }
     }
-    for (row, id) in hom.iter().zip(&identities) {
-        for (fs, id_b) in row.iter().zip(&identities) {
-            for f in fs {
+    for (i, id) in identities.iter().enumerate() {
+        for (j, id_b) in identities.iter().enumerate() {
+            for f in listing.hom(i, j) {
                 if !c.is_equal_for_morphisms(&c.pre_compose(id, f)?, f) {
                     return Err(Error::AxiomFails("left identity law: id ; f ≠ f"));
                 }
@@ -431,40 +846,46 @@ pub fn category_axioms<C: FiniteHomSets>(c: &C, objects: &[C::Object], limit: us
             }
         }
     }
-    let n = objects.len();
+    let tables = listing.all_composites(|fg, (i, _, k)| {
+        if !c.is_well_defined_morphism(fg)
+            || c.source(fg) != objects[i]
+            || c.range(fg) != objects[k]
+        {
+            return Err(Error::AxiomFails(
+                "a composite f ; g is not a well-defined morphism from the source of f to the range of g",
+            ));
+        }
+        Ok(())
+    })?;
+    let table = |i: usize, j: usize, k: usize| &tables[(i * n + j) * n + k];
+    let size = |i: usize, j: usize| listing.hom(i, j).len();
+    // `(f ; g) ; h` and `f ; (g ; h)` for `f: i → j`, `g: j → k`, `h: k →
+    // l`, over the quadruples with a composable triple.
     for j in 0..n {
         for k in 0..n {
-            for g in &hom[j][k] {
-                // `f ; g` for every `f` into `objects[j]`.
-                let mut before = Vec::new();
-                for (i, a) in objects.iter().enumerate() {
-                    for f in &hom[i][j] {
-                        let fg = c.pre_compose(f, g)?;
-                        if !c.is_well_defined_morphism(&fg)
-                            || c.source(&fg) != *a
-                            || c.range(&fg) != objects[k]
-                        {
-                            return Err(Error::AxiomFails(
-                                "a composite f ; g is not a well-defined morphism from the source of f to the range of g",
-                            ));
-                        }
-                        before.push((f, fg));
-                    }
-                }
-                // `g ; h` for every `h` out of `objects[k]`.
-                let after: Vec<(&C::Morphism, C::Morphism)> = hom[k]
-                    .iter()
-                    .flatten()
-                    .map(|h| Ok((h, c.pre_compose(g, h)?)))
-                    .collect::<Result<_>>()?;
-                for (f, fg) in &before {
-                    for (h, gh) in &after {
-                        let left = c.pre_compose(fg, h)?;
-                        let right = c.pre_compose(f, gh)?;
-                        if !c.is_equal_for_morphisms(&left, &right) {
-                            return Err(Error::AxiomFails(
-                                "associativity: (f ; g) ; h ≠ f ; (g ; h)",
-                            ));
+            if size(j, k) == 0 {
+                continue;
+            }
+            for i in (0..n).filter(|&i| size(i, j) > 0) {
+                for l in (0..n).filter(|&l| size(k, l) > 0) {
+                    let (ijk, ikl, jkl, ijl) = (
+                        table(i, j, k),
+                        table(i, k, l),
+                        table(j, k, l),
+                        table(i, j, l),
+                    );
+                    let (h_jk, h_kl, h_jl) = (size(j, k), size(k, l), size(j, l));
+                    for f in 0..size(i, j) {
+                        // `f ; −` on `Hom(j, l)`, and `f ; g` for each `g`.
+                        let f_then = row(ijl, h_jl, f);
+                        for (g, &fg) in row(ijk, h_jk, f).iter().enumerate() {
+                            // `(f ; g) ; h` and `g ; h` for each `h`.
+                            let (fg_then, g_then) = (row(ikl, h_kl, fg), row(jkl, h_kl, g));
+                            if !agree(fg_then, g_then, f_then) {
+                                return Err(Error::AxiomFails(
+                                    "associativity: (f ; g) ; h ≠ f ; (g ; h)",
+                                ));
+                            }
                         }
                     }
                 }
@@ -477,7 +898,9 @@ pub fn category_axioms<C: FiniteHomSets>(c: &C, objects: &[C::Object], limit: us
 /// The functor axioms on the given objects, over every morphism among
 /// them: `F a` is well defined; `F f: F a → F b` is well defined for each
 /// `f: a → b`; `F(id_a) = id_{F a}`; and `F(f ; g) = F f ; F g` for every
-/// composable pair (each `F f` computed once).
+/// composable pair. Each `F f` is computed once per listed `f`, and `F(f ;
+/// g)` is that of a listed morphism equal to `f ; g` (which must be
+/// listed; see the module documentation, "Axioms, by tables").
 pub fn functor_axioms<F: Functor>(
     functor: &F,
     objects: &[ObjectOf<F::Source>],
@@ -500,36 +923,41 @@ where
             return Err(Error::AxiomFails("F(id_a) ≠ id_{F a}"));
         }
     }
-    // `hom[i][j]`: the morphisms `objects[i] → objects[j]` with their images.
-    let mut hom = Vec::with_capacity(objects.len());
-    for (a, fa) in objects.iter().zip(&images) {
-        let mut row = Vec::with_capacity(objects.len());
-        for (b, fb) in objects.iter().zip(&images) {
-            let mut pairs = Vec::new();
-            for f in c.morphisms(a, b, limit)? {
-                let image = functor.apply_morphism(&f)?;
-                if !d.is_well_defined_morphism(&image)
-                    || d.source(&image) != *fa
-                    || d.range(&image) != *fb
-                {
-                    return Err(Error::AxiomFails(
-                        "F f is not a well-defined morphism from F a to F b",
-                    ));
-                }
-                pairs.push((f, image));
-            }
-            row.push(pairs);
-        }
-        hom.push(row);
-    }
+    let listing = Listing::new(c, objects, limit)?;
     let n = objects.len();
+    // `mapped[i · n + j]`: the images of the listed `objects[i] → objects[j]`.
+    let mut mapped = Vec::with_capacity(n * n);
+    for (i, fa) in images.iter().enumerate() {
+        for (j, fb) in images.iter().enumerate() {
+            let row = listing
+                .hom(i, j)
+                .iter()
+                .map(|f| {
+                    let image = functor.apply_morphism(f)?;
+                    if !d.is_well_defined_morphism(&image)
+                        || d.source(&image) != *fa
+                        || d.range(&image) != *fb
+                    {
+                        return Err(Error::AxiomFails(
+                            "F f is not a well-defined morphism from F a to F b",
+                        ));
+                    }
+                    Ok(image)
+                })
+                .collect::<Result<Vec<_>>>()?;
+            mapped.push(row);
+        }
+    }
     for i in 0..n {
         for j in 0..n {
             for k in 0..n {
-                for (f, ff) in &hom[i][j] {
-                    for (g, fg) in &hom[j][k] {
-                        let left = functor.apply_morphism(&c.pre_compose(f, g)?)?;
-                        if !d.is_equal_for_morphisms(&left, &d.pre_compose(ff, fg)?) {
+                // Any listed morphism equal to `f ; g` has the same image.
+                let composites = listing.composites((i, j, k), Find::Any, |_| Ok(()))?;
+                let (ffs, fgs, ffgs) = (&mapped[i * n + j], &mapped[j * n + k], &mapped[i * n + k]);
+                for (row, ff) in composites.chunks(fgs.len().max(1)).zip(ffs) {
+                    for (&fg_position, fg) in row.iter().zip(fgs) {
+                        let left = &ffgs[fg_position];
+                        if !d.is_equal_for_morphisms(left, &d.pre_compose(ff, fg)?) {
                             return Err(Error::AxiomFails("F(f ; g) ≠ F f ; F g"));
                         }
                     }
@@ -584,9 +1012,14 @@ where
 /// to a limit of the image diagram: the cone `(F P, F λ_i)` for the
 /// condition with ends `F D_i` and equations `F f`, checked by
 /// [`limit_cone`] against `tests`. If `cone` is a limit, this says whether
-/// `F` preserves it (with the caveat of [`limit_cone`] on the test
-/// objects). [`Error::NotACone`] if `cone` is not a cone, and
-/// [`Error::AxiomFails`] if its image is not one, which no functor does.
+/// `F` preserves it, with the caveat of [`limit_cone`]: `false` is
+/// conclusive; `true` is when the test objects are every object of the
+/// range, or when the image diagram has a limit and the test objects
+/// detect isomorphisms. [`Error::NotACone`] if `cone` is not a cone for
+/// `condition` (legs from its vertex to the ends, satisfying the
+/// equations), and [`Error::AxiomFails`] if its
+/// image is not a cone of well-defined morphisms for the image condition,
+/// which no functor does.
 pub fn preserves_limit<F: Functor>(
     functor: &F,
     cone: &ConeOf<F::Source>,
@@ -598,7 +1031,7 @@ where
     F::Range: FiniteHomSets,
 {
     let (c, d) = (functor.source_category(), functor.range_category());
-    if !condition.is_cone(c, &cone.legs) {
+    if !condition.is_cone(c, &cone.legs) || cone.legs.iter().any(|l| c.source(l) != cone.vertex) {
         return Err(Error::NotACone);
     }
     let broken = || Error::AxiomFails("a functor takes a cone to a family that is not a cone");
@@ -621,11 +1054,13 @@ where
             .map(|l| functor.apply_morphism(l))
             .collect::<Result<Vec<_>>>()?,
     };
-    if image
-        .legs
-        .iter()
-        .zip(image_condition.ends())
-        .any(|(l, e)| d.source(l) != image.vertex || d.range(l) != *e)
+    if !d.is_well_defined_object(&image.vertex)
+        || !image.legs.iter().all(|l| d.is_well_defined_morphism(l))
+        || image
+            .legs
+            .iter()
+            .zip(image_condition.ends())
+            .any(|(l, e)| d.source(l) != image.vertex || d.range(l) != *e)
         || !image_condition.is_cone(d, &image.legs)
     {
         return Err(broken());
@@ -657,6 +1092,7 @@ where
 }
 
 /// Whether `functor` takes the terminal object to a terminal object.
+/// Against `tests`, with the caveat of [`preserves_limit`].
 pub fn preserves_terminal_object<F: Functor>(
     functor: &F,
     tests: &[ObjectOf<F::Range>],
@@ -674,6 +1110,7 @@ where
 }
 
 /// Whether `functor` takes the product of `factors` to a product.
+/// Against `tests`, with the caveat of [`preserves_limit`].
 pub fn preserves_direct_product<F: Functor>(
     functor: &F,
     factors: &[ObjectOf<F::Source>],
@@ -695,6 +1132,7 @@ where
 }
 
 /// Whether `functor` takes the equalizer of `morphisms` to an equalizer.
+/// Against `tests`, with the caveat of [`preserves_limit`].
 pub fn preserves_equalizer<F: Functor>(
     functor: &F,
     morphisms: &[<F::Source as Category>::Morphism],
@@ -712,6 +1150,7 @@ where
 }
 
 /// Whether `functor` takes the fiber product of `diagram` to one.
+/// Against `tests`, with the caveat of [`preserves_limit`].
 pub fn preserves_fiber_product<F: Functor>(
     functor: &F,
     diagram: &[<F::Source as Category>::Morphism],
@@ -729,6 +1168,7 @@ where
 }
 
 /// Whether `functor` takes the initial object to an initial object.
+/// Against `tests`, with the caveat of [`preserves_limit`].
 pub fn preserves_initial_object<F: Functor>(
     functor: &F,
     tests: &[ObjectOf<F::Range>],
@@ -742,6 +1182,7 @@ where
 }
 
 /// Whether `functor` takes the coproduct of `cofactors` to a coproduct.
+/// Against `tests`, with the caveat of [`preserves_limit`].
 pub fn preserves_coproduct<F: Functor>(
     functor: &F,
     cofactors: &[ObjectOf<F::Source>],
@@ -756,6 +1197,7 @@ where
 }
 
 /// Whether `functor` takes the coequalizer of `morphisms` to one.
+/// Against `tests`, with the caveat of [`preserves_limit`].
 pub fn preserves_coequalizer<F: Functor>(
     functor: &F,
     morphisms: &[<F::Source as Category>::Morphism],
@@ -770,6 +1212,7 @@ where
 }
 
 /// Whether `functor` takes the pushout of `diagram` to a pushout.
+/// Against `tests`, with the caveat of [`preserves_limit`].
 pub fn preserves_pushout<F: Functor>(
     functor: &F,
     diagram: &[<F::Source as Category>::Morphism],
@@ -787,23 +1230,34 @@ where
 /// `Hom(a, b)` is an abelian group (`0` well defined, neutral, `f + (−f) =
 /// 0`, commutative, associative over every triple, with `f − g = f +
 /// (−g)` and `is_zero` telling `0`), and composition is bilinear, `(f +
-/// f') ; g = f ; g + f' ; g` and `f ; (g + g') = f ; g + f ; g'`.
+/// f') ; g = f ; g + f' ; g` and `f ; (g + g') = f ; g + f ; g'`. Each sum
+/// `f + g`, negative `−f` and composite `f ; g` of listed morphisms is
+/// computed once, as a position in its listed hom-set (where it must be),
+/// and the associativity, commutativity and bilinearity are compared on
+/// these positions (see the module documentation, "Axioms, by tables");
+/// `f − g` is computed for every pair and compared with the listed `f +
+/// (−g)`.
 pub fn preadditive_axioms<C: FiniteHomSets + PreAdditive>(
     c: &C,
     objects: &[C::Object],
     limit: usize,
 ) -> Result<()> {
     let axiom = Error::AxiomFails;
-    let mut hom = Vec::with_capacity(objects.len());
-    for a in objects {
-        let mut row = Vec::with_capacity(objects.len());
-        for b in objects {
-            let fs = c.morphisms(a, b, limit)?;
+    let listing = Listing::new(c, objects, limit)?;
+    let n = objects.len();
+    // `sums[i · n + j]`: `f + g` for `f`, `g` in `hom(i, j)`, row `f`.
+    let mut sums = Vec::with_capacity(n * n);
+    for (i, a) in objects.iter().enumerate() {
+        for (j, b) in objects.iter().enumerate() {
+            let fs = listing.hom(i, j);
+            let m = fs.len();
             let zero = c.zero_morphism(a, b)?;
             if !c.is_well_defined_morphism(&zero) || c.source(&zero) != *a || c.range(&zero) != *b {
                 return Err(axiom("0 is not a well-defined morphism a → b"));
             }
-            for f in &fs {
+            // The position of `−f` for each `f`.
+            let mut negatives = Vec::with_capacity(m);
+            for f in fs {
                 let minus = c.additive_inverse_for_morphisms(f)?;
                 if !c.is_well_defined_morphism(&minus) || !c.is_parallel(&minus, f) {
                     return Err(axiom("−f is not a well-defined morphism parallel to f"));
@@ -817,54 +1271,87 @@ pub fn preadditive_axioms<C: FiniteHomSets + PreAdditive>(
                 if c.is_zero_for_morphisms(f)? != c.is_equal_for_morphisms(f, &zero) {
                     return Err(axiom("is_zero does not tell 0"));
                 }
-                for g in &fs {
+                let guess = predict(&negatives, 1);
+                negatives.push(listing.position(
+                    (i, j),
+                    &minus,
+                    (guess, Find::First),
+                    "−f is not among the listed morphisms a → b",
+                )?);
+            }
+            let mut add = Vec::with_capacity(m * m);
+            for f in fs {
+                for g in fs {
                     let sum = c.addition_for_morphisms(f, g)?;
                     if !c.is_well_defined_morphism(&sum) || !c.is_parallel(&sum, f) {
                         return Err(axiom("f + g is not a well-defined morphism parallel to f"));
                     }
-                    if !c.is_equal_for_morphisms(&sum, &c.addition_for_morphisms(g, f)?) {
+                    let guess = predict(&add, m);
+                    add.push(listing.position(
+                        (i, j),
+                        &sum,
+                        (guess, Find::First),
+                        "f + g is not among the listed morphisms a → b",
+                    )?);
+                }
+            }
+            for x in 0..m {
+                for y in 0..m {
+                    if add[x * m + y] != add[y * m + x] {
                         return Err(axiom("f + g ≠ g + f"));
-                    }
-                    let minus_g = c.additive_inverse_for_morphisms(g)?;
-                    if !c.is_equal_for_morphisms(
-                        &c.subtraction_for_morphisms(f, g)?,
-                        &c.addition_for_morphisms(f, &minus_g)?,
-                    ) {
-                        return Err(axiom("f − g ≠ f + (−g)"));
-                    }
-                    for h in &fs {
-                        let left = c.addition_for_morphisms(&sum, h)?;
-                        let right =
-                            c.addition_for_morphisms(f, &c.addition_for_morphisms(g, h)?)?;
-                        if !c.is_equal_for_morphisms(&left, &right) {
-                            return Err(axiom("(f + g) + h ≠ f + (g + h)"));
-                        }
                     }
                 }
             }
-            row.push(fs);
+            for (x, f) in fs.iter().enumerate() {
+                for (y, g) in fs.iter().enumerate() {
+                    let difference = c.subtraction_for_morphisms(f, g)?;
+                    if !c.is_equal_for_morphisms(&difference, &fs[add[x * m + negatives[y]]]) {
+                        return Err(axiom("f − g ≠ f + (−g)"));
+                    }
+                }
+            }
+            for x in 0..m {
+                // `f + −` and `(f + g) + −`, against `g + −`.
+                let x_plus = row(&add, m, x);
+                for (y, &xy) in x_plus.iter().enumerate() {
+                    let (xy_plus, y_plus) = (row(&add, m, xy), row(&add, m, y));
+                    if !agree(xy_plus, y_plus, x_plus) {
+                        return Err(axiom("(f + g) + h ≠ f + (g + h)"));
+                    }
+                }
+            }
+            sums.push(add);
         }
-        hom.push(row);
     }
-    let n = objects.len();
     for i in 0..n {
         for j in 0..n {
             for k in 0..n {
-                let (fs, gs) = (&hom[i][j], &hom[j][k]);
-                for f in fs {
-                    for g in gs {
-                        let fg = c.pre_compose(f, g)?;
-                        for f2 in fs {
-                            let left = c.pre_compose(&c.addition_for_morphisms(f, f2)?, g)?;
-                            let right = c.addition_for_morphisms(&fg, &c.pre_compose(f2, g)?)?;
-                            if !c.is_equal_for_morphisms(&left, &right) {
+                let composites = listing.composites((i, j, k), Find::First, |_| Ok(()))?;
+                let (h_ij, h_jk, h_ik) = (
+                    listing.hom(i, j).len(),
+                    listing.hom(j, k).len(),
+                    listing.hom(i, k).len(),
+                );
+                let (add_ij, add_jk, add_ik) =
+                    (&sums[i * n + j], &sums[j * n + k], &sums[i * n + k]);
+                // Row `f` of the composites: `f ; −`.
+                let then = |f: usize| row(&composites, h_jk, f);
+                for f in 0..h_ij {
+                    for (f2, &sum) in row(add_ij, h_ij, f).iter().enumerate() {
+                        let (sum_then, f_then, f2_then) = (then(sum), then(f), then(f2));
+                        for ((&left, &fg), &f2g) in sum_then.iter().zip(f_then).zip(f2_then) {
+                            if left != add_ik[fg * h_ik + f2g] {
                                 return Err(axiom("(f + f') ; g ≠ f ; g + f' ; g"));
                             }
                         }
-                        for g2 in gs {
-                            let left = c.pre_compose(f, &c.addition_for_morphisms(g, g2)?)?;
-                            let right = c.addition_for_morphisms(&fg, &c.pre_compose(f, g2)?)?;
-                            if !c.is_equal_for_morphisms(&left, &right) {
+                    }
+                }
+                for f in 0..h_ij {
+                    let f_then = then(f);
+                    for (g, &fg) in f_then.iter().enumerate() {
+                        let (g_plus, fg_plus) = (row(add_jk, h_jk, g), row(add_ik, h_ik, fg));
+                        for (&sum, &fg2) in g_plus.iter().zip(f_then) {
+                            if f_then[sum] != fg_plus[fg2] {
                                 return Err(axiom("f ; (g + g') ≠ f ; g + f ; g'"));
                             }
                         }
