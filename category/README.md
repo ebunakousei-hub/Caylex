@@ -26,4 +26,4 @@
 | [`caylex-fpcat/`](caylex-fpcat) | 有限表示圏（無限でもよい）：Knuth–Bendix 完備化による語の問題と合流の証明書、hom 集合の大きさ（無限の判定を含む）、Todd–Coxeter による列挙、表示の間の関手、`Δ` と `Σ` の移送 | Phase 2〜3 の核を実装（2026-11-27、[記録](docs/functors-2026-11-27.md)）。`Π`、停止しない表示の扱い、外部実装との照合は残る |
 | `caylex-homsearch/` | C-set 準同型の制約充足 | 未着手（Phase 4） |
 
-進捗と検証の記録は [`docs/`](docs) に置く。
+進捗と検証の記録は [`docs/`](docs) に置く。調査（外部の文書や実装の確認、測定、不具合の原因の追跡）は、結論だけでなく、問い、方法、観測、解釈を分けて md に残す（例：[`docs/investigations-2026-11-27.md`](docs/investigations-2026-11-27.md)）。
