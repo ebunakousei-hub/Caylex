@@ -49,15 +49,24 @@
 //!   coevaluation) and a right dual (composite right data), and the
 //!   isomorphisms `φ^L, φ^R: (a ⊗ b)* → b* ⊗ a*` that compare it with the
 //!   chosen dual ([`dual_of_tensor_product`],
-//!   [`right_dual_of_tensor_product`]) are equal. Sketch: the monoidal
-//!   structure of the double dual is defined through `φ^L`; transported
-//!   along `φ^L`, the composite right data of `a` and `b` (those of `δ_a`
-//!   and `δ_b`) become the right data on `(a ⊗ b)*` of `(δ_a ⊗ δ_b)`
-//!   followed by that structure, and right data on one object correspond
-//!   to one isomorphism each; so `δ_{a⊗b}` is the monoidal product of
-//!   `δ_a` and `δ_b` iff the given right data on `(a ⊗ b)*` are the
-//!   transported ones, iff `φ^R = φ^L` (both are determined by the
-//!   evaluations they intertwine).
+//!   [`right_dual_of_tensor_product`]) are equal. Proof (the record
+//!   `docs/monoidal-2026-11-27.md` §2.2 writes it out): the monoidal
+//!   structure of `(−)**` is `J_{a,b} = (φ^L_{b*,a*})⁻¹ ; (φ^L_{a,b})^∨:
+//!   a** ⊗ b** → (a ⊗ b)**`. Under the bijection `h ↦ (h ⊗ id) ;
+//!   ev_{(a⊗b)*}`, `δ_{a⊗b}` goes to `ev'_{a⊗b}`, and `(δ_a ⊗ δ_b) ; J`
+//!   goes to `(id ⊗ φ^L) ; ev'^{comp}`: the mate property of
+//!   `(φ^L_{a,b})^∨` and the definition of `φ^L_{b*,a*}` turn `(J ⊗ id) ;
+//!   ev_{(a⊗b)*}` into `(id ⊗ φ^L) ; ev^{comp}_{b*,a*}`, and `ev'_x = (δ_x ⊗
+//!   id) ; ev_{x*}` for `x = a, b` (with the naturality of `α`, `λ`) turns
+//!   `((δ_a ⊗ δ_b) ⊗ id) ; ev^{comp}_{b*,a*}` into `ev'^{comp}`. So `δ_{a⊗b}
+//!   = (δ_a ⊗ δ_b) ; J` iff `(id ⊗ φ^L) ; ev'^{comp} = ev'_{a⊗b}`, iff `φ^L
+//!   = φ^R`, `φ^R` being the unique morphism with that property (`g ↦ (id ⊗
+//!   g) ; ev'^{comp}` is a bijection, `a ⊗ b` being a left dual of `b* ⊗
+//!   a*`). The unit condition `δ_1 = (1 ≅ 1**)` follows from the one at
+//!   `(1, 1)` as `δ_1` is invertible. Both equivalences assume that the
+//!   chosen left duals of the objects involved, `a*`, `b*` and `(a ⊗ b)*`
+//!   included, satisfy the snakes (rigidity); [`crate::check`] checks them
+//!   on the objects it is given and on their tensor products.
 //!
 //! **Traces.** For `f: a → a`, the left trace is `coev_a ; (f ⊗ id) ;
 //! ev'_a` and the right trace `coev'_a ; (id ⊗ f) ; ev_a`, both
@@ -574,13 +583,22 @@ delegate_rigid!(RigidClosed);
 /// symmetry: `ev'_a = σ_{a,a*} ; ev_a` and `coev'_a = coev_a ; σ_{a,a*}`.
 ///
 /// It is spherical: `tr_R(f) = coev ; σ ; (id ⊗ f) ; ev = coev ; (f ⊗ id) ;
-/// σ ; ev = tr_L(f)` by the naturality of `σ`. That the corresponding `δ` is
-/// natural and monoidal is a known fact about symmetric categories (the
-/// Drinfeld morphism of a symmetric category is a pivotal structure; EGNO
-/// §9.9, from my knowledge, not checked here against the book); the tests
-/// verify it on the instances with [`crate::check::pivotal_axioms`]. In a
-/// braided category that is not symmetric, the same formulas give right
-/// duals, but `δ` need not be monoidal.
+/// σ ; ev = tr_L(f)` by the naturality of `σ`. The corresponding `δ` is
+/// Drinfeld's morphism `u_a = (id ⊗ coev_{a*}) ; (σ_{a,a*} ⊗ id) ; (ev_a ⊗
+/// id)` ([`morphism_to_bidual`] with this `ev'`), natural, and monoidal in
+/// a symmetric category because `u_{a⊗b} = (u_a ⊗ u_b) ; (σ_{b,a}
+/// σ_{a,b})⁻¹` in any braided rigid category (EGNO, from my knowledge, not
+/// checked here against the book). The tests verify it with
+/// [`crate::check::pivotal_axioms`] on matrices and relations (strict) and
+/// on `Rep(S_3)`, whose associator is not the identity.
+///
+/// The symmetry is needed already for the right duals: in a braided
+/// category that is not symmetric these formulas need not satisfy the
+/// right snakes (for the semion, the snake is `(R^{ss}_1)² = −1`). There
+/// `coev'_a = coev_a ; σ⁻¹_{a*,a}` gives right duals, whose `δ` is again
+/// `u`, natural but in general not monoidal (the semion: `σ_{s,s} ;
+/// σ_{s,s} = −id` on `s ⊗ s = 1`); `tests/rigor_round4.rs` checks both on
+/// the semion.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CanonicalPivotal<C>(pub C);
 wrapper!(CanonicalPivotal);

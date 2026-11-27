@@ -290,7 +290,11 @@ pub fn rigid_axioms<C: FiniteHomSets + RigidMonoidalCategory>(
 /// [`duality::right_dual_of_tensor_product`]) for every pair, where both
 /// are also checked to intertwine the evaluations they compare: `(φ^L ⊗
 /// id) ; ev^{comp} = ev_{a⊗b}` and `(id ⊗ φ^R) ; ev'^{comp} = ev'_{a⊗b}`.
-/// With naturality ([`pivotal_axioms`]) this is the definition.
+/// With naturality ([`pivotal_axioms`]) this is the definition, on objects
+/// whose chosen duals (also those of `a*`, `b*` and `(a ⊗ b)*`, through
+/// which `δ` and the monoidal structure of `(−)**` are defined) satisfy
+/// the snakes; for those not among the objects, give them to
+/// [`rigid_coherence`] too.
 pub fn pivotal_coherence<C: PivotalCategory>(c: &C, objects: &[C::Object]) -> Result<()> {
     for a in objects {
         rigid_snakes(c, a)?;
@@ -349,10 +353,14 @@ pub fn pivotal_axioms<C: FiniteHomSets + PivotalCategory>(
 }
 
 /// The dimensions of the given objects agree, `tr_L(id_a) = tr_R(id_a)`.
-/// In a semisimple category whose traces are additive (a fusion category),
-/// this for every simple object is equivalent to sphericality, as every
-/// endomorphism is a sum of multiples of the identities of simple summands;
-/// in general, [`spherical_axioms`] checks every listed endomorphism.
+/// In a semisimple linear category with `End(a) = k` for every simple `a`
+/// (a fusion category), this for every simple object is equivalent to
+/// sphericality: an endomorphism `f` of `X ≅ ⊕_a x_a a` is a matrix `f_a`
+/// of scalars on the copies of each `a` (not, in general, a combination of
+/// the identities of the summands: a nilpotent `f` of `a ⊕ a` is not), and
+/// as both traces are linear and cyclic, `tr(f) = Σ_a tr(f_a) d_a` for
+/// either trace and its dimensions. In general, [`spherical_axioms`] checks
+/// every listed endomorphism.
 pub fn spherical_coherence<C: PivotalCategory>(c: &C, objects: &[C::Object]) -> Result<()> {
     for a in objects {
         if !c.is_equal_for_morphisms(

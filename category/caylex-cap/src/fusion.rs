@@ -1426,7 +1426,12 @@ impl<K: Field> PivotalCategory for FusionCategory<K> {
 /// The conjugate transpose of the blocks ([`Field::conjugate`]): always a
 /// dagger category; it is dagger monoidal (braided) iff the F-matrices (the
 /// R-symbols) are unitary, which depends on the gauge of the symbols
-/// ([`crate::check::dagger_monoidal_coherence`] tells on simples).
+/// ([`crate::check::dagger_monoidal_coherence`] tells on simples). It is
+/// compatible with the duality ([`crate::check::dagger_duality_coherence`],
+/// `ev'_a = coev_a†`) only if `t_a e_{a*} = 1` and `t_a⁻¹ = \bar e_a`, so
+/// `d^L_a = 1`, as `coev_a` is the basis vector, of norm 1 for this dagger
+/// (Ising, unitary with `d_σ = √2`, is not; a unitary pivotal structure
+/// would weight the vertex of `Hom(c, a ⊗ b)` by `√(d_a d_b / d_c)`).
 impl<K: Field> DaggerCategory for FusionCategory<K> {
     fn dagger(&self, f: &Self::Morphism) -> Result<Self::Morphism> {
         let blocks = f

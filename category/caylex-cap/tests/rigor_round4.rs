@@ -13,11 +13,12 @@
 //!   central charge and Frobenius–Schur indicators must not change. The
 //!   pivotal coefficients themselves do change with the gauge (for simples
 //!   that are not self-dual), and R-symbols transformed the other way,
-//!   `(u^{ba}_c / u^{ab}_c) R` (the rule of the convention in which the
-//!   gauge divides the basis vectors), fail the hexagons.
+//!   `(u^{ba}_c / u^{ab}_c) R` (the rule of the convention that defines
+//!   `R^{ab}_c` by `σ_{b,a}` taking `v^{ba}_c` to `R^{ab}_c v^{ab}_c`), fail
+//!   the hexagons.
 //! - **`Rep(S_3)`**, its F- and R-symbols computed outside the crate from
 //!   explicit intertwiners of the irreducible representations over `Q`
-//!   (`docs/monoidal-2026-11-27.md` §11): dimensions `1, 1, 2`, global
+//!   (`docs/monoidal-2026-11-27.md` §11.1): dimensions `1, 1, 2`, global
 //!   dimension `|S_3| = 6`, symmetric, trivial twists, `s_{ab} = d_a d_b`,
 //!   a unique pivotal structure (trivial universal grading); and the
 //!   canonical pivotal structure of its symmetry ([`CanonicalPivotal`]) on
@@ -1051,16 +1052,27 @@ fn pivotal_structures_are_a_torsor_under_characters() {
 // ----- daggers -----
 
 /// The conjugate transpose is compatible with the duality (`ev' = coev†`,
-/// `coev' = ev†`) only where the dimensions have modulus one in the
-/// normalization `coev = 1`: the toric code and the semion are, Ising
-/// (`d_σ = √2`) is not, although its F- and R-symbols are unitary. (A
-/// unitary pivotal structure would need the vertices of `Hom(c, a ⊗ b)`
-/// normalized by `√(d_a d_b / d_c)`.)
+/// `coev' = ev†`) only if every dimension `d^L_a = t_a e_{a*}` is `1`, as
+/// `coev_a` is the basis vector, of norm 1 for this dagger: the toric code
+/// and the semion (`t_s = −1`) are; the semion with `t_s = 1` (`d_s = −1`)
+/// and Ising (`d_σ = √2`, although its F- and R-symbols are unitary) are
+/// not. (A unitary pivotal structure would need the vertices of `Hom(c, a ⊗
+/// b)` weighted by `√(d_a d_b / d_c)`.)
 #[test]
 fn dagger_and_duality() {
     for c in [examples::toric_code().unwrap(), examples::semion().unwrap()] {
         check::dagger_duality_coherence(&c, &c.simples()).unwrap();
     }
+    let semion = examples::semion().unwrap();
+    let k = semion.field().clone();
+    let other = semion
+        .without_pivotal()
+        .with_pivotal(vec![k.one(), k.one()])
+        .unwrap();
+    assert_eq!(
+        check::dagger_duality_coherence(&other, &other.simples()),
+        Err(Error::AxiomFails("ev'_a ≠ coev_a†"))
+    );
     let ising = examples::ising().unwrap();
     check::dagger_braided_coherence(&ising, &ising.simples()).unwrap();
     assert_eq!(

@@ -33,12 +33,23 @@
 //! ring). For 5: with 1, `θ_x s_{ax} = θ_a⁻¹ Σ_c N_{ax}^c θ_c d_c`, and
 //! `N_{ax}^c = N_{a* c}^x` (Frobenius reciprocity), so `Σ_x θ_x s_{ax} s_{bx}
 //! = θ_a⁻¹ (s_{b a*} / d_b) Σ_c θ_c d_c s_{bc}`; and `Σ_c θ_c d_c s_{bc} =
-//! θ_b⁻¹ Σ_y θ_y d_y Σ_c N_{bc}^y d_c = θ_b⁻¹ d_b p_+` (`Σ_c N_{b* y}^c d_c =
-//! d_b d_y`). Hence `S T S = p_+ T⁻¹ E S T⁻¹`, and as `E` commutes with `S`
-//! and `T` (`θ_{a*} = θ_a`), `(ST)³ = (STS) T S T = p_+ E T⁻¹ S² T = p_+ E
-//! S²`. Inverting `S T S` with `S⁻¹ = E S / dim C` and `p_+ p_- = dim C`
-//! gives `S T⁻¹ S = p_- T S T`, so `(S T⁻¹)³ = p_- T S² T⁻¹ = p_- S²`. For 6:
+//! θ_b⁻¹ Σ_y θ_y d_y Σ_c N_{bc}^y d_c = θ_b⁻¹ d_b p_+` (`N_{bc}^y = N_{b*
+//! y}^c` and `Σ_c N_{b* y}^c d_c = d_{b*} d_y = d_b d_y`). Hence `S T S = p_+
+//! T⁻¹ E S T⁻¹`; `E` commutes with `S` (by 3, `E = S² / dim C`) and with `T`
+//! (`θ_{a*} = θ_a`), so `(ST)³ = (STS) T S T = p_+ E T⁻¹ S² T = p_+ E S²`.
+//! Inverting `S T S` with `S⁻¹ = E S / dim C` and `p_+ p_- = dim C` gives `S
+//! T⁻¹ S = p_- T S T`, so `(S T⁻¹)³ = p_- T S² T⁻¹ = p_- S²`. For 6:
 //! multiply the character property by `s_{x e}`, sum over `x`, and use 3.
+//!
+//! Besides 1 to 4 the derivation uses `d_{a*} = d_a` (sphericality), `θ_{a*}
+//! = θ_a` (the twist of a spherical braided fusion category is a ribbon
+//! structure, from my knowledge; [`crate::check::ribbon_coherence`] checks
+//! it on instances, and a pivotal structure that is not spherical fails
+//! it), `d_x ≠ 0` (for the character property) and `p_+ ≠ 0`; a modular
+//! category in the sense of [`FusionCategory::is_modular`] (spherical,
+//! `S` invertible) over a field of characteristic zero has all of them.
+//! Over `F_p` a dimension can vanish, and the check then fails with the
+//! error of the division.
 //!
 //! **A correction (investigation record).** The first version checked
 //! `(ST)³ = p_+ S²`, as I remembered it. It held for the semion, the toric
@@ -47,7 +58,9 @@
 //! test outside the crate showed `(ST)³ = p_+ S²` failing exactly there and
 //! `(S T⁻¹)³ = p_- S²` holding everywhere, and the derivation above gives
 //! the form with `E`. The remembered form belongs to the convention with
-//! `s_{a* b}` in place of `s_{ab}`; with `C = I` the two agree.
+//! `s_{a* b}` in place of `s_{ab}` (with `S' = E S`: `(S'T)³ = (ST)³ E = p_+
+//! S² = p_+ S'²`, as `E` commutes with `S` and `T` and `E² = I`); with `E =
+//! I` the two agree.
 use super::FusionCategory;
 use crate::duality;
 use crate::error::{Error, Result};
