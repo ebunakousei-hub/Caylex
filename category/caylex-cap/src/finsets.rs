@@ -772,7 +772,13 @@ impl HasEqualizers for FinSets {
             return Err(Error::NotWellDefined("equalizer cone"));
         }
         let e = &embedding.images;
-        debug_assert!(e.windows(2).all(|w| w[0] < w[1]));
+        // The lookups below need the embedding of the computed equalizer:
+        // its elements in increasing order.
+        if !e.windows(2).all(|w| w[0] < w[1]) {
+            return Err(Error::NotWellDefined(
+                "equalizer cone (not the increasing embedding)",
+            ));
+        }
         let images = if index_is_cheaper(tau.source, e.len(), e.len() + a / 64) {
             let mut members = BitSet::new(a);
             for &x in e {

@@ -306,7 +306,7 @@ pub mod derived {
     ) -> Result<ConeOf<C>> {
         let (sum, d) = cospan_difference(c, diagram)?;
         let kernel = c.kernel(&d)?;
-        let iota = &kernel.legs[0];
+        let iota = single_leg(&kernel)?;
         let legs = sum
             .projections
             .iter()
@@ -368,7 +368,7 @@ pub mod derived {
     ) -> Result<ConeOf<C>> {
         let (sum, d) = span_difference(c, diagram)?;
         let cokernel = c.cokernel(&d)?;
-        let q = &cokernel.legs[0];
+        let q = single_leg(&cokernel)?;
         let legs = sum
             .injections
             .iter()
@@ -407,15 +407,21 @@ pub mod derived {
         f: &C::Morphism,
     ) -> Result<ImageFactorization<C::Object, C::Morphism>> {
         let cokernel = c.cokernel(f)?;
-        let q = &cokernel.legs[0];
+        let q = single_leg(&cokernel)?;
         let kernel = c.kernel(q)?;
         let coastriction = c.kernel_lift(q, &kernel, f)?;
         // The kernel's vertex and embedding, moved out rather than copied.
-        let Cone { vertex, mut legs } = kernel;
+        let Cone { vertex, legs } = kernel;
+        let [embedding]: [C::Morphism; 1] =
+            legs.try_into().map_err(|legs: Vec<_>| Error::WrongLength {
+                what: "legs of a cone with one leg",
+                expected: 1,
+                actual: legs.len(),
+            })?;
         Ok(ImageFactorization {
             image: vertex,
             coastriction,
-            embedding: legs.swap_remove(0),
+            embedding,
         })
     }
 

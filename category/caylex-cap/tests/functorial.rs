@@ -355,3 +355,20 @@ fn additive_functorial() {
         Err(Error::NotADiagram)
     );
 }
+
+/// A cone given back that is not the computed equalizer (its embedding not
+/// increasing) is refused, not looked up (it panicked in debug builds
+/// before).
+#[test]
+fn given_back_equalizers_are_checked() {
+    let id = FinSets.identity_morphism(&2);
+    let swap = FinMap::new(2, 2, vec![1, 0]).unwrap();
+    let cone = caylex_cap::Cone {
+        vertex: 2,
+        legs: vec![swap],
+    };
+    assert!(matches!(
+        FinSets.universal_morphism_into_equalizer(&[id.clone(), id.clone()], &cone, &id),
+        Err(Error::NotWellDefined(_))
+    ));
+}

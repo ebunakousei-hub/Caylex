@@ -363,6 +363,19 @@ pub(crate) fn check_on_morphisms<C: Category + ?Sized>(
     Ok(())
 }
 
+/// The two legs of a kernel pair or a cokernel pair
+/// ([`Error::WrongLength`] for any other number of legs).
+pub(crate) fn two_legs<O, M>(cone: &Cone<O, M>) -> Result<(&M, &M)> {
+    match cone.legs.as_slice() {
+        [p, q] => Ok((p, q)),
+        legs => Err(Error::WrongLength {
+            what: "legs of a cone with two legs",
+            expected: 2,
+            actual: legs.len(),
+        }),
+    }
+}
+
 /// The only leg of an (co)equalizer or (co)kernel cone
 /// ([`Error::WrongLength`] for any other number of legs).
 pub(crate) fn single_leg<O, M>(cone: &Cone<O, M>) -> Result<&M> {
@@ -542,7 +555,7 @@ pub mod derived {
             .map(|(p, f)| c.pre_compose(p, f))
             .collect::<Result<Vec<_>>>()?;
         let equalizer = c.equalizer(&composites)?;
-        let e = &equalizer.legs[0];
+        let e = single_leg(&equalizer)?;
         let legs = product
             .legs
             .iter()
@@ -613,14 +626,16 @@ pub mod derived {
         f: &C::Morphism,
     ) -> Result<bool> {
         let pair = c.fiber_product(&[f.clone(), f.clone()])?;
-        Ok(c.is_equal_for_morphisms(&pair.legs[0], &pair.legs[1]))
+        let (p, q) = two_legs(&pair)?;
+        Ok(c.is_equal_for_morphisms(p, q))
     }
 
     /// `f` is an epimorphism iff the two injections of its cokernel pair
     /// `B ⊔_A B` are equal (the dual of the kernel pair).
     pub fn is_epimorphism_by_cokernel_pair<C: HasPushouts>(c: &C, f: &C::Morphism) -> Result<bool> {
         let pair = c.pushout(&[f.clone(), f.clone()])?;
-        Ok(c.is_equal_for_morphisms(&pair.legs[0], &pair.legs[1]))
+        let (p, q) = two_legs(&pair)?;
+        Ok(c.is_equal_for_morphisms(p, q))
     }
 
     /// The common range of a cospan.
