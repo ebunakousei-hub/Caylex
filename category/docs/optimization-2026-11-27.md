@@ -386,4 +386,4 @@ E7 の完備化は、第1回の後の 0.24 s に対して 0.19 s だった。全
 
 - 新しいテストは、fincat の `time_limits_reach_construction_and_checks` と `isomorphisms_to_many_agrees_with_one_at_a_time`、scaling テストの冗長性の検査、fpcat の `presentation_indices_are_checked`、それに §6.2 の単体テスト2件である。
 - fmt、clippy（`-D warnings`）、rustdoc（`-D warnings`）が通る。
-- ワークスペース全体の debug と release のテストが通る（件数は取り込み時の記録に書く）。
+- ワークスペース全体の debug と release のテストが通る。各60バイナリで、debug 341件、release 342件、失敗は0件である。
