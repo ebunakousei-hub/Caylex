@@ -167,18 +167,151 @@ impl Operation {
     fn res_of(&self, z: u32) -> &[(u32, u32)] {
         &self.res[self.res_start[z as usize]..self.res_start[z as usize + 1]]
     }
-    fn points(&self) -> usize {
-        self.row_start.len() - 1
-    }
     fn bytes(&self) -> usize {
         3 * self.row.len() * size_of::<(u32, u32)>() + 3 * self.row_start.len() * size_of::<usize>()
     }
 }
 
+/// A partial binary operation `(x, y) ↦ x ∘ y` on `0..n`, seen through
+/// its triples `(x, y, x ∘ y)`. [`Operation`] stores them; other sources
+/// can read them from tables they already have, or compute them.
+pub trait TripleSource: Send + Sync + std::fmt::Debug {
+    /// `n`.
+    fn points(&self) -> usize;
+    /// An invariant label of the operation (operations of one kind must
+    /// correspond under isomorphisms).
+    fn kind(&self) -> u32;
+    /// The number of triples.
+    fn len(&self) -> usize;
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+    /// Calls `f(y, x ∘ y)` for every product defined in the row of `x`.
+    fn row(&self, x: u32, f: &mut dyn FnMut(u32, u32));
+    /// Calls `f(x, x ∘ y)` for every product defined in the column of `y`.
+    fn column(&self, y: u32, f: &mut dyn FnMut(u32, u32));
+    /// Calls `f(x, y)` for every pair with `x ∘ y = z`.
+    fn factors(&self, z: u32, f: &mut dyn FnMut(u32, u32));
+    /// `x ∘ y`, if defined.
+    fn get(&self, x: u32, y: u32) -> Option<u32>;
+    /// Heap memory owned by the source.
+    fn memory_bytes(&self) -> usize {
+        0
+    }
+}
+
+impl TripleSource for Operation {
+    fn points(&self) -> usize {
+        self.row_start.len() - 1
+    }
+    fn kind(&self) -> u32 {
+        self.kind
+    }
+    fn len(&self) -> usize {
+        self.row.len()
+    }
+    fn row(&self, x: u32, f: &mut dyn FnMut(u32, u32)) {
+        for &(y, z) in self.row_of(x) {
+            f(y, z);
+        }
+    }
+    fn column(&self, y: u32, f: &mut dyn FnMut(u32, u32)) {
+        for &(x, z) in self.col_of(y) {
+            f(x, z);
+        }
+    }
+    fn factors(&self, z: u32, f: &mut dyn FnMut(u32, u32)) {
+        for &(x, y) in self.res_of(z) {
+            f(x, y);
+        }
+    }
+    fn get(&self, x: u32, y: u32) -> Option<u32> {
+        Operation::get(self, x, y)
+    }
+    fn memory_bytes(&self) -> usize {
+        self.bytes()
+    }
+}
+
+/// A total operation on `0..n` whose every row `y ↦ x ∘ y` is a bijection
+/// (conjugation in a group, the action of a quasigroup), stored as its rows
+/// and their inverses: 8 bytes per triple, against 24 for an [`Operation`].
+/// Columns and factorizations are read off the two tables.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BijectiveRows {
+    kind: u32,
+    n: usize,
+    /// `table[x * n + y] = x ∘ y`.
+    table: Vec<u32>,
+    /// `inverse[x * n + z] = y` with `x ∘ y = z`.
+    inverse: Vec<u32>,
+}
+impl BijectiveRows {
+    /// From `table[x * n + y] = x ∘ y`; fails unless every row is a
+    /// bijection of `0..n`.
+    pub fn new(n: usize, kind: u32, table: Vec<u32>) -> Result<Self> {
+        validate_degree(n)?;
+        if table.len() != n * n {
+            return Err(Error::InvalidConstraint("table of the wrong size".into()));
+        }
+        let mut inverse = vec![u32::MAX; n * n];
+        for x in 0..n {
+            for y in 0..n {
+                let z = table[x * n + y] as usize;
+                if z >= n || inverse[x * n + z] != u32::MAX {
+                    return Err(Error::InvalidConstraint(format!(
+                        "row {x} of the operation is not a bijection"
+                    )));
+                }
+                inverse[x * n + z] = y as u32;
+            }
+        }
+        Ok(Self {
+            kind,
+            n,
+            table,
+            inverse,
+        })
+    }
+}
+impl TripleSource for BijectiveRows {
+    fn points(&self) -> usize {
+        self.n
+    }
+    fn kind(&self) -> u32 {
+        self.kind
+    }
+    fn len(&self) -> usize {
+        self.table.len()
+    }
+    fn row(&self, x: u32, f: &mut dyn FnMut(u32, u32)) {
+        let start = x as usize * self.n;
+        for (y, &z) in self.table[start..start + self.n].iter().enumerate() {
+            f(y as u32, z);
+        }
+    }
+    fn column(&self, y: u32, f: &mut dyn FnMut(u32, u32)) {
+        for x in 0..self.n {
+            f(x as u32, self.table[x * self.n + y as usize]);
+        }
+    }
+    fn factors(&self, z: u32, f: &mut dyn FnMut(u32, u32)) {
+        for x in 0..self.n {
+            f(x as u32, self.inverse[x * self.n + z as usize]);
+        }
+    }
+    fn get(&self, x: u32, y: u32) -> Option<u32> {
+        self.table.get(x as usize * self.n + y as usize).copied()
+    }
+    fn memory_bytes(&self) -> usize {
+        (self.table.len() + self.inverse.len()) * size_of::<u32>()
+    }
+}
+
 /// Coloured points, coloured arcs and partial binary operations on `0..n`
 /// (see the module documentation).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TernaryStructure {
+#[derive(Debug)]
+pub struct TernaryStructure<'a> {
     colors: Vec<u32>,
     /// Arcs sorted by `(source, target, colour)`, and their CSR in both
     /// directions as `(other end, colour)`.
@@ -187,13 +320,13 @@ pub struct TernaryStructure {
     out: Vec<(u32, u32)>,
     in_start: Vec<usize>,
     inc: Vec<(u32, u32)>,
-    operations: Vec<Operation>,
+    operations: Vec<Box<dyn TripleSource + 'a>>,
 }
-impl TernaryStructure {
+impl<'a> TernaryStructure<'a> {
     pub fn new(
         colors: Vec<u32>,
         arcs: &[(u32, u32, u32)],
-        operations: Vec<Operation>,
+        operations: Vec<Box<dyn TripleSource + 'a>>,
     ) -> Result<Self> {
         let n = colors.len();
         validate_degree(n)?;
@@ -252,7 +385,7 @@ impl TernaryStructure {
     pub fn colors(&self) -> &[u32] {
         &self.colors
     }
-    pub fn operations(&self) -> &[Operation] {
+    pub fn operations(&self) -> &[Box<dyn TripleSource + 'a>] {
         &self.operations
     }
     fn out_of(&self, v: u32) -> &[(u32, u32)] {
@@ -294,12 +427,16 @@ impl TernaryStructure {
                 .iter()
                 .zip(&target.operations)
                 .all(|(left, right)| {
-                    left.kind == right.kind
+                    left.kind() == right.kind()
                         && left.len() == right.len()
                         && (0..n as u32).all(|x| {
-                            left.row_of(x).iter().all(|&(y, z)| {
-                                right.get(p[x as usize], p[y as usize]) == Some(p[z as usize])
-                            })
+                            let mut ok = true;
+                            left.row(x, &mut |y, z| {
+                                ok = ok
+                                    && right.get(p[x as usize], p[y as usize])
+                                        == Some(p[z as usize]);
+                            });
+                            ok
                         })
                 })
     }
@@ -329,7 +466,11 @@ impl TernaryStructure {
     fn bytes(&self) -> usize {
         self.colors.len() * size_of::<u32>()
             + self.arcs.len() * (size_of::<(u32, u32, u32)>() + 2 * size_of::<(u32, u32)>())
-            + self.operations.iter().map(Operation::bytes).sum::<usize>()
+            + self
+                .operations
+                .iter()
+                .map(|op| op.memory_bytes())
+                .sum::<usize>()
     }
 }
 
@@ -369,8 +510,8 @@ fn pattern(x: u32, y: u32, z: u32) -> usize {
 /// The refiner of a ternary structure, or of a transport between two (see
 /// the module documentation).
 pub struct TernaryRefiner<'a> {
-    left: &'a TernaryStructure,
-    right: &'a TernaryStructure,
+    left: &'a TernaryStructure<'a>,
+    right: &'a TernaryStructure<'a>,
     stabilizer: bool,
     target: TargetCell,
     /// Salts of triple terms, by operation, position and pattern.
@@ -423,24 +564,27 @@ impl State {
 }
 
 impl<'a> TernaryRefiner<'a> {
-    pub fn new(structure: &'a TernaryStructure) -> Self {
+    pub fn new(structure: &'a TernaryStructure<'a>) -> Self {
         Self::build(structure, structure, true)
     }
     /// Maps from `left` to `right` (a transporter search).
-    pub fn transporter(left: &'a TernaryStructure, right: &'a TernaryStructure) -> Result<Self> {
+    pub fn transporter(
+        left: &'a TernaryStructure<'a>,
+        right: &'a TernaryStructure<'a>,
+    ) -> Result<Self> {
         if left.degree() != right.degree() {
             return Err(Error::DegreeMismatch {
                 expected: left.degree(),
                 actual: right.degree(),
             });
         }
-        Ok(Self::build(
-            left,
-            right,
-            std::ptr::eq(left, right) || left == right,
-        ))
+        Ok(Self::build(left, right, std::ptr::eq(left, right)))
     }
-    fn build(left: &'a TernaryStructure, right: &'a TernaryStructure, stabilizer: bool) -> Self {
+    fn build(
+        left: &'a TernaryStructure<'a>,
+        right: &'a TernaryStructure<'a>,
+        stabilizer: bool,
+    ) -> Self {
         let n = left.degree();
         // Operation kinds are labels; salts must not depend on positions in
         // the list, so they are drawn from the kinds themselves.
@@ -451,7 +595,7 @@ impl<'a> TernaryRefiner<'a> {
                 let mut s = [[0; 8]; 3];
                 for (i, row) in s.iter_mut().enumerate() {
                     for (p, value) in row.iter_mut().enumerate() {
-                        *value = salt([u64::from(op.kind), 1 + i as u64, p as u64]);
+                        *value = salt([u64::from(op.kind()), 1 + i as u64, p as u64]);
                     }
                 }
                 s
@@ -492,7 +636,7 @@ impl<'a> TernaryRefiner<'a> {
         self.max_depth = depth.max(1);
         self
     }
-    fn structure(&self, side: Side) -> &TernaryStructure {
+    fn structure(&self, side: Side) -> &TernaryStructure<'a> {
         match side {
             Side::Left => self.left,
             Side::Right => self.right,
@@ -506,7 +650,7 @@ impl<'a> TernaryRefiner<'a> {
         self.arc_salts[i][direction]
     }
 
-    fn state_from_scratch(&self, s: &TernaryStructure, labels: Vec<u32>) -> State {
+    fn state_from_scratch(&self, s: &TernaryStructure<'_>, labels: Vec<u32>) -> State {
         let n = labels.len();
         let mut hash = vec![0u64; n];
         for &(a, b, c) in &s.arcs {
@@ -517,7 +661,7 @@ impl<'a> TernaryRefiner<'a> {
         }
         for (op, salts) in s.operations.iter().zip(&self.triple_salts) {
             for x in 0..n as u32 {
-                for &(y, z) in op.row_of(x) {
+                op.row(x, &mut |y, z| {
                     let points = [x, y, z];
                     let l = points.map(|w| labels[w as usize]);
                     let p = pattern(x, y, z);
@@ -525,7 +669,7 @@ impl<'a> TernaryRefiner<'a> {
                         let (u, v) = others(i, l);
                         hash[w as usize] = hash[w as usize].wrapping_add(term(salts[i][p], u, v));
                     }
-                }
+                });
             }
         }
         State {
@@ -540,7 +684,7 @@ impl<'a> TernaryRefiner<'a> {
 
     /// Relabels point `v` from `labels[v]` to `new`, updating every term
     /// that depends on it and marking the points whose sums change.
-    fn relabel(&self, s: &TernaryStructure, v: u32, new: u32, state: &mut State) {
+    fn relabel(&self, s: &TernaryStructure<'_>, v: u32, new: u32, state: &mut State) {
         let old = state.labels[v as usize];
         for &(w, c) in s.out_of(v) {
             let salt = self.arc_salt(c, 1);
@@ -552,69 +696,45 @@ impl<'a> TernaryRefiner<'a> {
         }
         for (op, salts) in s.operations.iter().zip(&self.triple_salts) {
             // Each triple containing `v` once, whatever positions it
-            // occupies. The term of a position changes iff `v` occupies
-            // another one.
-            let triple = |points: [u32; 3], state: &mut State| {
-                let p = pattern(points[0], points[1], points[2]);
-                let before = points.map(|w| {
-                    if w == v {
-                        old
-                    } else {
-                        state.labels[w as usize]
-                    }
-                });
-                let mut after = before;
-                for i in 0..3 {
-                    if points[i] == v {
-                        after[i] = new;
-                    }
-                }
-                for i in 0..3 {
-                    if points[(i + 1) % 3] == v || points[(i + 2) % 3] == v {
-                        let (a, b) = others(i, after);
-                        let (c, d) = others(i, before);
-                        state.add(points[i], term(salts[i][p], a, b), term(salts[i][p], c, d));
-                    }
-                }
-            };
-            // With three distinct entries (pattern 0) only the two other
-            // entries' terms change, each through `v`'s label; that is most
-            // triples, and it is written out. Other patterns go through
-            // `triple`.
+            // occupies. With three distinct entries (pattern 0, most
+            // triples) only the two other entries' terms change, each
+            // through `v`'s label, and that is written out; other patterns
+            // go through `general_triple`.
             let [f, sd, r] = [salts[FIRST][0], salts[SECOND][0], salts[RESULT][0]];
-            for &(y, z) in op.row_of(v) {
+            let change = (v, old, new);
+            op.row(v, &mut |y, z| {
                 if y != v && z != v && y != z {
                     let (ly, lz) = (state.labels[y as usize], state.labels[z as usize]);
                     state.add(y, term(sd, new, lz), term(sd, old, lz));
                     state.add(z, term(r, new, ly), term(r, old, ly));
                 } else {
-                    triple([v, y, z], state);
+                    general_triple([v, y, z], change, salts, state);
                 }
-            }
-            for &(x, z) in op.col_of(v) {
+            });
+            op.column(v, &mut |x, z| {
                 if x == v {
-                    continue;
+                    return;
                 }
                 if z != v && x != z {
                     let (lx, lz) = (state.labels[x as usize], state.labels[z as usize]);
                     state.add(x, term(f, new, lz), term(f, old, lz));
                     state.add(z, term(r, lx, new), term(r, lx, old));
                 } else {
-                    triple([x, v, z], state);
+                    general_triple([x, v, z], change, salts, state);
                 }
-            }
-            for &(x, y) in op.res_of(v) {
+            });
+            op.factors(v, &mut |x, y| {
                 if x == v || y == v {
-                    continue;
+                    return;
                 }
                 if x != y {
                     let (lx, ly) = (state.labels[x as usize], state.labels[y as usize]);
                     state.add(x, term(f, ly, new), term(f, ly, old));
                     state.add(y, term(sd, lx, new), term(sd, lx, old));
                 } else {
-                    triple([x, y, v], state);
+                    general_triple([x, y, v], change, salts, state);
                 }
-            }
+            });
         }
         state.labels[v as usize] = new;
     }
@@ -682,7 +802,7 @@ impl<'a> TernaryRefiner<'a> {
     /// Returns the relabellings to apply and whether the state is fresh.
     fn start(
         &self,
-        s: &TernaryStructure,
+        s: &TernaryStructure<'_>,
         partition: &Partition,
         root: bool,
         path: &mut Vec<Snapshot>,
@@ -746,6 +866,38 @@ impl<'a> TernaryRefiner<'a> {
         (0..n as u32)
             .all(|v| cells[v as usize] as usize == partition.cell_of(v))
             .then_some((state, moved))
+    }
+}
+
+/// The term updates of a triple `points` containing `v` when `v` is
+/// relabelled from `old` to `new` (`change = (v, old, new)`): the term of a
+/// position changes iff `v` occupies another one.
+fn general_triple(
+    points: [u32; 3],
+    (v, old, new): (u32, u32, u32),
+    salts: &[[u64; 8]; 3],
+    state: &mut State,
+) {
+    let p = pattern(points[0], points[1], points[2]);
+    let before = points.map(|w| {
+        if w == v {
+            old
+        } else {
+            state.labels[w as usize]
+        }
+    });
+    let mut after = before;
+    for i in 0..3 {
+        if points[i] == v {
+            after[i] = new;
+        }
+    }
+    for i in 0..3 {
+        if points[(i + 1) % 3] == v || points[(i + 2) % 3] == v {
+            let (a, b) = others(i, after);
+            let (c, d) = others(i, before);
+            state.add(points[i], term(salts[i][p], a, b), term(salts[i][p], c, d));
+        }
     }
 }
 
@@ -889,10 +1041,10 @@ impl Refiner for TernaryRefiner<'_> {
         // length and the sorted `(position of y, position of x ∘ y)` words.
         let mut row = Vec::new();
         for op in &s.operations {
-            out.extend([u64::from(op.kind), op.len() as u64]);
+            out.extend([u64::from(op.kind()), op.len() as u64]);
             for &x in order {
                 row.clear();
-                row.extend(op.row_of(x).iter().map(|&(y, z)| pos(y) << 32 | pos(z)));
+                op.row(x, &mut |y, z| row.push(pos(y) << 32 | pos(z)));
                 row.sort_unstable();
                 out.push(row.len() as u64);
                 out.extend_from_slice(&row);
