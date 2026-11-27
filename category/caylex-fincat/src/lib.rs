@@ -35,7 +35,9 @@
 //! ```
 mod analysis;
 mod category;
+mod copresheaf;
 mod error;
+mod functor;
 mod group;
 mod refine;
 
@@ -45,5 +47,7 @@ pub use analysis::{
 };
 pub use category::{FinCatData, ValidatedFinCat};
 pub use caylex_search::{AutomorphismGroup, AutomorphismOptions};
+pub use copresheaf::{Colimit, Copresheaf, Elements};
 pub use error::{Error, Result};
+pub use functor::{FinFunctor, FinTransformation};
 pub use group::{DeloopedGroup, GSet, GroupFunctor};

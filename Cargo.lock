@@ -133,6 +133,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "caylex-fpcat"
+version = "7.0.0"
+dependencies = [
+ "caylex-core",
+ "caylex-cset",
+ "caylex-fincat",
+]
+
+[[package]]
 name = "caylex-graph"
 version = "7.0.0"
 dependencies = [

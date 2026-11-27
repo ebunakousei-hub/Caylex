@@ -210,17 +210,36 @@ impl ValidatedFinCat {
         })
     }
     /// The generators of `Aut(C)`, as functor maps (each checked as an
-    /// automorphism by the search).
-    pub fn automorphism_generators(&self, automorphisms: &FinCatAutomorphisms) -> Vec<FunctorMap> {
-        automorphisms
+    /// automorphism by the search). Fails with [`Error::CategoryMismatch`]
+    /// if `automorphisms` belongs to a category of another size.
+    pub fn automorphism_generators(
+        &self,
+        automorphisms: &FinCatAutomorphisms,
+    ) -> Result<Vec<FunctorMap>> {
+        if automorphisms.objects != self.object_count()
+            || automorphisms.morphisms != self.morphism_count()
+        {
+            return Err(Error::CategoryMismatch);
+        }
+        Ok(automorphisms
             .group
             .generators()
             .map(|g| FunctorMap::from_vertices(self, g.images()))
-            .collect()
+            .collect())
+    }
+    /// Whether the counts that every isomorphism preserves agree (objects,
+    /// morphisms, composable pairs); a cheap test before a canonical search.
+    fn same_counts(&self, other: &Self) -> bool {
+        self.object_count() == other.object_count()
+            && self.morphism_count() == other.morphism_count()
+            && self.composable_pairs() == other.composable_pairs()
     }
     /// An isomorphism of categories `self -> other`, or `None`. The map is
     /// checked by [`FunctorMap::is_isomorphism`] before it is returned.
     pub fn isomorphism_to(&self, other: &Self, budget: &Budget) -> Result<Option<FunctorMap>> {
+        if !self.same_counts(other) {
+            return Ok(None);
+        }
         let (left, right) = (self.analyze(budget)?, other.analyze(budget)?);
         if left.canonical_form != right.canonical_form {
             return Ok(None);
@@ -234,32 +253,55 @@ impl ValidatedFinCat {
         }
         Ok(Some(map))
     }
-    /// Objects `c`, `d` are isomorphic if some `f: c -> d` and `g: d -> c`
-    /// have `f ; g = id_c` and `g ; f = id_d`. The skeleton keeps the least
-    /// object of each class and all morphisms between kept objects (a full
-    /// subcategory, so closed under composition). Every skeleton of `C` is
-    /// isomorphic to this one, and `C ≃ D` iff their skeletons are
-    /// isomorphic. Cost `O(Σ_{c,d} |C(c,d)| |C(d,c)|)`.
-    pub fn skeleton(&self) -> Result<Skeleton> {
+    /// The least object isomorphic to each object. Objects `c`, `d` are
+    /// isomorphic if some `f: c -> d` and `g: d -> c` have `f ; g = id_c`
+    /// and `g ; f = id_d`; `g` is looked for in the row of `f` (the
+    /// composites `f ; g` for `g` leaving `d`), so the cost is at most one
+    /// pass over the table, `O(P)`.
+    pub(crate) fn isomorphism_classes(&self) -> Vec<u32> {
         let o = self.object_count();
         let mut class_root: Vec<u32> = (0..o as u32).collect();
         for c in 0..o as u32 {
+            let id_c = self.identity(c);
             for &f in self.leaving(c) {
                 let d = self.cod(f);
                 if d <= c || class_root[d as usize] != d {
                     continue;
                 }
-                let invertible = self.leaving(d).iter().any(|&g| {
-                    self.cod(g) == c
-                        && self.then(f, g) == Some(self.identity(c))
-                        && self.then(g, f) == Some(self.identity(d))
-                });
+                let id_d = self.identity(d);
+                let invertible = self
+                    .leaving(d)
+                    .iter()
+                    .zip(self.row_of(f))
+                    .any(|(&g, &fg)| fg == id_c && self.compose(g, f) == id_d);
                 if invertible {
                     // Isomorphism is an equivalence relation, so `d` joins
                     // the class of `c`, whose least object is `c`'s root.
                     class_root[d as usize] = class_root[c as usize];
                 }
             }
+        }
+        class_root
+    }
+
+    /// The skeleton keeps the least object of each isomorphism class (see
+    /// [`Self::isomorphism_classes`]) and all morphisms between kept
+    /// objects. It is a full subcategory, so closed under composition, and
+    /// its axioms are those of `C`. Every skeleton of `C` is isomorphic to
+    /// this one, and `C ≃ D` iff their skeletons are isomorphic. Cost
+    /// `O(P)` for the classes plus building the subcategory's table (none
+    /// when every class is a single object: the skeleton is `C`).
+    pub fn skeleton(&self) -> Result<Skeleton> {
+        let o = self.object_count();
+        let class_root = self.isomorphism_classes();
+        if class_root.iter().enumerate().all(|(c, &r)| r as usize == c) {
+            let identity: Vec<u32> = (0..o as u32).collect();
+            return Ok(Skeleton {
+                category: self.clone(),
+                representatives: identity.clone(),
+                class_of: identity,
+                morphisms: (0..self.morphism_count() as u32).collect(),
+            });
         }
         let representatives: Vec<u32> = (0..o as u32)
             .filter(|&c| class_root[c as usize] == c)
@@ -279,7 +321,8 @@ impl ValidatedFinCat {
         for (i, &f) in morphisms.iter().enumerate() {
             index[f as usize] = i as u32;
         }
-        let category = Self::from_fn(
+        // A full subcategory of a category satisfies its axioms.
+        let category = Self::from_fn_proven(
             representatives.len(),
             morphisms
                 .iter()
@@ -311,6 +354,10 @@ impl ValidatedFinCat {
         Ok(self.skeleton()?.category.analyze(budget)?.canonical_form)
     }
     pub fn is_equivalent_to(&self, other: &Self, budget: &Budget) -> Result<bool> {
-        Ok(self.skeleton_canonical_form(budget)? == other.skeleton_canonical_form(budget)?)
+        let (left, right) = (self.skeleton()?.category, other.skeleton()?.category);
+        if !left.same_counts(&right) {
+            return Ok(false);
+        }
+        Ok(left.analyze(budget)?.canonical_form == right.analyze(budget)?.canonical_form)
     }
 }

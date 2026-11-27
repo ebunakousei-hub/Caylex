@@ -265,7 +265,7 @@ fn generating_sets_generate_and_are_small() {
                 }
             }
         };
-        let all = closure(&s);
+        let all = closure(s);
         assert!((0..c.morphism_count() as u32).all(|f| c.is_identity(f) || all[f as usize]));
         for i in 0..s.len() {
             assert!(
@@ -276,6 +276,39 @@ fn generating_sets_generate_and_are_small() {
         if is_group {
             assert!(1usize << s.len() <= c.morphism_count(), "|S| = {}", s.len());
         }
+        // The by-domain index lists the same set.
+        let mut by_domain: Vec<u32> = (0..c.object_count() as u32)
+            .flat_map(|a| {
+                assert!(c.generators_leaving(a).iter().all(|&g| c.dom(g) == a));
+                c.generators_leaving(a).to_vec()
+            })
+            .collect();
+        let mut sorted = s.to_vec();
+        by_domain.sort_unstable();
+        sorted.sort_unstable();
+        assert_eq!(by_domain, sorted);
+    }
+    // For a finite poset the generating set is exactly the covering pairs,
+    // the unique minimal one (the irreducible morphisms).
+    let covers = |n: u32, leq: &dyn Fn(u32, u32) -> bool| {
+        let lt = |a: u32, b: u32| a != b && leq(a, b);
+        (0..n)
+            .flat_map(|a| (0..n).map(move |b| (a, b)))
+            .filter(|&(a, b)| lt(a, b) && !(0..n).any(|z| lt(a, z) && lt(z, b)))
+            .count()
+    };
+    type Order<'a> = &'a dyn Fn(u32, u32) -> bool;
+    let posets: [(u32, Order); 4] = [
+        (60, &|a, b| a <= b),
+        (16, &|a, b| a & b == a),
+        (30, &|a, b| b % (a + 1) == a),
+        (24, &|a, b| {
+            a == b || (a < 12 && b >= 12 && (a + b) % 3 != 0)
+        }),
+    ];
+    for (n, leq) in posets {
+        let c = ValidatedFinCat::preorder(n as usize, leq).unwrap();
+        assert_eq!(c.generating_set().len(), covers(n, leq));
     }
 }
 
@@ -376,7 +409,7 @@ fn relabelling_invariance_at_scale() {
     for c in categories {
         for keep in [None, Some(1)] {
             let a = c.analyze_keeping(&budget(), keep).unwrap();
-            for generator in c.automorphism_generators(&a.automorphisms) {
+            for generator in c.automorphism_generators(&a.automorphisms).unwrap() {
                 assert!(generator.is_isomorphism(&c, &c));
             }
             for _ in 0..2 {

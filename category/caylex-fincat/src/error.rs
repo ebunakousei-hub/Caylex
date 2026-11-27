@@ -40,6 +40,29 @@ pub enum Error {
     GroupMismatch,
     /// An error of the C-set layer.
     CSet(caylex_cset::Error),
+    /// A functor's image of a morphism has the wrong endpoints (or a
+    /// component of a transformation does).
+    FunctorEndpoints { morphism: u32 },
+    /// A functor does not send the identity of `object` to an identity.
+    FunctorIdentity { object: u32 },
+    /// `F(first ; second) ≠ F first ; F second`.
+    FunctorComposite { first: u32, second: u32 },
+    /// The component of a transformation at `object` is not a morphism
+    /// `F object → G object`.
+    ComponentEndpoints { object: u32 },
+    /// The naturality square of `morphism` does not commute.
+    NaturalityFails { morphism: u32 },
+    /// More than `limit` results (`what`) would be enumerated.
+    LimitExceeded { what: &'static str, limit: usize },
+    /// The identity of `object` does not act as the identity.
+    ActionIdentity { object: u32 },
+    /// `X(first ; second) ≠ X(second) ∘ X(first)`.
+    ActionComposite { first: u32, second: u32 },
+    /// `morphism` is not a composite of the given generators.
+    NotGenerated { morphism: u32 },
+    /// Functors, transformations or copresheaves over different categories
+    /// were combined.
+    CategoryMismatch,
     /// A computed result failed its independent check (a bug, never an
     /// answer).
     CertificateRejected(&'static str),
@@ -81,6 +104,52 @@ impl fmt::Display for Error {
                 third,
             } => write!(f, "associativity fails for {first} ; {second} ; {third}"),
             Self::TooLarge(n) => write!(f, "the encoding needs {n} points, beyond u32"),
+            Self::FunctorEndpoints { morphism } => {
+                write!(
+                    f,
+                    "the image of morphism {morphism} has the wrong endpoints"
+                )
+            }
+            Self::ComponentEndpoints { object } => {
+                write!(
+                    f,
+                    "the component at object {object} has the wrong endpoints"
+                )
+            }
+            Self::LimitExceeded { what, limit } => {
+                write!(f, "more than {limit} {what}")
+            }
+            Self::FunctorIdentity { object } => {
+                write!(
+                    f,
+                    "the identity of object {object} is not sent to an identity"
+                )
+            }
+            Self::FunctorComposite { first, second } => {
+                write!(f, "the composite {first} ; {second} is not preserved")
+            }
+            Self::NaturalityFails { morphism } => {
+                write!(
+                    f,
+                    "the naturality square of morphism {morphism} does not commute"
+                )
+            }
+            Self::ActionIdentity { object } => {
+                write!(f, "the identity of object {object} does not act trivially")
+            }
+            Self::ActionComposite { first, second } => {
+                write!(
+                    f,
+                    "the action of {first} ; {second} is not the composite action"
+                )
+            }
+            Self::NotGenerated { morphism } => {
+                write!(
+                    f,
+                    "morphism {morphism} is not a composite of the generators"
+                )
+            }
+            Self::CategoryMismatch => write!(f, "the categories do not match"),
             Self::NotAHomomorphism => {
                 write!(f, "the generator images do not extend to a homomorphism")
             }

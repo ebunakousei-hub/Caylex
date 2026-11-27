@@ -87,6 +87,15 @@ impl Schema {
     pub fn attributes(&self) -> impl ExactSizeIterator<Item = AttrId> + '_ {
         (0..self.attributes.len() as u32).map(AttrId)
     }
+    /// The object at `index` in declaration order, if there is one.
+    pub fn object(&self, index: usize) -> Option<ObjId> {
+        (index < self.objects.len()).then_some(ObjId(index as u32))
+    }
+    /// The generating morphism at `index` in declaration order, if there is
+    /// one.
+    pub fn morphism_id(&self, index: usize) -> Option<MorId> {
+        (index < self.morphisms.len()).then_some(MorId(index as u32))
+    }
     pub fn object_name(&self, object: ObjId) -> &str {
         &self.objects[object.index()]
     }
