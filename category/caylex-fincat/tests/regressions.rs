@@ -261,3 +261,55 @@ fn equivalence_shortcuts_agree() {
     assert_eq!(s.category, a);
     assert_eq!(s.class_of, vec![0, 1, 2]);
 }
+
+#[test]
+fn time_limits_reach_construction_and_checks() {
+    use caylex_core::resources::FaultInjection;
+    // A checked construction (a monoid of more than 16 elements goes
+    // through `from_fn`) and a proven one (a preorder: its extra checks run
+    // only in debug builds, and a resource limit there only ends them).
+    let table: Vec<Vec<u32>> = (0..40u32)
+        .map(|a| (0..40u32).map(|b| (a + b) % 40).collect())
+        .collect();
+    let monoid = || ValidatedFinCat::monoid(&table, 0).map(|c| c.morphism_count());
+    let preorder = || ValidatedFinCat::preorder(30, |a, b| a <= b).map(|c| c.morphism_count());
+    let count = |run: &dyn Fn() -> Result<usize, Error>| {
+        let fault = FaultInjection::counting();
+        run().unwrap();
+        fault.checkpoints()
+    };
+    let fails_at = |run: &dyn Fn() -> Result<usize, Error>, at: u64| {
+        let _fault = FaultInjection::fail_at(at);
+        matches!(
+            run(),
+            Err(Error::Engine(caylex_core::Error::TimeLimit { .. }))
+        )
+    };
+    let last = count(&monoid);
+    assert!(last > 40, "{last}");
+    // The first checkpoint is in the table, the last in Light's test.
+    assert!(fails_at(&monoid, 1) && fails_at(&monoid, last));
+    assert!(count(&preorder) > 0 && fails_at(&preorder, 1));
+}
+
+#[test]
+fn isomorphisms_to_many_agrees_with_one_at_a_time() {
+    let budget = Default::default();
+    let chain = ValidatedFinCat::preorder(4, |a, b| a <= b).unwrap();
+    let reversed = ValidatedFinCat::preorder(4, |a, b| a >= b).unwrap();
+    let subsets = ValidatedFinCat::preorder(4, |a, b| a & b == a).unwrap();
+    let small = ValidatedFinCat::preorder(3, |a, b| a <= b).unwrap();
+    let others = [&reversed, &subsets, &small, &chain];
+    let together = chain.isomorphisms_to(&others, &budget).unwrap();
+    for (other, map) in others.iter().zip(&together) {
+        let alone = chain.isomorphism_to(other, &budget).unwrap();
+        assert_eq!(map.is_some(), alone.is_some());
+        if let Some(map) = map {
+            assert!(map.is_isomorphism(&chain, other));
+        }
+    }
+    assert_eq!(
+        together.iter().map(Option::is_some).collect::<Vec<_>>(),
+        vec![true, false, false, true]
+    );
+}

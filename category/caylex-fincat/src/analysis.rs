@@ -10,6 +10,7 @@ use caylex_core::{GroupOrder, ResourceScope};
 use caylex_cset::Budget;
 use caylex_graph::{TERNARY_CODE_VERSION, TargetCell, TernaryRefiner};
 use caylex_permutation::Permutation;
+use std::sync::OnceLock;
 
 /// Version of [`FinCatCanonicalForm`]: equal forms (of the same version)
 /// mean isomorphic categories. Raise it whenever the encoding or the search
@@ -82,6 +83,9 @@ pub struct FinCatAutomorphisms {
     group: PermutationGroup,
     objects: usize,
     morphisms: usize,
+    /// The orbits of the group on all points, computed on first use and
+    /// shared by [`Self::object_orbits`] and [`Self::morphism_orbits`].
+    orbits: OnceLock<Vec<Vec<u32>>>,
 }
 impl FinCatAutomorphisms {
     pub fn order(&self) -> GroupOrder {
@@ -100,10 +104,9 @@ impl FinCatAutomorphisms {
         self.orbits_in(self.objects, self.objects + self.morphisms)
     }
     fn orbits_in(&self, start: usize, end: usize) -> Vec<Vec<u32>> {
-        let mut orbits: Vec<Vec<u32>> = self
-            .group
-            .orbits()
-            .into_iter()
+        let all = self.orbits.get_or_init(|| self.group.orbits());
+        let mut orbits: Vec<Vec<u32>> = all
+            .iter()
             .filter(|orbit| {
                 orbit
                     .first()
@@ -198,6 +201,7 @@ impl ValidatedFinCat {
                 group,
                 objects: self.object_count(),
                 morphisms: self.morphism_count(),
+                orbits: OnceLock::new(),
             },
             canonical_form: FinCatCanonicalForm {
                 version: FINCAT_CANONICAL_CODE_VERSION,
@@ -237,10 +241,44 @@ impl ValidatedFinCat {
     /// An isomorphism of categories `self -> other`, or `None`. The map is
     /// checked by [`FunctorMap::is_isomorphism`] before it is returned.
     pub fn isomorphism_to(&self, other: &Self, budget: &Budget) -> Result<Option<FunctorMap>> {
-        if !self.same_counts(other) {
-            return Ok(None);
+        Ok(self
+            .isomorphisms_to(&[other], budget)?
+            .pop()
+            .expect("one answer per category"))
+    }
+    /// [`Self::isomorphism_to`] for each of `others`, analyzing `self` once
+    /// (at most `k + 1` canonical searches for `k` categories instead of
+    /// `2k`; none for a category whose counts differ, and none at all if
+    /// every count differs).
+    pub fn isomorphisms_to(
+        &self,
+        others: &[&Self],
+        budget: &Budget,
+    ) -> Result<Vec<Option<FunctorMap>>> {
+        let mut own: Option<FinCatAnalysis> = None;
+        let mut out = Vec::with_capacity(others.len());
+        for &other in others {
+            if !self.same_counts(other) {
+                out.push(None);
+                continue;
+            }
+            let left = match &own {
+                Some(left) => left,
+                None => own.insert(self.analyze(budget)?),
+            };
+            let right = other.analyze(budget)?;
+            out.push(self.isomorphism_from_labels(left, other, &right)?);
         }
-        let (left, right) = (self.analyze(budget)?, other.analyze(budget)?);
+        Ok(out)
+    }
+    /// The isomorphism `self -> other` from the canonical labels of their
+    /// analyses, if the canonical forms agree, checked by definition.
+    fn isomorphism_from_labels(
+        &self,
+        left: &FinCatAnalysis,
+        other: &Self,
+        right: &FinCatAnalysis,
+    ) -> Result<Option<FunctorMap>> {
         if left.canonical_form != right.canonical_form {
             return Ok(None);
         }
@@ -284,9 +322,9 @@ impl ValidatedFinCat {
         class_root
     }
 
-    /// The skeleton keeps the least object of each isomorphism class (see
-    /// [`Self::isomorphism_classes`]) and all morphisms between kept
-    /// objects. It is a full subcategory, so closed under composition, and
+    /// The skeleton keeps the least object of each isomorphism class
+    /// (objects `c`, `d` with `f: c -> d`, `g: d -> c`, `f ; g = id_c` and
+    /// `g ; f = id_d`) and all morphisms between kept objects. It is a full subcategory, so closed under composition, and
     /// its axioms are those of `C`. Every skeleton of `C` is isomorphic to
     /// this one, and `C ≃ D` iff their skeletons are isomorphic. Cost
     /// `O(P)` for the classes plus building the subcategory's table (none

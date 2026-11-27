@@ -27,6 +27,7 @@
 //! of composable triples; for a group of order `n`, `|S| ≤ log₂ n` and the
 //! cost is `n² log₂ n` instead of `n³`.
 use crate::error::{Error, Result};
+use caylex_core::resources::checkpoint;
 
 /// Up to this many morphisms, [`ValidatedFinCat::new`] checks associativity
 /// on all `m³` entries of the square table before building anything.
@@ -106,10 +107,26 @@ impl Shape {
         })
     }
 
-    /// Builds the adjacency and fills the table with `compose(f, g)` for
-    /// every composable pair, in row order. Only the ranges of composites
-    /// are checked here; the caller checks the axioms.
+    /// [`Self::build_rows`] with the composites given pair by pair.
     fn build(self, mut compose: impl FnMut(u32, u32) -> Result<u32>) -> Result<ValidatedFinCat> {
+        self.build_rows(|f, leaving, row| {
+            for (out, &g) in row.iter_mut().zip(leaving) {
+                *out = compose(f, g)?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Builds the adjacency and fills the table row by row: `fill(f,
+    /// leaving, row)` writes `f ; leaving[i]` into `row[i]`, where
+    /// `leaving = leaving(cod f)`, for `f` in increasing order. Only the
+    /// ranges of composites are checked here (an entry left unwritten is
+    /// out of range); the caller checks the axioms. A resource checkpoint
+    /// is taken before each row.
+    fn build_rows(
+        self,
+        mut fill: impl FnMut(u32, &[u32], &mut [u32]) -> Result<()>,
+    ) -> Result<ValidatedFinCat> {
         let (o, m) = (self.objects, self.dom.len());
         // Counting sort of the morphisms by domain, then by codomain; a
         // morphism list per object comes out increasing.
@@ -150,19 +167,19 @@ impl Shape {
                 .checked_add(starts[b + 1] - starts[b])
                 .ok_or(Error::TooLarge(usize::MAX))?;
         }
-        let mut table = Vec::with_capacity(pairs);
+        let mut table = vec![u32::MAX; pairs];
         for (f, &b) in self.cod.iter().enumerate() {
+            checkpoint()?;
             let b = b as usize;
-            for &g in &lists[starts[b]..starts[b + 1]] {
-                let h = compose(f as u32, g)?;
-                if h as usize >= m {
-                    return Err(Error::OutOfRange {
-                        what: "compose",
-                        index: f * m + g as usize,
-                        value: h,
-                    });
-                }
-                table.push(h);
+            let leaving = &lists[starts[b]..starts[b + 1]];
+            let out = &mut table[row[f]..row[f] + leaving.len()];
+            fill(f as u32, leaving, out)?;
+            if let Some(i) = out.iter().position(|&h| h as usize >= m) {
+                return Err(Error::OutOfRange {
+                    what: "compose",
+                    index: f * m + leaving[i] as usize,
+                    value: out[i],
+                });
             }
         }
         let mut category = ValidatedFinCat {
@@ -179,7 +196,7 @@ impl Shape {
             by_domain: Vec::new(),
             by_domain_starts: Vec::new(),
         };
-        category.generators = category.choose_generators();
+        category.generators = category.choose_generators()?;
         // The generators by domain, increasing within each domain: a
         // counting sort over the morphisms in increasing order.
         let mut is_generator = vec![false; m];
@@ -347,6 +364,27 @@ impl ValidatedFinCat {
         Ok(category)
     }
 
+    /// Like [`Self::from_fn`], but the composites are given row by row:
+    /// `fill(f, leaving, row)` writes `f ; leaving[i]` into `row[i]`, where
+    /// `leaving` is `leaving(cod f)` in increasing order, called once for
+    /// every morphism `f` in increasing order. A producer that computes a
+    /// row from its earlier entries (along a spanning tree of the morphisms
+    /// out of `cod f`, say) avoids a call per pair. An entry left unwritten,
+    /// or out of range, is [`Error::OutOfRange`]; then every axiom is
+    /// checked as by [`Self::from_fn`].
+    pub fn from_rows(
+        objects: usize,
+        dom: Vec<u32>,
+        cod: Vec<u32>,
+        identity: Vec<u32>,
+        mut fill: impl FnMut(u32, &[u32], &mut [u32]) -> Result<()>,
+    ) -> Result<Self> {
+        let category = Shape::new(objects, dom, cod, identity)?.build_rows(&mut fill)?;
+        category.check_endpoints_and_identities()?;
+        category.check_associativity()?;
+        Ok(category)
+    }
+
     /// [`Self::from_fn`] for constructions whose endpoints, identity laws
     /// and associativity hold by proof; every caller states the proof.
     /// Ranges and composability are still checked, and so is everything
@@ -366,20 +404,25 @@ impl ValidatedFinCat {
             })
         })?;
         if cfg!(debug_assertions) {
-            category
+            let checked = category
                 .check_endpoints_and_identities()
-                .expect("proven: endpoints and identity laws");
-            category
-                .check_associativity()
-                .expect("proven: associativity");
+                .and_then(|()| category.check_associativity());
+            match checked {
+                // A resource limit only cuts the debug check short, so
+                // that debug and release builds fail alike.
+                Ok(()) | Err(Error::Engine(_)) => {}
+                Err(e) => panic!("a proven construction failed its check: {e}"),
+            }
         }
         Ok(category)
     }
 
-    /// Endpoints of composites and the identity laws.
+    /// Endpoints of composites and the identity laws (a resource
+    /// checkpoint per row).
     fn check_endpoints_and_identities(&self) -> Result<()> {
         let m = self.morphism_count() as u32;
         for f in 0..m {
+            checkpoint()?;
             for (&g, &h) in self.leaving(self.cod(f)).iter().zip(self.row_of(f)) {
                 if self.dom(h) != self.dom(f) || self.cod(h) != self.cod(g) {
                     return Err(Error::CompositeEndpoints {
@@ -419,21 +462,34 @@ impl ValidatedFinCat {
         } else {
             self.generating_set()
         };
+        // For `s: a → b` and `h` the `i`-th morphism leaving `b`:
+        // `(f ; s) ; h` is entry `i` of the row of `f ; s` (indexed like
+        // `leaving(b)`), and `f ; (s ; h)` is entry `slot(s ; h)` of the row
+        // of `f` (indexed like `leaving(a)`). The positions `slot(s ; h)`
+        // are computed once per `s`, so each `f` is one comparison of a row
+        // with a gathered row. Identities `h` compare equal by the identity
+        // laws, so they need no exception.
+        let mut position: Vec<usize> = Vec::new();
         for &s in middles {
             let (a, b) = (self.dom(s), self.cod(s));
+            position.clear();
+            position.extend(self.row_of(s).iter().map(|&sh| self.slot(sh)));
             for &f in self.arriving(a) {
                 if self.is_identity(f) {
                     continue;
                 }
-                let fs = self.compose(f, s);
-                for (&h, &sh) in self.leaving(b).iter().zip(self.row_of(s)) {
-                    if !self.is_identity(h) && self.compose(fs, h) != self.compose(f, sh) {
-                        return Err(Error::Associativity {
-                            first: f,
-                            second: s,
-                            third: h,
-                        });
-                    }
+                checkpoint()?;
+                let (row_fs, row_f) = (self.row_of(self.compose(f, s)), self.row_of(f));
+                if let Some(i) = row_fs
+                    .iter()
+                    .zip(&position)
+                    .position(|(&x, &p)| x != row_f[p])
+                {
+                    return Err(Error::Associativity {
+                        first: f,
+                        second: s,
+                        third: self.leaving(b)[i],
+                    });
                 }
             }
         }
@@ -472,6 +528,15 @@ impl ValidatedFinCat {
     /// table for the irreducibles; the closure meets each composable pair
     /// `(e, s)` at most once, because reached morphisms are kept by
     /// codomain and members by domain).
+    ///
+    /// **Pruning.** Light's test costs `Σ_{s∈S} |in(dom s)| · |out(cod s)|`,
+    /// so a smaller `S` pays. After the two passes, each member of the
+    /// second pass is dropped, in order, if the remaining members still
+    /// generate; the closures tried cost at most `P + m` compositions in
+    /// all (no more than one pass over the table), and pruning stops when
+    /// that is spent. Dropping members keeps the others in order, so still
+    /// no member is a composite of the earlier ones; the irreducible
+    /// members are never dropped (every generating set needs them).
     pub fn generating_set(&self) -> &[u32] {
         &self.generators
     }
@@ -486,10 +551,11 @@ impl ValidatedFinCat {
     /// See [`Self::generating_set`]. Only the identity laws are assumed (it
     /// runs before the associativity check); without associativity
     /// "composite" means a left-bracketed word.
-    fn choose_generators(&self) -> Vec<u32> {
+    fn choose_generators(&self) -> Result<Vec<u32>> {
         let m = self.morphism_count();
         let mut composite = vec![false; m];
         for f in 0..m as u32 {
+            checkpoint()?;
             if self.is_identity(f) {
                 continue;
             }
@@ -511,10 +577,12 @@ impl ValidatedFinCat {
         let mut head = 0;
         let mut generators = Vec::new();
         let irreducible = (0..m as u32).filter(|&f| !self.is_identity(f) && !composite[f as usize]);
+        let irreducible_count = irreducible.clone().count();
         for f in irreducible.chain(0..m as u32) {
             if reached[f as usize] {
                 continue;
             }
+            checkpoint()?;
             let a = self.dom(f) as usize;
             // Morphisms reached so far have met the earlier members (the
             // queue is empty); they meet `f` here, later ones below.
@@ -541,7 +609,65 @@ impl ValidatedFinCat {
                 }
             }
         }
-        generators
+        // Pruning (see the documentation).
+        let mut budget = self.composable_pairs().saturating_add(m);
+        let mut i = irreducible_count;
+        while i < generators.len() {
+            let candidate = generators.remove(i);
+            match self.generates(&generators, &mut budget)? {
+                Some(true) => {}
+                Some(false) => {
+                    generators.insert(i, candidate);
+                    i += 1;
+                }
+                None => {
+                    generators.insert(i, candidate);
+                    break;
+                }
+            }
+        }
+        Ok(generators)
+    }
+
+    /// Whether `generators` generate every non-identity morphism, by a
+    /// closure under composing on the right; `None` once `budget`
+    /// compositions are spent (each composition is charged).
+    fn generates(&self, generators: &[u32], budget: &mut usize) -> Result<Option<bool>> {
+        let (o, m) = (self.objects, self.morphism_count());
+        let mut by_domain: Vec<Vec<u32>> = vec![Vec::new(); o];
+        for &g in generators {
+            by_domain[self.dom(g) as usize].push(g);
+        }
+        let mut reached = vec![false; m];
+        for &id in &self.identity {
+            reached[id as usize] = true;
+        }
+        let mut queue: Vec<u32> = Vec::new();
+        for &g in generators {
+            if !std::mem::replace(&mut reached[g as usize], true) {
+                queue.push(g);
+            }
+        }
+        let mut head = 0;
+        while head < queue.len() {
+            let e = queue[head];
+            head += 1;
+            let leaving = &by_domain[self.cod(e) as usize];
+            if *budget < leaving.len() {
+                return Ok(None);
+            }
+            *budget -= leaving.len();
+            if head % 1024 == 0 {
+                checkpoint()?;
+            }
+            for &s in leaving {
+                let x = self.compose(e, s);
+                if !std::mem::replace(&mut reached[x as usize], true) {
+                    queue.push(x);
+                }
+            }
+        }
+        Ok(Some(reached.iter().all(|&r| r)))
     }
 
     /// The category of a preorder on `0..n`: one morphism `a -> b` for each

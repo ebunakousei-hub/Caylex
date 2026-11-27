@@ -12,8 +12,8 @@ pub enum Error {
     CompletionLimit {
         rules: usize,
     },
-    /// Todd–Coxeter enumeration defined `Limits::max_elements` elements
-    /// without finishing (the result may be infinite).
+    /// Todd–Coxeter enumeration reached `Limits::max_elements` live
+    /// elements without finishing (the result may be infinite).
     EnumerationLimit {
         elements: usize,
     },
@@ -55,7 +55,10 @@ impl fmt::Display for Error {
                 write!(f, "Knuth-Bendix completion stopped at {rules} rules")
             }
             Self::EnumerationLimit { elements } => {
-                write!(f, "Todd-Coxeter enumeration stopped at {elements} elements")
+                write!(
+                    f,
+                    "Todd-Coxeter enumeration stopped at {elements} live elements"
+                )
             }
             Self::NotConfluent { word } => write!(f, "the overlap {word:?} is not joinable"),
             Self::Infinite => write!(f, "the category is infinite"),
@@ -85,8 +88,13 @@ impl From<caylex_cset::Error> for Error {
     }
 }
 impl From<caylex_fincat::Error> for Error {
+    /// Resource errors (time and memory limits) are the engine's whichever
+    /// layer met them.
     fn from(e: caylex_fincat::Error) -> Self {
-        Self::FinCat(e)
+        match e {
+            caylex_fincat::Error::Engine(e) => Self::Engine(e),
+            e => Self::FinCat(e),
+        }
     }
 }
 impl From<caylex_core::Error> for Error {
