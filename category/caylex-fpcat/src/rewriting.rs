@@ -21,6 +21,14 @@
 //! for `l₁ = x y`, `l₂ = y z` (`y` non-empty) the critical pair
 //! `(r₁ z, x r₂)` is queued, as the two rules and the length of `y`, and
 //! formed from their current right sides when it is taken from the queue.
+//! The overlaps are found through two tries of the live left sides, read
+//! forwards and backwards, which record the rules passing through each
+//! node: a proper suffix of the rule that begins other left sides is read
+//! down the first, a proper prefix that ends them down the second (reversed).
+//! This yields exactly the overlaps a comparison of every pair of rules
+//! would, queued in the same order (the unit tests check both against that
+//! comparison), at a cost of `O(ℓ²)` trie steps per rule plus one step per
+//! overlap found.
 //! A queued pair one of whose rules has been deleted meanwhile is dropped:
 //! completion only has to join the critical pairs of the rules that
 //! persist (the usual fairness condition; a deleted rule returned as an
@@ -56,6 +64,9 @@
 //! returned): every rule decreases in shortlex and keeps endpoints; every
 //! overlap and every inclusion of two left sides is joinable; and both
 //! sides of every equation of the presentation have equal normal forms.
+//! Overlaps and inclusions are enumerated through a trie of all left sides
+//! (built for the check, with no assumption on the rules), which finds
+//! the same triples as comparing every pair.
 //! By Newman's lemma a terminating, locally confluent system is confluent,
 //! so normal forms are unique; with the last condition, equal normal forms
 //! imply equality in the presented category. Every rule is a consequence of
@@ -70,7 +81,7 @@
 //! codomain of its last letter), so the states are those nodes and the
 //! pairs `(root, a)`. The graph of the states reachable from every object,
 //! with its strongly connected components, is built once and shared by all
-//! queries. `|C(a, b)|` is the number of walks from `(root, a)` to states at
+//! queries; the nonzero sizes out of each object are kept once computed. `|C(a, b)|` is the number of walks from `(root, a)` to states at
 //! `b`: infinite iff one of them passes through a cycle, and otherwise
 //! counted on the acyclic graph of strongly connected components.
 use crate::Limits;
@@ -224,6 +235,115 @@ enum Pending {
     },
 }
 
+/// A trie of words (left sides, read forwards or backwards) over `letters`
+/// letters, recording at each node the rules whose word passes through it
+/// (has the node's word as a prefix) and those whose word ends there. It
+/// finds, for a word `σ`, every rule whose word starts with `σ` by one
+/// walk along `σ`. Entries of deleted rules are dropped lazily by the
+/// owner (see [`Completion::compact_tries`]).
+#[derive(Clone)]
+struct WordIndex {
+    letters: usize,
+    /// The child of node `u` by letter `a` at `u * letters + a`, or `NONE`;
+    /// node 0 is the root.
+    child: Vec<u32>,
+    through: Vec<Vec<u32>>,
+    ending: Vec<Vec<u32>>,
+}
+impl WordIndex {
+    fn new(letters: usize) -> Self {
+        Self {
+            letters,
+            child: vec![NONE; letters],
+            through: vec![Vec::new()],
+            ending: vec![Vec::new()],
+        }
+    }
+    /// Adds rule `serial` with the given word; `None` if node numbers
+    /// would reach the `NONE` sentinel.
+    fn insert(&mut self, word: impl Iterator<Item = u32>, serial: u32) -> Option<usize> {
+        let mut node = 0usize;
+        for a in word {
+            let slot = node * self.letters + a as usize;
+            if self.child[slot] == NONE {
+                let next = u32::try_from(self.through.len())
+                    .ok()
+                    .filter(|&u| u != NONE)?;
+                self.child[slot] = next;
+                self.through.push(Vec::new());
+                self.ending.push(Vec::new());
+                self.child.extend(std::iter::repeat_n(NONE, self.letters));
+            }
+            node = self.child[slot] as usize;
+            self.through[node].push(serial);
+        }
+        self.ending[node].push(serial);
+        Some(node)
+    }
+    /// The node reached by reading `word` from the root, if any.
+    fn find(&self, word: impl Iterator<Item = u32>) -> Option<usize> {
+        let mut node = 0usize;
+        for a in word {
+            match self.child[node * self.letters + a as usize] {
+                NONE => return None,
+                next => node = next as usize,
+            }
+        }
+        Some(node)
+    }
+}
+
+/// Every proper overlap `(i, j, k)` among `rules`: the last `k` letters of
+/// `rules[i].lhs` are the first `k` of `rules[j].lhs`, with `0 < k <
+/// |lhs_i|, |lhs_j|` (`i = j` included). For each `i` and `k` the suffix is
+/// looked up in a trie of the left sides (`O(Σ_i |lhs_i|²)` walks plus one
+/// step per overlap found), instead of comparing every pair of rules. In
+/// increasing `(i, j, k)`.
+fn proper_overlaps(index: &WordIndex, rules: &[Rule]) -> Vec<(u32, u32, usize)> {
+    let mut out = Vec::new();
+    for (i, a) in rules.iter().enumerate() {
+        let n = a.lhs.len();
+        for k in 1..n {
+            if let Some(node) = index.find(a.lhs[n - k..].iter().copied()) {
+                for &j in &index.through[node] {
+                    if rules[j as usize].lhs.len() > k {
+                        out.push((i as u32, j, k));
+                    }
+                }
+            }
+        }
+    }
+    out.sort_unstable();
+    out
+}
+
+/// Every inclusion `(i, j, at)` among `rules`: `rules[j].lhs` occurs in
+/// `rules[i].lhs` at position `at`, for `i ≠ j`. For each `i` and `at` one
+/// walk down a trie of the left sides along `lhs_i[at..]`. In increasing
+/// `(i, j, at)`.
+fn inclusions(index: &WordIndex, rules: &[Rule]) -> Vec<(u32, u32, usize)> {
+    let mut out = Vec::new();
+    for (i, a) in rules.iter().enumerate() {
+        for at in 0..a.lhs.len() {
+            let mut node = 0usize;
+            for &x in &a.lhs[at..] {
+                match index.child[node * index.letters + x as usize] {
+                    NONE => break,
+                    next => node = next as usize,
+                }
+                out.extend(
+                    index.ending[node]
+                        .iter()
+                        .filter(|&&j| j as usize != i)
+                        .map(|&j| (i as u32, j, at)),
+                );
+            }
+        }
+    }
+    out.sort_unstable();
+    out
+}
+
 /// The rules of a completion in progress, by order of creation (`None`
 /// once deleted), with the trie of the reversed left sides of the live
 /// ones (see the module documentation).
@@ -249,6 +369,12 @@ struct Completion {
     /// Trie steps since the last change of the rules.
     steps: usize,
     scratch: Scratch,
+    /// The left sides read forwards and backwards, for overlaps (their
+    /// entries of deleted rules are dropped by [`Self::compact_tries`]).
+    forwards: WordIndex,
+    backwards: WordIndex,
+    /// Entries of deleted rules still in `forwards` and `backwards`.
+    stale: usize,
 }
 
 impl Completion {
@@ -264,6 +390,9 @@ impl Completion {
             automaton: None,
             steps: 0,
             scratch: Scratch::default(),
+            forwards: WordIndex::new(letters),
+            backwards: WordIndex::new(letters),
+            stale: 0,
         }
     }
     fn changed(&mut self) {
@@ -287,6 +416,17 @@ impl Completion {
         }
         self.rule_at[node] = serial;
         self.node_of.push(node);
+        let tag = u32::try_from(serial)
+            .ok()
+            .filter(|&t| t != NONE)
+            .ok_or(Error::CompletionLimit { rules: self.live })?;
+        let full = || Error::CompletionLimit { rules: self.live };
+        self.forwards
+            .insert(rule.lhs.iter().copied(), tag)
+            .ok_or_else(full)?;
+        self.backwards
+            .insert(rule.lhs.iter().rev().copied(), tag)
+            .ok_or_else(full)?;
         self.live += 1;
         self.live_letters += rule.lhs.len();
         self.rules.push(Some(rule));
@@ -299,7 +439,70 @@ impl Completion {
         self.live -= 1;
         self.live_letters -= rule.lhs.len();
         self.changed();
+        self.stale += 2 * (rule.lhs.len() + 1);
+        if self.stale > 2 * (self.live_letters + self.live) + 64 {
+            self.compact_tries();
+        }
         rule
+    }
+    /// Drops the entries of deleted rules from the overlap tries; called
+    /// once they outnumber the live ones, so it costs O(1) per entry
+    /// amortized.
+    fn compact_tries(&mut self) {
+        let rules = &self.rules;
+        for index in [&mut self.forwards, &mut self.backwards] {
+            for list in index.through.iter_mut().chain(index.ending.iter_mut()) {
+                list.retain(|&j| rules[j as usize].is_some());
+            }
+        }
+        self.stale = 0;
+    }
+    /// The critical pairs of live rule `t` with every live rule `j ≤ t`, in
+    /// the order of the naive scan (by `j`; for each `j`, first `t` before
+    /// `j` by increasing overlap, then `j` before `t`), found through the
+    /// tries: a suffix of `lhs_t` that begins some left side is read down
+    /// `forwards`; a prefix of `lhs_t` that ends some left side is read,
+    /// reversed, down `backwards`.
+    fn overlaps_of(&self, t: usize, pending: &mut VecDeque<Pending>) {
+        let a = self.rules[t].as_ref().expect("a live rule");
+        let n = a.lhs.len();
+        let live_and_longer = |j: u32, k: usize| {
+            self.rules[j as usize]
+                .as_ref()
+                .is_some_and(|b| b.lhs.len() > k)
+        };
+        // (j, direction, k): direction 0 is `t` before `j`, 1 is `j`
+        // before `t`.
+        let mut found: Vec<(u32, u8, usize)> = Vec::new();
+        for k in 1..n {
+            if let Some(node) = self.forwards.find(a.lhs[n - k..].iter().copied()) {
+                for &j in &self.forwards.through[node] {
+                    if j as usize <= t && live_and_longer(j, k) {
+                        found.push((j, 0, k));
+                    }
+                }
+            }
+            if let Some(node) = self.backwards.find(a.lhs[..k].iter().rev().copied()) {
+                for &j in &self.backwards.through[node] {
+                    if (j as usize) < t && live_and_longer(j, k) {
+                        found.push((j, 1, k));
+                    }
+                }
+            }
+        }
+        found.sort_unstable();
+        for (j, direction, k) in found {
+            let (first, second) = if direction == 0 {
+                (t, j as usize)
+            } else {
+                (j as usize, t)
+            };
+            pending.push_back(Pending::Overlap {
+                first,
+                second,
+                overlap: k,
+            });
+        }
     }
     /// The normal form of `word` for the live rules, into `out`.
     ///
@@ -396,12 +599,12 @@ impl WalkGraph {
         let mut head = 0;
         while head < object.len() {
             let (u, at) = (node[head], object[head]);
-            for &g in p.leaving(at) {
+            for &g in p.leaving_of(at) {
                 let next = automaton.step(u, g);
                 if automaton.matched[next as usize] != NONE {
                     continue;
                 }
-                let c = p.cod(g);
+                let c = p.cod_of(g);
                 let key = if next == ROOT {
                     nodes + c as usize
                 } else {
@@ -476,40 +679,78 @@ impl WalkGraph {
             self.index[node as usize]
         }
     }
-    /// The number of walks from `(root, a)` to each state (`None`:
-    /// infinitely many).
-    fn counts(&self, a: u32) -> Vec<Option<GroupOrder>> {
-        let mut count = vec![Some(GroupOrder::zero()); self.object.len()];
-        count[a as usize] = Some(GroupOrder::one());
-        let nonzero = |x: &Option<GroupOrder>| x.as_ref().is_none_or(|x| !x.is_zero());
+    /// The nonzero `|C(a, b)|`, as `(b, size)` in increasing `b`: the
+    /// number of walks from `(root, a)` to the states at `b`. Components
+    /// are visited in topological order (their numbering); one whose
+    /// states have no walk from `(root, a)` is skipped (the graph is
+    /// shared by all roots), a cyclic one that is reached makes its states,
+    /// and everything after them, infinite. Counts are kept without
+    /// allocating for states and objects with none, and each count is
+    /// cloned once per state, so the cost is one pass over the components
+    /// plus the arithmetic on the reached part.
+    fn hom_sizes(&self, a: u32, objects: usize) -> Vec<(u32, HomSize)> {
+        enum Count {
+            Zero,
+            Finite(GroupOrder),
+            Infinite,
+        }
+        let states = self.object.len();
+        let mut count: Vec<Count> = (0..states).map(|_| Count::Zero).collect();
+        count[a as usize] = Count::Finite(GroupOrder::one());
         for (c, &cyclic) in self.cyclic.iter().enumerate() {
             let members = &self.members[self.component_start[c]..self.component_start[c + 1]];
-            // Components are visited in topological order, so a member's
-            // count is final here. The graph is shared by all roots: a
-            // component not reached from `a` has count zero and is skipped
-            // (a cycle there makes no hom-set out of `a` infinite).
-            if !members.iter().any(|&v| nonzero(&count[v as usize])) {
+            // A component's counts are final here (topological order).
+            if members
+                .iter()
+                .all(|&v| matches!(count[v as usize], Count::Zero))
+            {
                 continue;
             }
             if cyclic {
                 for &v in members {
-                    count[v as usize] = None;
+                    count[v as usize] = Count::Infinite;
                 }
             }
             for &v in members {
-                let y = count[v as usize].clone();
+                // The count of `v`, cloned once (`None`: infinite).
+                let value = match &count[v as usize] {
+                    Count::Infinite => None,
+                    Count::Finite(y) => Some(y.clone()),
+                    Count::Zero => continue,
+                };
                 for &w in self.edges(v) {
-                    if self.component_of[w as usize] == c as u32 {
+                    if self.component_of[w as usize] as usize == c {
                         continue;
                     }
-                    match (&mut count[w as usize], &y) {
-                        (Some(x), Some(y)) => x.add_order(y),
-                        (slot, _) => *slot = None,
+                    let slot = &mut count[w as usize];
+                    match (&mut *slot, &value) {
+                        (Count::Infinite, _) => {}
+                        (_, None) => *slot = Count::Infinite,
+                        (Count::Finite(x), Some(y)) => x.add_order(y),
+                        (Count::Zero, Some(y)) => *slot = Count::Finite(y.clone()),
                     }
                 }
             }
         }
-        count
+        let mut total: Vec<Count> = (0..objects).map(|_| Count::Zero).collect();
+        for (v, n) in count.into_iter().enumerate() {
+            let slot = &mut total[self.object[v] as usize];
+            match (&mut *slot, n) {
+                (_, Count::Zero) | (Count::Infinite, _) => {}
+                (_, Count::Infinite) => *slot = Count::Infinite,
+                (Count::Finite(x), Count::Finite(y)) => x.add_order(&y),
+                (Count::Zero, n) => *slot = n,
+            }
+        }
+        total
+            .into_iter()
+            .enumerate()
+            .filter_map(|(b, n)| match n {
+                Count::Zero => None,
+                Count::Finite(x) => Some((b as u32, HomSize::Finite(x))),
+                Count::Infinite => Some((b as u32, HomSize::Infinite)),
+            })
+            .collect()
     }
     /// The length of a shortest walk from each state to a state at `b`, or
     /// `NONE` if there is none.
@@ -534,88 +775,6 @@ impl WalkGraph {
             }
         }
         distance
-    }
-}
-
-/// Composites `f ; h` along a spanning tree of the morphisms out of each
-/// object: `f ; h = (f ; parent(h)) · last(h)`, and `f ; id = f` at the
-/// root. The values for the current `f` are memoized; a value missing from
-/// the memo is computed up the tree (filling the memo on the way back), so
-/// the result never depends on the order of the calls, and when the calls
-/// come row by row, as `ValidatedFinCat::from_fn` makes them, each costs
-/// O(1) amortized instead of the length of a word of `h`. A resource
-/// checkpoint is taken at each new row; once one fails, every composite is
-/// `None` and the failure is kept for [`RowMemo::finish`].
-pub(crate) struct RowMemo {
-    current: u32,
-    epoch: u32,
-    stamp: Vec<u32>,
-    value: Vec<u32>,
-    chain: Vec<u32>,
-    interrupted: Option<caylex_core::Error>,
-}
-impl RowMemo {
-    pub(crate) fn new(morphisms: usize) -> Self {
-        Self {
-            current: NONE,
-            epoch: 0,
-            stamp: vec![0; morphisms],
-            value: vec![0; morphisms],
-            chain: Vec::new(),
-            interrupted: None,
-        }
-    }
-    /// The result of `from_fn` run with this memo: a failed checkpoint
-    /// takes precedence over the error it caused.
-    pub(crate) fn finish<T>(self, result: caylex_fincat::Result<T>) -> Result<T> {
-        match self.interrupted {
-            Some(e) => Err(e.into()),
-            None => Ok(result?),
-        }
-    }
-    /// `f ; h`, given the tree (`parent[h]` is `NONE` at an identity) and
-    /// `step(x, y) = x · last(y)`; `None` if a step fails.
-    pub(crate) fn compose(
-        &mut self,
-        f: u32,
-        h: u32,
-        parent: &[u32],
-        mut step: impl FnMut(u32, u32) -> Option<u32>,
-    ) -> Option<u32> {
-        if self.interrupted.is_some() {
-            return None;
-        }
-        if f != self.current {
-            if let Err(e) = checkpoint() {
-                self.interrupted = Some(e);
-                return None;
-            }
-            self.current = f;
-            if self.epoch == u32::MAX {
-                self.stamp.fill(0);
-                self.epoch = 0;
-            }
-            self.epoch += 1;
-        }
-        self.chain.clear();
-        let mut x = h;
-        let mut value = loop {
-            if self.stamp[x as usize] == self.epoch {
-                break self.value[x as usize];
-            }
-            let up = parent[x as usize];
-            if up == NONE {
-                break f;
-            }
-            self.chain.push(x);
-            x = up;
-        };
-        while let Some(y) = self.chain.pop() {
-            value = step(value, y)?;
-            self.stamp[y as usize] = self.epoch;
-            self.value[y as usize] = value;
-        }
-        Some(value)
     }
 }
 
@@ -653,7 +812,7 @@ impl WordTrie {
         self.last.push(last);
         self.row.push(self.act.len());
         self.act
-            .extend(std::iter::repeat_n(NONE, p.leaving(cod).len()));
+            .extend(std::iter::repeat_n(NONE, p.leaving_of(cod).len()));
         Ok(f)
     }
     /// The word of `f`, into `out`.
@@ -668,6 +827,10 @@ impl WordTrie {
     }
 }
 
+/// The nonzero hom-set sizes out of one object, as `(object, size)` in
+/// increasing object.
+type SparseSizes = Vec<(u32, HomSize)>;
+
 /// A confluent, terminating rewriting system for a presentation, checked
 /// by [`Rewriting::verify`].
 #[derive(Clone)]
@@ -677,6 +840,9 @@ pub struct Rewriting {
     automaton: Automaton,
     /// Built on first use by the hom-set queries.
     graph: OnceLock<WalkGraph>,
+    /// The nonzero `|C(a, b)|` for each object `a`, as `(b, size)` in
+    /// increasing `b`, computed on first use.
+    hom_sizes: OnceLock<Vec<OnceLock<SparseSizes>>>,
 }
 
 impl fmt::Debug for Rewriting {
@@ -791,18 +957,11 @@ impl Rewriting {
             while c.rules.get(processed).is_some_and(Option::is_none) {
                 processed += 1;
             }
-            let Some(Some(a)) = c.rules.get(processed) else {
+            if c.rules.get(processed).is_none() {
                 break;
-            };
-            let t = processed;
-            for (j, b) in c.rules[..=t].iter().enumerate() {
-                if let Some(b) = b {
-                    overlaps((t, a), (j, b), &mut pending);
-                    if j != t {
-                        overlaps((j, b), (t, a), &mut pending);
-                    }
-                }
             }
+            let t = processed;
+            c.overlaps_of(t, &mut pending);
             processed = t + 1;
         }
         let rules: Vec<Rule> = c.rules.into_iter().flatten().collect();
@@ -815,6 +974,7 @@ impl Rewriting {
             presentation,
             rules,
             graph: OnceLock::new(),
+            hom_sizes: OnceLock::new(),
         };
         system.verify()?;
         Ok(system)
@@ -874,46 +1034,55 @@ impl Rewriting {
                 return Err(Error::CertificateRejected("a rule"));
             }
         }
+        // Overlaps and inclusions are found through a trie of the left
+        // sides (`proper_overlaps`, `inclusions`), which yields exactly the
+        // triples a scan of every pair of rules would, without the scan.
+        let mut index = WordIndex::new(self.automaton.letters);
+        for (i, rule) in self.rules.iter().enumerate() {
+            let tag = u32::try_from(i)
+                .ok()
+                .filter(|&t| t != NONE)
+                .ok_or(Error::CertificateRejected("too many rules"))?;
+            index
+                .insert(rule.lhs.iter().copied(), tag)
+                .ok_or(Error::CertificateRejected("too many rules"))?;
+        }
         let mut scratch = Scratch::default();
         let (mut w1, mut w2, mut n1, mut n2) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        for (i, a) in self.rules.iter().enumerate() {
-            checkpoint()?;
-            for (j, b) in self.rules.iter().enumerate() {
-                // Proper overlaps: a = x y, b = y z.
-                for k in 1..a.lhs.len().min(b.lhs.len()) {
-                    if a.lhs[a.lhs.len() - k..] == b.lhs[..k] {
-                        w1.clear();
-                        w1.extend_from_slice(&a.rhs);
-                        w1.extend_from_slice(&b.lhs[k..]);
-                        w2.clear();
-                        w2.extend_from_slice(&a.lhs[..a.lhs.len() - k]);
-                        w2.extend_from_slice(&b.rhs);
-                        if !self.joinable(&w1, &w2, &mut scratch, (&mut n1, &mut n2)) {
-                            let mut word = a.lhs.clone();
-                            word.extend_from_slice(&b.lhs[k..]);
-                            return Err(Error::NotConfluent { word });
-                        }
-                    }
-                }
-                // Inclusions: a = x b z. A system from `complete` is
-                // interreduced, so there are none; they are still checked,
-                // since the certificate must not assume what it is there to
-                // establish.
-                if i != j && b.lhs.len() <= a.lhs.len() {
-                    for at in 0..=a.lhs.len() - b.lhs.len() {
-                        if a.lhs[at..at + b.lhs.len()] == b.lhs[..] {
-                            w2.clear();
-                            w2.extend_from_slice(&a.lhs[..at]);
-                            w2.extend_from_slice(&b.rhs);
-                            w2.extend_from_slice(&a.lhs[at + b.lhs.len()..]);
-                            if !self.joinable(&a.rhs, &w2, &mut scratch, (&mut n1, &mut n2)) {
-                                return Err(Error::NotConfluent {
-                                    word: a.lhs.clone(),
-                                });
-                            }
-                        }
-                    }
-                }
+        // Proper overlaps: a = x y, b = y z.
+        for (step, (i, j, k)) in proper_overlaps(&index, &self.rules).into_iter().enumerate() {
+            if step % 1024 == 0 {
+                checkpoint()?;
+            }
+            let (a, b) = (&self.rules[i as usize], &self.rules[j as usize]);
+            w1.clear();
+            w1.extend_from_slice(&a.rhs);
+            w1.extend_from_slice(&b.lhs[k..]);
+            w2.clear();
+            w2.extend_from_slice(&a.lhs[..a.lhs.len() - k]);
+            w2.extend_from_slice(&b.rhs);
+            if !self.joinable(&w1, &w2, &mut scratch, (&mut n1, &mut n2)) {
+                let mut word = a.lhs.clone();
+                word.extend_from_slice(&b.lhs[k..]);
+                return Err(Error::NotConfluent { word });
+            }
+        }
+        // Inclusions: a = x b z. A system from `complete` is interreduced,
+        // so there are none; they are still checked, since the certificate
+        // must not assume what it is there to establish.
+        for (step, (i, j, at)) in inclusions(&index, &self.rules).into_iter().enumerate() {
+            if step % 1024 == 0 {
+                checkpoint()?;
+            }
+            let (a, b) = (&self.rules[i as usize], &self.rules[j as usize]);
+            w2.clear();
+            w2.extend_from_slice(&a.lhs[..at]);
+            w2.extend_from_slice(&b.rhs);
+            w2.extend_from_slice(&a.lhs[at + b.lhs.len()..]);
+            if !self.joinable(&a.rhs, &w2, &mut scratch, (&mut n1, &mut n2)) {
+                return Err(Error::NotConfluent {
+                    word: a.lhs.clone(),
+                });
             }
         }
         for (_, l, r) in p.equations() {
@@ -937,31 +1106,39 @@ impl Rewriting {
     }
 
     /// `|C(a, b)|`, or [`Error::InvalidPath`] if `a` or `b` is not an
-    /// object. To ask for every `b`, [`Self::hom_sizes`] answers at once.
+    /// object. The nonzero sizes out of `a` are computed once (see
+    /// [`Self::hom_sizes`]) and kept, so a later query from `a` is a binary
+    /// search.
     pub fn hom_size(&self, a: u32, b: u32) -> Result<HomSize> {
         self.check_object(b)?;
-        Ok(self.hom_sizes(a)?.swap_remove(b as usize))
+        let sizes = self.sizes_from(a)?;
+        Ok(match sizes.binary_search_by_key(&b, |&(c, _)| c) {
+            Ok(i) => sizes[i].1.clone(),
+            Err(_) => HomSize::Finite(GroupOrder::zero()),
+        })
     }
     /// `|C(a, b)|` for every object `b`, from one count of the irreducible
     /// walks out of `a` on the shared walk graph (a state reached through a
     /// cycle is reached by infinitely many words, of pairwise different
     /// lengths; the others by the number counted along the acyclic part),
-    /// or [`Error::InvalidPath`] if `a` is not an object.
+    /// or [`Error::InvalidPath`] if `a` is not an object. The nonzero sizes
+    /// are kept for later queries from `a`.
     pub fn hom_sizes(&self, a: u32) -> Result<Vec<HomSize>> {
-        self.check_object(a)?;
-        let graph = self.graph();
-        let count = graph.counts(a);
-        let mut sizes = vec![HomSize::Finite(GroupOrder::zero()); self.presentation.object_count()];
-        for (&object, x) in graph.object.iter().zip(&count) {
-            let size = &mut sizes[object as usize];
-            match (&mut *size, x) {
-                (HomSize::Finite(total), Some(x)) => total.add_order(x),
-                (_, None) => *size = HomSize::Infinite,
-                (HomSize::Infinite, Some(_)) => {}
-            }
+        let mut out = vec![HomSize::Finite(GroupOrder::zero()); self.presentation.object_count()];
+        for (b, size) in self.sizes_from(a)? {
+            out[*b as usize] = size.clone();
         }
-        Ok(sizes)
+        Ok(out)
     }
+    fn sizes_from(&self, a: u32) -> Result<&[(u32, HomSize)]> {
+        self.check_object(a)?;
+        let objects = self.presentation.object_count();
+        let cache = self
+            .hom_sizes
+            .get_or_init(|| (0..objects).map(|_| OnceLock::new()).collect());
+        Ok(cache[a as usize].get_or_init(|| self.graph().hom_sizes(a, objects)))
+    }
+
     /// Whether every hom-set is finite: the walk graph, which holds the
     /// states reachable from every object, has no cycle.
     #[must_use]
@@ -1014,12 +1191,12 @@ impl Rewriting {
             let end = node.len();
             for w in level {
                 checkpoint()?;
-                for &g in p.leaving(graph.object[state[w] as usize]) {
+                for &g in p.leaving_of(graph.object[state[w] as usize]) {
                     let next = self.automaton.step(node[w], g);
                     if self.automaton.matched[next as usize] != NONE {
                         continue;
                     }
-                    let s = graph.state(next, p.cod(g));
+                    let s = graph.state(next, p.cod_of(g));
                     if fits(length + 1, s) {
                         node.push(next);
                         state.push(s);
@@ -1059,9 +1236,9 @@ impl Rewriting {
     /// otherwise it is reduced once and its normal form, an irreducible word
     /// from the same object, is followed down the trie. Composition: the
     /// morphism of a word is the composite of its letters, so
-    /// `f ; h = (f ; parent(h)) · last(h)`, memoized row by row (a value
-    /// missing from the memo is computed up the trie, so the result does not
-    /// depend on the order in which `from_fn` asks).
+    /// `f ; h = (f ; parent(h)) · last(h)`, and a row of the table is filled
+    /// in one pass by `ValidatedFinCat::from_rows` (the parent of a word
+    /// comes before it in the row).
     pub fn to_fincat(&self, limit: usize) -> Result<(ValidatedFinCat, Vec<Path>)> {
         if !self.is_finite() {
             return Err(Error::Infinite);
@@ -1069,7 +1246,7 @@ impl Rewriting {
         let p = &self.presentation;
         let mut slot = vec![0usize; p.generator_count()];
         for a in 0..p.object_count() as u32 {
-            for (i, &g) in p.leaving(a).iter().enumerate() {
+            for (i, &g) in p.leaving_of(a).iter().enumerate() {
                 slot[g as usize] = i;
             }
         }
@@ -1089,7 +1266,7 @@ impl Rewriting {
             // next generator position).
             let mut stack: Vec<(u32, u32, usize)> = vec![(id, ROOT, 0)];
             while let Some(&mut (f, node, ref mut position)) = stack.last_mut() {
-                let leaving = p.leaving(trie.cod[f as usize]);
+                let leaving = p.leaving_of(trie.cod[f as usize]);
                 if *position == leaving.len() {
                     stack.pop();
                     continue;
@@ -1101,7 +1278,7 @@ impl Rewriting {
                     continue;
                 }
                 checkpoint()?;
-                let h = trie.push(p, (a, p.cod(g)), (f, g), limit)?;
+                let h = trie.push(p, (a, p.cod_of(g)), (f, g), limit)?;
                 trie.act[trie.row[f as usize] + slot[g as usize]] = h;
                 stack.push((h, next, 0));
             }
@@ -1110,7 +1287,7 @@ impl Rewriting {
         let mut scratch = Scratch::default();
         let (mut word, mut normal) = (Vec::new(), Vec::new());
         for f in 0..trie.dom.len() {
-            let leaving = p.leaving(trie.cod[f]);
+            let leaving = p.leaving_of(trie.cod[f]);
             let row = trie.row[f];
             if trie.act[row..row + leaving.len()]
                 .iter()
@@ -1153,30 +1330,25 @@ impl Rewriting {
             row,
             act,
         } = trie;
-        let mut memo = RowMemo::new(dom.len());
-        let category = ValidatedFinCat::from_fn(p.object_count(), dom, cod, identity, |f, h| {
-            memo.compose(f, h, &parent, |x, y| {
-                let g = last[y as usize];
-                act.get(row[x as usize] + slot[g as usize])
-                    .copied()
-                    .filter(|&z| z != NONE)
-            })
-        });
-        Ok((memo.finish(category)?, paths))
-    }
-}
-
-/// The critical pairs of the proper overlaps of rule `a` followed by rule
-/// `b` (each with its order of creation).
-fn overlaps((i, a): (usize, &Rule), (j, b): (usize, &Rule), pending: &mut VecDeque<Pending>) {
-    for k in 1..a.lhs.len().min(b.lhs.len()) {
-        if a.lhs[a.lhs.len() - k..] == b.lhs[..k] {
-            pending.push_back(Pending::Overlap {
-                first: i,
-                second: j,
-                overlap: k,
-            });
-        }
+        // The words from `b` are numbered consecutively, depth-first, so a
+        // row (indexed like `leaving(b)`, increasing) has each word's parent
+        // before it, and the identity first.
+        let category =
+            ValidatedFinCat::from_rows(p.object_count(), dom, cod, identity, |f, leaving, out| {
+                let first = leaving[0];
+                for (i, &h) in leaving.iter().enumerate() {
+                    out[i] = match parent[h as usize] {
+                        NONE => f,
+                        up => {
+                            let x = out[(up - first) as usize];
+                            let g = last[h as usize];
+                            act[row[x as usize] + slot[g as usize]]
+                        }
+                    };
+                }
+                Ok(())
+            })?;
+        Ok((category, paths))
     }
 }
 
@@ -1236,4 +1408,142 @@ fn strongly_connected(start: &[usize], target: &[u32]) -> Vec<Vec<u32>> {
         }
     }
     components
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Rng(u64);
+    impl Rng {
+        fn below(&mut self, n: usize) -> usize {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            ((self.0 >> 33) % n as u64) as usize
+        }
+    }
+    fn random_rules(rng: &mut Rng, letters: usize, count: usize) -> Vec<Rule> {
+        (0..count)
+            .map(|_| {
+                let length = 1 + rng.below(5);
+                Rule {
+                    start: 0,
+                    lhs: (0..length).map(|_| rng.below(letters) as u32).collect(),
+                    rhs: Vec::new(),
+                }
+            })
+            .collect()
+    }
+    /// The scan of every pair of rules that the tries replace.
+    fn naive_overlaps(rules: &[Rule]) -> Vec<(u32, u32, usize)> {
+        let mut out = Vec::new();
+        for (i, a) in rules.iter().enumerate() {
+            for (j, b) in rules.iter().enumerate() {
+                for k in 1..a.lhs.len().min(b.lhs.len()) {
+                    if a.lhs[a.lhs.len() - k..] == b.lhs[..k] {
+                        out.push((i as u32, j as u32, k));
+                    }
+                }
+            }
+        }
+        out
+    }
+    fn naive_inclusions(rules: &[Rule]) -> Vec<(u32, u32, usize)> {
+        let mut out = Vec::new();
+        for (i, a) in rules.iter().enumerate() {
+            for (j, b) in rules.iter().enumerate() {
+                if i != j && b.lhs.len() <= a.lhs.len() {
+                    for at in 0..=a.lhs.len() - b.lhs.len() {
+                        if a.lhs[at..at + b.lhs.len()] == b.lhs[..] {
+                            out.push((i as u32, j as u32, at));
+                        }
+                    }
+                }
+            }
+        }
+        out.sort_unstable();
+        out
+    }
+
+    /// The trie finds exactly the overlaps and inclusions of the scan of
+    /// every pair (repeated left sides included).
+    #[test]
+    fn overlap_index_matches_the_scan() {
+        let mut rng = Rng(9);
+        for _ in 0..300 {
+            let letters = 1 + rng.below(3);
+            let count = rng.below(12);
+            let rules = random_rules(&mut rng, letters, count);
+            let mut index = WordIndex::new(letters);
+            for (i, rule) in rules.iter().enumerate() {
+                index.insert(rule.lhs.iter().copied(), i as u32).unwrap();
+            }
+            assert_eq!(proper_overlaps(&index, &rules), naive_overlaps(&rules));
+            assert_eq!(inclusions(&index, &rules), naive_inclusions(&rules));
+        }
+    }
+
+    /// After random insertions and deletions, the critical pairs queued for
+    /// a rule are those of the scan, in its order.
+    #[test]
+    fn completion_overlaps_match_the_scan() {
+        let mut rng = Rng(21);
+        for _ in 0..200 {
+            let letters = 1 + rng.below(3);
+            let mut c = Completion::new(letters);
+            let count = 3 + rng.below(15);
+            for rule in random_rules(&mut rng, letters, count) {
+                c.insert(rule).unwrap();
+                if rng.below(3) == 0 {
+                    let live: Vec<usize> = (0..c.rules.len())
+                        .filter(|&s| c.rules[s].is_some())
+                        .collect();
+                    c.delete(live[rng.below(live.len())]);
+                }
+            }
+            for t in 0..c.rules.len() {
+                let Some(a) = &c.rules[t] else { continue };
+                let mut expected = VecDeque::new();
+                for (j, b) in c.rules[..=t].iter().enumerate() {
+                    if let Some(b) = b {
+                        overlaps((t, a), (j, b), &mut expected);
+                        if j != t {
+                            overlaps((j, b), (t, a), &mut expected);
+                        }
+                    }
+                }
+                let mut queued = VecDeque::new();
+                c.overlaps_of(t, &mut queued);
+                let key = |p: &Pending| match p {
+                    Pending::Overlap {
+                        first,
+                        second,
+                        overlap,
+                    } => (*first, *second, *overlap),
+                    Pending::Equation(..) => unreachable!(),
+                };
+                let (queued, expected): (Vec<_>, Vec<_>) = (
+                    queued.iter().map(key).collect(),
+                    expected.iter().map(key).collect(),
+                );
+                assert_eq!(queued, expected);
+            }
+        }
+    }
+
+    /// The critical pairs of the proper overlaps of rule `a` followed by rule
+    /// `b` (each with its order of creation).
+    fn overlaps((i, a): (usize, &Rule), (j, b): (usize, &Rule), pending: &mut VecDeque<Pending>) {
+        for k in 1..a.lhs.len().min(b.lhs.len()) {
+            if a.lhs[a.lhs.len() - k..] == b.lhs[..k] {
+                pending.push_back(Pending::Overlap {
+                    first: i,
+                    second: j,
+                    overlap: k,
+                });
+            }
+        }
+    }
 }

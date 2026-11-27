@@ -88,8 +88,13 @@ impl From<caylex_cset::Error> for Error {
     }
 }
 impl From<caylex_fincat::Error> for Error {
+    /// Resource errors (time and memory limits) are the engine's whichever
+    /// layer met them.
     fn from(e: caylex_fincat::Error) -> Self {
-        Self::FinCat(e)
+        match e {
+            caylex_fincat::Error::Engine(e) => Self::Engine(e),
+            e => Self::FinCat(e),
+        }
     }
 }
 impl From<caylex_core::Error> for Error {

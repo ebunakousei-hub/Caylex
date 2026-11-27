@@ -278,7 +278,10 @@ impl Finite {
     fn cset(&self, y: &Copresheaf) -> ValidatedCSet {
         let p = self.rewriting.presentation();
         let maps = (0..p.generator_count() as u32)
-            .map(|g| y.map(self.index(&p.path(p.dom(g), &[g]).unwrap())).to_vec())
+            .map(|g| {
+                y.map(self.index(&p.path(p.dom(g).unwrap(), &[g]).unwrap()))
+                    .to_vec()
+            })
             .collect();
         ValidatedCSet::new(
             Arc::clone(p.schema()),
@@ -325,10 +328,11 @@ fn is_universal(
 ) -> bool {
     let (c, d) = (f.source(), f.target());
     let natural = (0..c.generator_count() as u32).all(|g| {
-        let image = f.apply(&c.path(c.dom(g), &[g]).unwrap()).unwrap();
+        let image = f.apply(&c.path(c.dom(g).unwrap(), &[g]).unwrap()).unwrap();
         let map = x.map(c.schema().morphism_id(g as usize).unwrap());
         map.iter().enumerate().all(|(e, &y)| {
-            sigma.follow(&image, unit[c.dom(g) as usize][e]) == unit[c.cod(g) as usize][y as usize]
+            sigma.follow(&image, unit[c.dom(g).unwrap() as usize][e])
+                == unit[c.cod(g).unwrap() as usize][y as usize]
         })
     });
     let mut reached: Vec<Vec<bool>> = (0..d.object_count())
@@ -345,9 +349,9 @@ fn is_universal(
         if std::mem::replace(&mut reached[b][e as usize], true) {
             continue;
         }
-        for &g in d.leaving(b as u32) {
+        for &g in d.leaving(b as u32).unwrap() {
             let next = sigma.map(d.schema().morphism_id(g as usize).unwrap())[e as usize];
-            stack.push((d.cod(g) as usize, next));
+            stack.push((d.cod(g).unwrap() as usize, next));
         }
     }
     natural && reached.iter().flatten().all(|&r| r)
@@ -428,7 +432,10 @@ fn migration_agrees_with_the_finite_formulas() {
                     .collect();
                 let maps: Vec<Vec<u32>> = (0..source.generator_count() as u32)
                     .map(|g| {
-                        let (a, b) = (source.dom(g) as usize, source.cod(g) as usize);
+                        let (a, b) = (
+                            source.dom(g).unwrap() as usize,
+                            source.cod(g).unwrap() as usize,
+                        );
                         (0..sizes[a]).map(|_| below(sizes[b])).collect()
                     })
                     .collect();
@@ -936,4 +943,15 @@ fn deadlines_reach_the_composites() {
         enumerate_category(&s4, &Limits::default().with_time_limit_ms(0)),
         Err(Error::Engine(caylex_core::Error::TimeLimit { .. }))
     ));
+}
+
+#[test]
+fn presentation_indices_are_checked() {
+    let p = present(2, &[(0, 1)], &[]);
+    assert_eq!(p.dom(0).unwrap(), 0);
+    assert_eq!(p.cod(0).unwrap(), 1);
+    assert_eq!(p.leaving(0).unwrap(), &[0]);
+    assert!(matches!(p.dom(1), Err(Error::InvalidPath)));
+    assert!(matches!(p.cod(7), Err(Error::InvalidPath)));
+    assert!(matches!(p.leaving(2), Err(Error::InvalidPath)));
 }

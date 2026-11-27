@@ -61,14 +61,35 @@ impl Presentation {
     pub fn generator_count(&self) -> usize {
         self.dom.len()
     }
-    pub fn dom(&self, g: u32) -> u32 {
+    /// The domain of generator `g`, or [`Error::InvalidPath`] if there is
+    /// no generator `g`.
+    pub fn dom(&self, g: u32) -> Result<u32> {
+        self.dom.get(g as usize).copied().ok_or(Error::InvalidPath)
+    }
+    /// The codomain of generator `g`, or [`Error::InvalidPath`] if there is
+    /// no generator `g`.
+    pub fn cod(&self, g: u32) -> Result<u32> {
+        self.cod.get(g as usize).copied().ok_or(Error::InvalidPath)
+    }
+    /// The generators with domain `object`, in increasing order, or
+    /// [`Error::InvalidPath`] if there is no such object.
+    pub fn leaving(&self, object: u32) -> Result<&[u32]> {
+        self.leaving
+            .get(object as usize)
+            .map(Vec::as_slice)
+            .ok_or(Error::InvalidPath)
+    }
+    /// [`Self::dom`] for a generator index the crate already knows to be
+    /// valid (it panics otherwise).
+    pub(crate) fn dom_of(&self, g: u32) -> u32 {
         self.dom[g as usize]
     }
-    pub fn cod(&self, g: u32) -> u32 {
+    /// [`Self::cod`] for a valid generator index (it panics otherwise).
+    pub(crate) fn cod_of(&self, g: u32) -> u32 {
         self.cod[g as usize]
     }
-    /// The generators with domain `object`, in increasing order.
-    pub fn leaving(&self, object: u32) -> &[u32] {
+    /// [`Self::leaving`] for a valid object index (it panics otherwise).
+    pub(crate) fn leaving_of(&self, object: u32) -> &[u32] {
         &self.leaving[object as usize]
     }
     pub(crate) fn equations(&self) -> &[(u32, Vec<u32>, Vec<u32>)] {

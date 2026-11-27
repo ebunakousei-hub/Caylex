@@ -127,7 +127,7 @@ impl Table<'_> {
         self.row.push(self.rows.len());
         self.rows.extend(std::iter::repeat_n(
             NONE,
-            self.presentation.leaving(object).len(),
+            self.presentation.leaving_of(object).len(),
         ));
         self.parent.push(e);
         self.definition.push(definition);
@@ -139,7 +139,7 @@ impl Table<'_> {
         let e = self.find(e);
         let at = self.row[e as usize] + self.slot[g as usize] as usize;
         if self.rows[at] == NONE {
-            let next = self.new_element(self.presentation.cod(g), (e, g))?;
+            let next = self.new_element(self.presentation.cod_of(g), (e, g))?;
             self.rows[at] = next;
             return Ok(next);
         }
@@ -165,7 +165,10 @@ impl Table<'_> {
             self.live -= 1;
             // Identified elements share their object, hence the row length.
             let (dead_row, live_row) = (self.row[kill as usize], self.row[keep as usize]);
-            let width = self.presentation.leaving(self.object[kill as usize]).len();
+            let width = self
+                .presentation
+                .leaving_of(self.object[kill as usize])
+                .len();
             for slot in 0..width {
                 let dead = self.rows[dead_row + slot];
                 if dead == NONE {
@@ -217,7 +220,7 @@ impl Table<'_> {
         );
         for e in (0..n).filter(|&e| root[e] == e as u32) {
             let a = self.object[e];
-            let width = self.presentation.leaving(a).len();
+            let width = self.presentation.leaving_of(a).len();
             object.push(a);
             row.push(rows.len());
             rows.extend(
@@ -276,7 +279,7 @@ pub(crate) fn enumerate_ref(
     let p = presentation;
     let mut slot = vec![0u32; p.generator_count()];
     for a in 0..p.object_count() as u32 {
-        for (i, &g) in p.leaving(a).iter().enumerate() {
+        for (i, &g) in p.leaving_of(a).iter().enumerate() {
             slot[g as usize] = i as u32;
         }
     }
@@ -341,7 +344,7 @@ pub(crate) fn enumerate_ref(
                 }
             }
             if table.find(e) == e {
-                for &g in p.leaving(a) {
+                for &g in p.leaving_of(a) {
                     table.act(e, g)?;
                 }
             }
@@ -363,8 +366,8 @@ pub(crate) fn enumerate_ref(
     }
     let mut maps = Vec::with_capacity(p.generator_count());
     for g in 0..p.generator_count() as u32 {
-        let mut map = Vec::with_capacity(sizes[p.dom(g) as usize]);
-        for &e in &live_of[p.dom(g) as usize] {
+        let mut map = Vec::with_capacity(sizes[p.dom_of(g) as usize]);
+        for &e in &live_of[p.dom_of(g) as usize] {
             let entry = table.rows[table.row[e as usize] + table.slot[g as usize] as usize];
             map.push(number[table.find(entry) as usize]);
         }
@@ -403,9 +406,9 @@ pub(crate) fn enumerate_ref(
         if std::mem::replace(&mut reached[a as usize][x as usize], true) {
             continue;
         }
-        for &g in p.leaving(a) {
+        for &g in p.leaving_of(a) {
             let y = cset.map(ids[g as usize])[x as usize];
-            stack.push((p.cod(g), y));
+            stack.push((p.cod_of(g), y));
         }
     }
     if reached.iter().flatten().any(|&r| !r) {

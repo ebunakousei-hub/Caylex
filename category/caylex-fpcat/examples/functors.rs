@@ -76,7 +76,11 @@ fn main() {
             );
             if n <= 7 {
                 let ((c, _), t3) = time(|| r.to_fincat(1 << 20).unwrap());
-                println!("| {name} to_fincat | {} | | {t3:.4} |", c.morphism_count());
+                println!(
+                    "| {name} to_fincat (|S| = {}) | {} | | {t3:.4} |",
+                    c.generating_set().len(),
+                    c.morphism_count()
+                );
             }
         }
         let name = format!("TC S{n}");
@@ -174,6 +178,29 @@ fn main() {
             );
         }
     }
+    // (Z/2)^k: many short rules, so many overlaps.
+    for k in [40usize, 80] {
+        let name = format!("Elementary{k}");
+        if run(&name) {
+            let mut b = Schema::builder();
+            let x = b.object("x");
+            let a: Vec<_> = (0..k).map(|i| b.morphism(format!("a{i}"), x, x)).collect();
+            for i in 0..k {
+                b.equation(Path::new(x, [a[i], a[i]]), Path::identity(x));
+                for j in i + 1..k {
+                    b.equation(Path::new(x, [a[i], a[j]]), Path::new(x, [a[j], a[i]]));
+                }
+            }
+            let p = Arc::new(Presentation::new(Arc::new(b.build().unwrap())).unwrap());
+            let (r, t) = time(|| Rewriting::complete(Arc::clone(&p), &limits).unwrap());
+            let (v, tv) = time(|| r.verify());
+            v.unwrap();
+            println!(
+                "| {name} complete (verify {tv:.4}) | 2^{k} | {} | {t:.4} |",
+                r.rules().len()
+            );
+        }
+    }
     // Σ along ⟨s_1⟩ → S_n of an involution on `points` points (induction:
     // [S_n : C2] · |X| elements).
     for (n, points) in [(5usize, 1000usize), (6, 1000), (7, 200)] {
@@ -227,6 +254,13 @@ fn main() {
                 "| {name} ({m} edges), all hom(0, b) | {infinite} infinite | | {:.4} |",
                 t1 + t2
             );
+            // One query from every object: each counts only what it reaches.
+            let (finite, t3) = time(|| {
+                (0..n as u32)
+                    .filter(|&a| r.hom_size(a, 0).unwrap() != HomSize::Infinite)
+                    .count()
+            });
+            println!("| {name}, hom(a, 0) for every a | {finite} finite | | {t3:.4} |");
         }
     }
     // Functor checks between finite categories: a generating set keeps the

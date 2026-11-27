@@ -19,7 +19,7 @@ use crate::Limits;
 use crate::enumeration::{RelationRef, enumerate, enumerate_ref};
 use crate::error::{Error, Result};
 use crate::presentation::Presentation;
-use crate::rewriting::{Rewriting, RowMemo};
+use crate::rewriting::Rewriting;
 use caylex_cset::{CSetData, ObjId, Path, ValidatedCSet};
 use caylex_fincat::ValidatedFinCat;
 use std::sync::Arc;
@@ -57,7 +57,7 @@ impl PresentedFunctor {
         let mut words = Vec::with_capacity(images.len());
         for (g, path) in images.iter().enumerate() {
             let (start, letters) = d.letters(path)?;
-            let (a, b) = (source.dom(g as u32), source.cod(g as u32));
+            let (a, b) = (source.dom_of(g as u32), source.cod_of(g as u32));
             if start != objects[a as usize] || d.end(start, &letters) != Some(objects[b as usize]) {
                 return Err(Error::FunctorEndpoints { generator: g });
             }
@@ -151,7 +151,7 @@ impl PresentedFunctor {
         let sizes = self.objects.iter().map(|&b| size(b)).collect();
         let maps = (0..self.source.generator_count())
             .map(|g| {
-                let a = self.objects[self.source.dom(g as u32) as usize];
+                let a = self.objects[self.source.dom_of(g as u32) as usize];
                 (0..size(a) as u32)
                     .map(|x| follow(x, &self.images[g]))
                     .collect()
@@ -193,7 +193,7 @@ impl PresentedFunctor {
         // element.
         let mut relations = Vec::new();
         for (g, letters) in self.images.iter().enumerate() {
-            let (a, b) = (c.dom(g as u32) as usize, c.cod(g as u32) as usize);
+            let (a, b) = (c.dom_of(g as u32) as usize, c.cod_of(g as u32) as usize);
             let map = x.map(schema.morphism_id(g).expect("a generator"));
             for (element, &image) in map.iter().enumerate() {
                 relations.push(RelationRef {
@@ -241,10 +241,11 @@ pub fn representable(
 /// Composites follow the Yoneda lemma: `v ↦ u ; v` is the map of
 /// `C`-sets `C(b, -) → C(a, -)` sending the identity to `u`, so along a
 /// spanning tree of `C(b, -)` (each element `v = parent(v) · g`),
-/// `u ; v = (u ; parent(v)) · g`, memoized row by row. `limits` applies to
-/// the whole call: one deadline for every enumeration and for the
-/// composites (checked once per row; the axiom checks that
-/// `ValidatedFinCat::from_fn` runs afterwards take no checkpoints).
+/// `u ; v = (u ; parent(v)) · g`, and a row of the table is filled in one
+/// pass, in the tree's breadth-first order, by
+/// `ValidatedFinCat::from_rows`. `limits` applies to the whole call: one
+/// deadline for every enumeration, the composites and the axiom checks
+/// (which take a checkpoint per row).
 pub fn enumerate_category(
     presentation: &Presentation,
     limits: &Limits,
@@ -293,6 +294,8 @@ pub fn enumerate_category(
     // A spanning tree of each C(b, -), breadth-first from the identity.
     let (mut parent, mut letter) = (vec![NONE; m as usize], vec![NONE; m as usize]);
     let mut seen = vec![false; m as usize];
+    // The breadth-first order of each C(b, -): parents come first.
+    let mut orders: Vec<Vec<u32>> = Vec::with_capacity(n);
     for (b, table) in tables.iter().enumerate() {
         let mut queue = vec![identity[b]];
         seen[identity[b] as usize] = true;
@@ -302,8 +305,9 @@ pub fn enumerate_category(
             head += 1;
             let at = cod[x as usize];
             let element = x - first[b][at as usize];
-            for &g in p.leaving(at) {
-                let y = first[b][p.cod(g) as usize] + table.map(ids[g as usize])[element as usize];
+            for &g in p.leaving_of(at) {
+                let y =
+                    first[b][p.cod_of(g) as usize] + table.map(ids[g as usize])[element as usize];
                 if !std::mem::replace(&mut seen[y as usize], true) {
                     parent[y as usize] = x;
                     letter[y as usize] = g;
@@ -314,6 +318,7 @@ pub fn enumerate_category(
         if queue.len() != table.total_size() {
             return Err(Error::CertificateRejected("generation of the enumeration"));
         }
+        orders.push(queue);
     }
     let paths = dom
         .iter()
@@ -321,19 +326,33 @@ pub fn enumerate_category(
         .map(|(&a, w)| p.path_unchecked(a, w))
         .collect();
     drop(words);
-    let mut memo = RowMemo::new(m as usize);
-    let mut row = (NONE, 0usize);
-    let category = ValidatedFinCat::from_fn(n, dom, cod, identity, |u, v| {
-        if row.0 != u {
-            row = (u, block.partition_point(|&s| s <= u) - 1);
+    let object_of = |u: u32| block.partition_point(|&s| s <= u) - 1;
+    let broken = || caylex_fincat::Error::CertificateRejected("a composite of the enumeration");
+    // The row of `u: a → b` is indexed like `leaving(b)`, the morphisms
+    // `block[b]..block[b + 1]`; it is filled in the breadth-first order of
+    // C(b, -), each entry from its parent's.
+    let category = ValidatedFinCat::from_rows(n, dom, cod, identity, |u, leaving, out| {
+        let (a, base) = (object_of(u), leaving[0]);
+        let b = object_of(base);
+        let table = &tables[a];
+        for &v in &orders[b] {
+            out[(v - base) as usize] = match parent[v as usize] {
+                NONE => u,
+                up => {
+                    let x = out[(up - base) as usize];
+                    let g = letter[v as usize];
+                    let element = x
+                        .checked_sub(first[a][p.dom_of(g) as usize])
+                        .ok_or_else(broken)?;
+                    let image = *table
+                        .map(ids[g as usize])
+                        .get(element as usize)
+                        .ok_or_else(broken)?;
+                    first[a][p.cod_of(g) as usize] + image
+                }
+            };
         }
-        let (a, table) = (row.1, &tables[row.1]);
-        memo.compose(u, v, &parent, |x, y| {
-            let g = letter[y as usize];
-            let element = x.checked_sub(first[a][p.dom(g) as usize])?;
-            let image = *table.map(ids[g as usize]).get(element as usize)?;
-            Some(first[a][p.cod(g) as usize] + image)
-        })
-    });
-    Ok((memo.finish(category)?, paths))
+        Ok(())
+    })?;
+    Ok((category, paths))
 }

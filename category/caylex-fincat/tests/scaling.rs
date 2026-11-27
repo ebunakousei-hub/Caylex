@@ -275,6 +275,20 @@ fn generating_sets_generate_and_are_small() {
         }
         if is_group {
             assert!(1usize << s.len() <= c.morphism_count(), "|S| = {}", s.len());
+            // Pruning leaves no member that the others generate (a group of
+            // order at least 3 has no irreducible element, and the pruning
+            // budget is ample for these sizes).
+            if c.morphism_count() >= 3 {
+                for i in 0..s.len() {
+                    let others: Vec<u32> = s.iter().copied().filter(|&g| g != s[i]).collect();
+                    let generated = closure(&others);
+                    assert!(
+                        (0..c.morphism_count() as u32)
+                            .any(|f| !c.is_identity(f) && !generated[f as usize]),
+                        "generator {i} is redundant among the others"
+                    );
+                }
+            }
         }
         // The by-domain index lists the same set.
         let mut by_domain: Vec<u32> = (0..c.object_count() as u32)
