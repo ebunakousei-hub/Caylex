@@ -177,6 +177,10 @@ assert_eq!(STRUCTURAL_CANONICAL_CODE_VERSION, 7);
 
 最新の改善と検証結果は [docs/v6-review.md](docs/v6-review.md)、相対正準化を共通探索へ移した設計は [docs/supplement-p0.md](docs/supplement-p0.md) にまとめています。`caylex dr analyse` / `profile` / `joint` もCaylexの完全自己同型群と集合安定化群に接続し、`joint` は一つの自己同型群を共有します。
 
+## 圏論の層（`category/`）
+
+C-set の同型・自己同型群・正準形から始める圏論の計算機を、エンジンとは別のフォルダ [`category/`](category/README.md) に置いています。依存は `category/` → `crates/` の一方向だけで、エンジン（`crates/` とファサード `caylex`）は圏論のクレートを参照も再公開もしません。
+
 ## 設計と検証
 
 11個の機能クレートと最上位の `caylex` ファサードに分離しています:

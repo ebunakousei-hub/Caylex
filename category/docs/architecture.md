@@ -1,6 +1,6 @@
 # Caylex を圏論の計算機へ広げる設計（2026-11-26 改訂案）
 
-原案（`caylex.md`、依頼者の私見）を、現行コードと 2026-11-26 の監査（[refactor-audit-2026-11-26.md](refactor-audit-2026-11-26.md)）に照らして見直した版。事実（コードや文献で確かめられること）と、測るまで仮説のものを分けて書く。
+原案（`caylex.md`、依頼者の私見）を、現行コードと 2026-11-26 の監査（[refactor-audit-2026-11-26.md](../../docs/refactor-audit-2026-11-26.md)）に照らして見直した版。事実（コードや文献で確かめられること）と、測るまで仮説のものを分けて書く。
 
 ## 0. 原案への判断（要約）
 
@@ -149,9 +149,9 @@ caylex-homsearch # C-set 準同型の CSP（Phase 2 以降。Caylex 側は対称
 1つの依頼には、**目的、触ってよいファイル、触ってはいけないファイル、完了条件、検証方法** の5点だけを書く。経緯は本書の節番号で参照させる。例（Phase 1 の最初の一歩）:
 
 ```text
-目的: docs/category-architecture.md §2.1 の C-set → ColoredDigraph 符号化を新規クレート
-  crates/caylex-cset に実装し、同型・Aut・正準形を返す API を作る。
-触ってよい: crates/caylex-cset/**（新規）、ルート Cargo.toml の members と facade の再公開。
+目的: category/docs/architecture.md §2.1 の C-set → ColoredDigraph 符号化を新規クレート
+  category/caylex-cset に実装し、同型・Aut・正準形を返す API を作る。
+触ってよい: category/caylex-cset/**（新規）、ルート Cargo.toml の members（ファサード `caylex` からは再公開しない。category/README.md の分離規則）。
 触らない: 既存クレートの src。必要な変更は提案として報告する。
 完了条件: §5 Phase 1 の総当たり照合（反射グラフ上の C-set の同型類数）とランダム再ラベル不変性が通り、
   fmt・clippy -D warnings・debug/release テストが通る。正準コードに CSET_CANONICAL_CODE_VERSION = 1 を付ける。

@@ -110,6 +110,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "caylex-cset"
+version = "7.0.0"
+dependencies = [
+ "caylex-bsgs",
+ "caylex-core",
+ "caylex-graph",
+ "caylex-permutation",
+]
+
+[[package]]
 name = "caylex-graph"
 version = "7.0.0"
 dependencies = [

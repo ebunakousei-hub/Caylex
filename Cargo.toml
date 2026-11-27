@@ -1,5 +1,7 @@
 [workspace]
-members = ["crates/*"]
+# `crates/` holds the permutation-group and graph engine; `category/` holds
+# the category-theory layer, which depends on the engine and never the reverse.
+members = ["crates/*", "category/caylex-*"]
 resolver = "2"
 
 [workspace.package]
