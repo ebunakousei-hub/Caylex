@@ -548,12 +548,28 @@ impl<K: Field> FusionCategory<K> {
     }
 
     /// The pentagon on simples (see the module documentation).
+    ///
+    /// **The equations with a unit index hold by normalization**, which
+    /// [`FusionCategory::new`] checks first (`F^{abc}_d = [1]` when `a`, `b`
+    /// or `c` is `0`), so release builds skip the quadruples with `0` among
+    /// `a, b, c, d` (debug builds check them too); the set of accepted
+    /// symbols is the same. Each normalized matrix is `1 × 1`, and on its
+    /// one admissible index pair: for `a = 0`, `e = b` and `k = x`, and both
+    /// sides are `F^{bcd}_{x; g, l}` (on the right only `f = g` is
+    /// admissible in `F^{0bc}_g`); for `b = 0`, `e = a`, `k = l`, and both
+    /// are `F^{acd}_{x; g, l}` (`f = c`); for `c = 0`, `g = e`, `l = d`, and
+    /// both are `F^{abd}_{x; e, k}` (`f = b`); for `d = 0`, `l = c`, `x =
+    /// g`, and both are `F^{abc}_{g; e, k}` (`F^{af0}_g` and `F^{bc0}_k` are
+    /// admissible only for `f = k`).
     fn check_pentagon(&self) -> Result<()> {
         let k = &self.field;
         let rules = &*self.rules;
         let r = rules.rank;
         let zero = k.zero();
         for (a, b, c, d) in quadruples(r) {
+            if !cfg!(debug_assertions) && (a == 0 || b == 0 || c == 0 || d == 0) {
+                continue;
+            }
             for x in 0..r {
                 for &e in rules.products(a, b) {
                     for &g in rules.products(e, c) {
@@ -664,6 +680,18 @@ impl<K: Field> FusionCategory<K> {
         Ok(category)
     }
 
+    /// The two hexagons on simples (see the module documentation).
+    ///
+    /// **The equations with a unit among `a, b, c` hold by normalization**
+    /// of the F-symbols (checked by [`FusionCategory::new`]) and of the
+    /// R-symbols (`R^{0a}_a = R^{a0}_a = 1`, checked by
+    /// [`FusionCategory::with_braiding`] before this), so release builds
+    /// skip them (debug builds check them too); the set of accepted symbols
+    /// is the same. Every F-matrix with a unit among its first three
+    /// indices is `[1]`, and so is its inverse; on the one admissible
+    /// choice of the summation index, both sides of the first hexagon are
+    /// `1` for `a = 0`, `R^{ac}_x` for `b = 0` and `R^{ab}_x` for `c = 0`,
+    /// and both sides of the second are `R^{bc}_x`, `R^{ac}_x` and `1`.
     fn check_hexagons(&self) -> Result<()> {
         let k = &self.field;
         let rules = &*self.rules;
@@ -677,6 +705,9 @@ impl<K: Field> FusionCategory<K> {
         for a in 0..n {
             for b in 0..n {
                 for c in 0..n {
+                    if !cfg!(debug_assertions) && (a == 0 || b == 0 || c == 0) {
+                        continue;
+                    }
                     for x in 0..n {
                         // First hexagon: rows e ∈ a ⊗ b with x ∈ e ⊗ c,
                         // columns g ∈ c ⊗ a with x ∈ b ⊗ g.
