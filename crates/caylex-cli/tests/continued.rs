@@ -39,7 +39,7 @@ fn graph6_and_relative_canonicalization_are_available_as_json() {
         json!({"degree":4,"generators":[[1,2,3,0]],"object":{"kind":"graph","graph6":"Cl"}}),
     );
     assert_eq!(result["canonical_code_kind"], "relative");
-    assert_eq!(result["canonical_code_version"], 2);
+    assert_eq!(result["canonical_code_version"], 3);
     assert_eq!(result["stabilizer_order"], "4");
     let bad = invoke("graph6", json!({"graph6":"Cl","colors":[0,0,0,0]}));
     assert!(!bad.status.success() && bad.stdout.is_empty());

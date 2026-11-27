@@ -260,6 +260,38 @@ impl Scratch {
             self.queue.push_back(cell);
         }
     }
+    fn is_queued(&self, cell: usize) -> bool {
+        self.queued[cell] == self.epoch
+    }
+    /// Hopcroft's rule for the cell that just split into `parts` (cell
+    /// starts, in order). Refinement keeps every cell either *covered* (the
+    /// partition is, or once the queue is processed will be, equitable with
+    /// respect to it) or queued. A covered cell `X` splitting into parts
+    /// needs all but one of them queued: once the partition is equitable
+    /// with respect to `X` and to every part but `Y`, the count to `Y` is the
+    /// count to `X` minus the others, so it is equitable with respect to `Y`
+    /// too. The part left out is the largest, the first of equal sizes. A
+    /// queued `X` keeps its start, so its first part is still queued, and
+    /// the others are added. The choice depends only on cell positions and
+    /// sizes, so refinement stays equivariant.
+    fn enqueue_parts(&mut self, p: &Partition, was_queued: bool) {
+        let skip = if was_queued {
+            None
+        } else {
+            let mut largest = 0;
+            for (i, &part) in self.parts.iter().enumerate() {
+                if p.cell(part).len() > p.cell(self.parts[largest]).len() {
+                    largest = i;
+                }
+            }
+            Some(largest)
+        };
+        for i in 0..self.parts.len() {
+            if Some(i) != skip {
+                self.enqueue(self.parts[i]);
+            }
+        }
+    }
 }
 pub struct RefinementContext<'a> {
     scratch: &'a mut Scratch,
@@ -286,9 +318,18 @@ impl RefinementContext<'_> {
             self.scratch.epoch = 1;
         }
         if let Some(mark) = self.frontier {
-            for (a, b) in p.split_events_since(mark) {
-                self.scratch.enqueue(a);
-                self.scratch.enqueue(b);
+            // At `mark` the partition was equitable for this relation (the
+            // parent node refined to a fixpoint), so every cell was covered.
+            // Replaying the splits since then with Hopcroft's rule (see
+            // `Scratch::enqueue_parts`) queues all a fixpoint needs.
+            for (start, new_start, length) in p.splits_since(mark) {
+                if self.scratch.is_queued(start) {
+                    self.scratch.enqueue(new_start);
+                } else if new_start - start <= length - (new_start - start) {
+                    self.scratch.enqueue(start);
+                } else {
+                    self.scratch.enqueue(new_start);
+                }
             }
         } else {
             for cell in p.cells() {
@@ -405,13 +446,12 @@ impl RefinementContext<'_> {
             for i in 0..self.scratch.cells.dense.len() {
                 let cell = self.scratch.cells.dense[i];
                 self.stats.touched_cells += 1;
+                let was_queued = self.scratch.is_queued(cell);
                 p.split_by_key_into(cell, &self.scratch.counts, &mut self.scratch.parts);
                 if !self.record_parts(p, tag, cell) {
                     return false;
                 }
-                for j in 0..self.scratch.parts.len() {
-                    self.scratch.enqueue(self.scratch.parts[j]);
-                }
+                self.scratch.enqueue_parts(p, was_queued);
             }
         }
         self.scratch.clear_counts();
@@ -485,6 +525,7 @@ impl RefinementContext<'_> {
             for i in 0..self.scratch.cells.dense.len() {
                 let cell = self.scratch.cells.dense[i];
                 self.stats.touched_cells += 1;
+                let was_queued = self.scratch.is_queued(cell);
                 p.split_by_signature_into(cell, &self.scratch.signatures, &mut self.scratch.parts);
                 if !self.scratch.parts.is_empty() {
                     self.stats.refinement_splits += (self.scratch.parts.len() - 1) as u64;
@@ -517,9 +558,7 @@ impl RefinementContext<'_> {
                         }
                     }
                 }
-                for j in 0..self.scratch.parts.len() {
-                    self.scratch.enqueue(self.scratch.parts[j]);
-                }
+                self.scratch.enqueue_parts(p, was_queued);
                 if p.is_discrete() {
                     self.scratch.clear_counts();
                     return true;

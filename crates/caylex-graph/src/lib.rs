@@ -3,7 +3,16 @@ mod colored;
 mod structural;
 pub use colored::{ColoredDigraph, ColoredDigraphTransporter};
 pub use structural::{STRUCTURAL_CANONICAL_CODE_VERSION, StructuralGraphResult, StructureStats};
-pub const CANONICAL_CODE_VERSION: u32 = 5;
+/// Version of the codes of [`Graph::analyze`] and
+/// [`ColoredDigraph::analyze`]: equal codes under one version mean
+/// isomorphic inputs, and stored codes must be regenerated when it changes.
+///
+/// Version 6 (7.0.0) refines with Hopcroft's rule: a cell whose split the
+/// partition is already equitable for queues all its parts but the largest
+/// (the first of equal sizes). The equitable partitions are the same sets,
+/// but the order of their cells, the refinement trace and so the canonical
+/// labels and codes differ from version 5.
+pub const CANONICAL_CODE_VERSION: u32 = 6;
 use caylex_backtrack::{Partition, RefinementContext, Refiner, RefinerSession, Side};
 pub use caylex_backtrack::{RBase, SearchConfig, SearchStats};
 use caylex_bsgs::{OrderCertificate, PermutationGroup};

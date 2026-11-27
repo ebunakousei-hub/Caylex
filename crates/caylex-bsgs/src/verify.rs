@@ -329,6 +329,26 @@ impl Level {
 const OVERGROUP_MIN_RELATIONS: u64 = 1 << 10;
 
 impl PermutationGroup {
+    /// The first basic orbit `Δ_0`, if the second one is `Δ_0` without the
+    /// first base point: then, if the chain is correct, the point stabilizer
+    /// is transitive on the rest of `Δ_0`, so the group is 2-transitive, hence
+    /// primitive, on `Δ_0`. Only a hint to skip the search for blocks: the
+    /// chain is the object under audit and is not trusted here.
+    fn primitive_orbit_hint(&self) -> Option<Vec<u32>> {
+        let [first, second, ..] = self.levels.as_slice() else {
+            return None;
+        };
+        let two_transitive = second.orbit.len() + 1 == first.orbit.len()
+            && second
+                .orbit
+                .iter()
+                .all(|&x| first.contains(x) && x != first.base);
+        two_transitive.then(|| {
+            let mut orbit = first.orbit.clone();
+            orbit.sort_unstable();
+            orbit
+        })
+    }
     /// An upper bound on the relations the Schreier-closure audit sifts:
     /// `Σ_i |orbit_i| · |U_i| ≤ Σ_i |orbit_i| · |⋃_j S_j|`.
     fn schreier_relations_bound(&self) -> u64 {
@@ -516,8 +536,16 @@ impl Overgroup {
         let target = group.order();
         let generators: Vec<Vec<u32>> = group.generators().map(|g| g.images().to_vec()).collect();
         let all_even = generators.iter().all(|g| is_even(g, &mut Vec::new()));
-        let Some(mut node) = Node::build(group.degree, &generators, Some((&target, all_even)))?
-        else {
+        let top = Top {
+            order: &target,
+            all_even,
+            primitive_orbit: group.primitive_orbit_hint(),
+        };
+        let primitive = top
+            .primitive_orbit
+            .as_ref()
+            .is_some_and(|orbit| orbit.len() == group.degree);
+        let Some(mut node) = Node::build(group.degree, &generators, Some(&top), primitive)? else {
             return Ok(None);
         };
         // `K` itself if its order is the target; `K ∩ Alt(n)` if every
@@ -544,6 +572,10 @@ impl Overgroup {
                 node.resolve(Resolution::Symmetric)?;
                 even
             }
+            // The only factor is the group itself on its support: its exact
+            // chain would be a second chain of the same group, audited the
+            // same way, so audit the chain directly.
+            None if node.is_whole_primitive_factor() => return Ok(None),
             None => {
                 node.resolve(Resolution::Chains)?;
                 let exact = node.order(Pending::AtMostSymmetric);
@@ -584,10 +616,16 @@ impl Node {
     /// `root` carries the chain's order and parity of the generators at the
     /// top level, where a primitive group is only recognized as `Sym(d)` or
     /// `Alt(d)` (`None` otherwise).
+    /// `top` is given at the top level only. `primitive` says the group is
+    /// known (or presumed, see [`PermutationGroup::primitive_orbit_hint`]) to
+    /// be primitive if transitive, which skips the search for blocks; a
+    /// wrong presumption only loses a wreath product, as `Sym`, `Alt` and an
+    /// exact factor all contain the group.
     fn build(
         d: usize,
         gens: &[Vec<u32>],
-        root: Option<(&GroupOrder, bool)>,
+        top: Option<&Top<'_>>,
+        primitive: bool,
     ) -> Result<Option<Self>> {
         checkpoint()?;
         let gens: Vec<&[u32]> = gens
@@ -600,30 +638,39 @@ impl Node {
         }
         let orbits = orbits_of(d, &gens);
         if orbits.len() > 1 || orbits[0].len() < d {
-            return Self::product(d, &gens, orbits);
+            return Self::product(d, &gens, orbits, top);
         }
-        if let Some((order, all_even)) = root {
+        if let Some(top) = top {
             let factorial = factorial(d);
-            if *order == factorial {
+            if *top.order == factorial {
                 return Ok(Some(Self::Symmetric(d)));
             }
-            if all_even && *order == half(&factorial) {
+            if top.all_even && *top.order == half(&factorial) {
                 return Ok(Some(Self::Alternating(d)));
             }
         }
-        let mut finder = BlockFinder::new(d);
-        for beta in 1..d {
-            checkpoint()?;
-            if let Some(labels) = finder.finest_containing(&gens, beta)? {
-                return Self::wreath(d, &gens, &labels);
+        if !primitive {
+            let mut finder = BlockFinder::new(d);
+            for beta in 1..d {
+                checkpoint()?;
+                if let Some(labels) = finder.finest_containing(&gens, beta)? {
+                    return Self::wreath(d, &gens, &labels);
+                }
             }
         }
-        Ok(match root {
+        Ok(match top {
             Some(_) => None,
             None => Some(Self::Pending(d, gens.iter().map(|g| g.to_vec()).collect())),
         })
     }
-    fn product(d: usize, gens: &[&[u32]], orbits: Vec<Vec<u32>>) -> Result<Option<Self>> {
+    /// At the top level, the orbit equal to `top.primitive_orbit` is built
+    /// as presumed primitive.
+    fn product(
+        d: usize,
+        gens: &[&[u32]],
+        orbits: Vec<Vec<u32>>,
+        top: Option<&Top<'_>>,
+    ) -> Result<Option<Self>> {
         let mut child_of = vec![u32::MAX; d];
         let mut position = vec![0u32; d];
         for (c, orbit) in orbits.iter().enumerate() {
@@ -640,7 +687,10 @@ impl Node {
                     .map(|&x| position[g[x as usize] as usize])
                     .collect()
             }));
-            match Self::build(orbit.len(), &restricted, None)? {
+            let primitive = top
+                .and_then(|t| t.primitive_orbit.as_ref())
+                .is_some_and(|hint| hint == orbit);
+            match Self::build(orbit.len(), &restricted, None, primitive)? {
                 Some(child) => children.push(child),
                 None => return Ok(None),
             }
@@ -651,6 +701,17 @@ impl Node {
             orbits,
             children,
         }))
+    }
+    /// Whether the node is one pending primitive factor, alone or as the
+    /// only orbit of a product (the rest fixed): the whole group.
+    fn is_whole_primitive_factor(&self) -> bool {
+        match self {
+            Self::Pending(..) => true,
+            Self::Product { children, .. } => {
+                children.len() == 1 && children[0].is_whole_primitive_factor()
+            }
+            _ => false,
+        }
     }
     /// The wreath product over the block system `labels` found by Atkinson's
     /// algorithm (`None` if the generators do not preserve it).
@@ -720,8 +781,8 @@ impl Node {
                 .collect::<Vec<_>>()
         }));
         let (Some(inner), Some(outer)) = (
-            Self::build(k, &inner_gens, None)?,
-            Self::build(m, &outer_gens, None)?,
+            Self::build(k, &inner_gens, None, false)?,
+            Self::build(m, &outer_gens, None, false)?,
         ) else {
             return Ok(None);
         };
@@ -930,6 +991,16 @@ impl Node {
             _ => write!(f, "{self}"),
         }
     }
+}
+
+/// What the top-level call of [`Node::build`] knows besides the generators.
+struct Top<'a> {
+    /// The chain's order.
+    order: &'a GroupOrder,
+    /// Whether every generator is even.
+    all_even: bool,
+    /// An orbit on which the group is presumed primitive.
+    primitive_orbit: Option<Vec<u32>>,
 }
 
 /// How [`Node::order`] counts a pending primitive factor on `d` points.
