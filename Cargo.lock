@@ -129,6 +129,7 @@ dependencies = [
  "caylex-cset",
  "caylex-graph",
  "caylex-permutation",
+ "caylex-search",
 ]
 
 [[package]]

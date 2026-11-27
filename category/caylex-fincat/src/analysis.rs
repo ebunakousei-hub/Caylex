@@ -1,25 +1,28 @@
 //! `Aut(C)`, canonical forms, certified isomorphisms, and skeletons (for
-//! equivalence), computed by the engine's canonical search with the
-//! category's own refiner ([`crate::refine`]).
+//! equivalence), computed by the engine's canonical search on the category
+//! encoded as a ternary structure ([`crate::refine`]).
 use crate::category::ValidatedFinCat;
 use crate::error::{Error, Result};
-use crate::refine::CategoryRefiner;
+use crate::refine::encode;
 use caylex_backtrack::{Refiner, canonical_search};
 use caylex_bsgs::{OrderCertificate, PermutationGroup};
 use caylex_core::{GroupOrder, ResourceScope};
 use caylex_cset::Budget;
-use caylex_graph::CANONICAL_CODE_VERSION;
+use caylex_graph::{TERNARY_CODE_VERSION, TargetCell, TernaryRefiner};
 use caylex_permutation::Permutation;
 
 /// Version of [`FinCatCanonicalForm`]: equal forms (of the same version)
-/// mean isomorphic categories. Raise it whenever the refiner or the leaf
-/// code changes; forms also record the engine's `CANONICAL_CODE_VERSION`
-/// (the search's trace and ordering rules).
+/// mean isomorphic categories. Raise it whenever the encoding or the search
+/// settings change; forms also record the engine's `TERNARY_CODE_VERSION`.
 ///
-/// Version 2 (2026-11-27) searches on objects and morphisms with the
-/// composition refiner of [`crate::refine`]; version 1 analysed a digraph
-/// with a vertex per composable pair.
-pub const FINCAT_CANONICAL_CODE_VERSION: u32 = 2;
+/// Version 3 (2026-11-27) encodes the category for the engine's
+/// `TernaryStructure` and branches on the largest cell; version 2 used a
+/// refiner of its own with the same refinement, version 1 a digraph with a
+/// vertex per composable pair.
+pub const FINCAT_CANONICAL_CODE_VERSION: u32 = 3;
+/// The engine's branching rule used for categories (see
+/// `docs/autgroup-2026-11-27.md` for the measurements).
+const TARGET: TargetCell = TargetCell::Largest;
 
 /// A pair of maps on objects and on morphisms.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -121,7 +124,7 @@ impl FinCatAutomorphisms {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct FinCatCanonicalForm {
     pub version: u32,
-    /// The engine's `CANONICAL_CODE_VERSION`.
+    /// The engine's `TERNARY_CODE_VERSION`.
     pub engine_version: u32,
     pub objects: usize,
     pub morphisms: usize,
@@ -172,9 +175,10 @@ impl ValidatedFinCat {
     ) -> Result<FinCatAnalysis> {
         let config = budget.search_config();
         let _scope = ResourceScope::enter(config.resource_limits())?;
-        let mut refiner = CategoryRefiner::new(self)?;
+        let structure = encode(self)?;
+        let mut refiner = TernaryRefiner::new(&structure).with_target(TARGET);
         if let Some(depth) = max_depth {
-            refiner.keep_depth(depth);
+            refiner = refiner.keep_depth(depth);
         }
         let degree = refiner.degree();
         let raw = canonical_search(degree, &[&refiner], config)?;
@@ -197,7 +201,7 @@ impl ValidatedFinCat {
             },
             canonical_form: FinCatCanonicalForm {
                 version: FINCAT_CANONICAL_CODE_VERSION,
-                engine_version: CANONICAL_CODE_VERSION,
+                engine_version: TERNARY_CODE_VERSION,
                 objects: self.object_count(),
                 morphisms: self.morphism_count(),
                 code: raw.canonical_code,

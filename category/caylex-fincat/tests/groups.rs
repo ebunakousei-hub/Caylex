@@ -353,3 +353,80 @@ fn sign_functor() {
         Err(Error::NotAHomomorphism)
     ));
 }
+
+/// `Aut(BG) = Aut(G)` by the group search (no enumeration) agrees with the
+/// composition-table refiner on the enumerated `BG`, two independent
+/// algorithms; and large groups get the values of group theory.
+#[test]
+fn automorphisms_of_bg_two_ways() {
+    let dihedral = |n: u32| {
+        DeloopedGroup::new(
+            n as usize,
+            vec![
+                perm((1..n).chain([0]).collect()),
+                perm((0..n).map(|x| (n - x) % n).collect()),
+            ],
+        )
+        .unwrap()
+    };
+    let cyclic =
+        |n: u32| DeloopedGroup::new(n as usize, vec![perm((1..n).chain([0]).collect())]).unwrap();
+    let small = [
+        symmetric(4),
+        symmetric(5),
+        dihedral(5),
+        dihedral(8),
+        cyclic(12),
+        cyclic(15),
+    ];
+    for g in &small {
+        let by_search = g.automorphism_group(&budget()).unwrap().order();
+        let (category, _) = g.to_fincat(200).unwrap().unwrap();
+        let by_table = category.analyze(&budget()).unwrap().automorphisms.order();
+        assert_eq!(by_search, by_table, "|G| = {}", g.morphism_count());
+    }
+    let s6 = symmetric(6);
+    let a = s6.automorphism_group(&budget()).unwrap();
+    assert_eq!(
+        (a.order().to_string(), a.outer_order().to_string()),
+        ("1440".into(), "2".into())
+    );
+    let s12 = symmetric(12);
+    assert_eq!(
+        s12.automorphism_group(&budget()).unwrap().order(),
+        s12.morphism_count()
+    );
+}
+
+/// `BG ≅ BH` for different permutation representations of one group, as a
+/// certified functor; `None` for non-isomorphic groups of equal order.
+#[test]
+fn isomorphisms_of_bg() {
+    let s5 = symmetric(5);
+    let (size, images) = subsets(&s5, 2);
+    let on_pairs = DeloopedGroup::new(size, images).unwrap();
+    let functor = s5
+        .isomorphism_to(&on_pairs, &budget())
+        .unwrap()
+        .expect("isomorphic");
+    assert!(functor.is_isomorphism());
+    let mut rng = Rng(8);
+    for _ in 0..5 {
+        let (p, q) = (rng.permutation(5), rng.permutation(5));
+        let fpq = functor.apply(&p.compose(&q).unwrap()).unwrap().unwrap();
+        let composed = functor
+            .apply(&p)
+            .unwrap()
+            .unwrap()
+            .compose(&functor.apply(&q).unwrap().unwrap())
+            .unwrap();
+        assert_eq!(fpq, composed);
+    }
+    let c8 = DeloopedGroup::new(8, vec![perm((1..8).chain([0]).collect())]).unwrap();
+    let c2c4 = DeloopedGroup::new(
+        6,
+        vec![perm(vec![1, 2, 3, 0, 4, 5]), perm(vec![0, 1, 2, 3, 5, 4])],
+    )
+    .unwrap();
+    assert!(c8.isomorphism_to(&c2c4, &budget()).unwrap().is_none());
+}

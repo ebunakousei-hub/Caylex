@@ -44,5 +44,6 @@ pub use analysis::{
     FunctorMap, Skeleton,
 };
 pub use category::{FinCatData, ValidatedFinCat};
+pub use caylex_search::{AutomorphismGroup, AutomorphismOptions};
 pub use error::{Error, Result};
 pub use group::{DeloopedGroup, GSet, GroupFunctor};

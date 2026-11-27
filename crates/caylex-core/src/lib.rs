@@ -208,6 +208,23 @@ impl GroupOrder {
         self.normalize();
     }
 
+    /// `self += other`.
+    pub fn add_order(&mut self, other: &Self) {
+        if self.0.len() < other.0.len() {
+            self.0.resize(other.0.len(), 0);
+        }
+        let mut carry = 0u64;
+        for (i, limb) in self.0.iter_mut().enumerate() {
+            let value = u64::from(*limb) + u64::from(other.0.get(i).copied().unwrap_or(0)) + carry;
+            *limb = (value % Self::BASE) as u32;
+            carry = value / Self::BASE;
+        }
+        if carry != 0 {
+            self.0.push(carry as u32);
+        }
+        self.normalize();
+    }
+
     pub fn to_u128(&self) -> Option<u128> {
         self.0.iter().rev().try_fold(0u128, |n, &x| {
             n.checked_mul(1_000_000_000)?.checked_add(u128::from(x))
@@ -480,6 +497,25 @@ impl fmt::Display for GroupOrder {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn addition_carries_across_limbs_and_matches_u128() {
+        for (a, b) in [
+            (0u128, 0u128),
+            (999_999_999, 1),
+            (u128::MAX / 3, u128::MAX / 3),
+            (7, 1 << 100),
+        ] {
+            let mut x = GroupOrder::from_u128(a);
+            x.add_order(&GroupOrder::from_u128(b));
+            assert_eq!(x.to_u128(), Some(a + b));
+        }
+        let mut big = GroupOrder::from_u128(u128::MAX);
+        big.multiply(10);
+        let mut sum = big.clone();
+        sum.add_order(&big);
+        big.multiply(2);
+        assert_eq!(sum, big);
+    }
     #[test]
     fn division_gcd_and_lcm_match_coprime_identities_beyond_u128() {
         let mut a = GroupOrder::from_u128(u128::MAX);

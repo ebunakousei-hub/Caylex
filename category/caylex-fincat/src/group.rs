@@ -18,6 +18,11 @@
 //! iff `|H| = |G|`. (If `F` exists, `H` is its graph; if `π` is injective,
 //! `F = π₂ ∘ π⁻¹`.) One Schreier–Sims run on `n + n'` points decides it.
 //!
+//! **Automorphisms and isomorphisms.** `Aut(BG) = Aut(G)` and `BG ≅ BH`
+//! iff `G ≅ H`; both come from `caylex_search` (conjugacy classes, an
+//! invariant generating union of classes, and a search on it), which never
+//! enumerates the group; the isomorphism is checked again as a functor.
+//!
 //! **G-sets.** A functor `BG → Set` is a set `X` with an action of `G`.
 //! Natural transformations are the `G`-equivariant maps, and a bijection is
 //! equivariant iff it commutes with every `F(g_i)`, since the `g_i`
@@ -28,12 +33,17 @@
 //! `caylex-cset`, at the size of `X` times the number of generators.
 use crate::category::ValidatedFinCat;
 use crate::error::{Error, Result};
-use caylex_bsgs::{PermutationGroup, SlpInstruction};
+use caylex_bsgs::PermutationGroup;
 use caylex_core::GroupOrder;
 use caylex_cset::{Analysis, Budget, CSetData, ElementMap, Schema, ValidatedCSet};
 use caylex_permutation::Permutation;
+use caylex_search::{AutomorphismGroup, AutomorphismOptions};
 use std::collections::HashMap;
 use std::sync::Arc;
+
+fn options(budget: &Budget) -> AutomorphismOptions {
+    AutomorphismOptions::default().with_search(budget.search_config())
+}
 
 /// `BG` for a permutation group (see the module documentation).
 #[derive(Clone, Debug)]
@@ -103,17 +113,7 @@ impl DeloopedGroup {
             return Ok(None);
         };
         let degree = images.first().map_or(0, Permutation::degree);
-        let mut values: Vec<Permutation> = Vec::with_capacity(slp.instructions().len());
-        for instruction in slp.instructions() {
-            let value = match *instruction {
-                SlpInstruction::Identity => Permutation::identity(degree)?,
-                SlpInstruction::Input(i) => images[i].clone(),
-                SlpInstruction::Compose(a, b) => values[a].compose(&values[b])?,
-                SlpInstruction::Inverse(a) => values[a].inverse(),
-            };
-            values.push(value);
-        }
-        Ok(Some(values.swap_remove(slp.output())))
+        Ok(Some(slp.evaluate_on(degree, images)?))
     }
 
     /// Checks that `generator i ↦ images[i]` (permutations of `degree`
@@ -194,6 +194,43 @@ impl DeloopedGroup {
     pub fn natural_action(&self) -> GSet<'_> {
         self.action(self.degree(), self.generators.clone())
             .expect("the identity homomorphism")
+    }
+
+    /// `Aut(BG)`, which is `Aut(G)`: an automorphism of a one-object
+    /// category is an automorphism of its monoid of endomorphisms. Computed
+    /// by `caylex_search::automorphism_group` without enumerating `G`.
+    pub fn automorphism_group(&self, budget: &Budget) -> Result<AutomorphismGroup> {
+        Ok(caylex_search::automorphism_group(
+            &self.group,
+            &options(budget),
+        )?)
+    }
+    /// An isomorphism of categories `BG ≅ BH` (an isomorphism of groups) as
+    /// a functor, or `None`. It is found by `caylex_search::isomorphism` and
+    /// then checked again by [`Self::functor_to`] on the generators of `G`.
+    pub fn isomorphism_to<'a>(
+        &'a self,
+        other: &'a DeloopedGroup,
+        budget: &Budget,
+    ) -> Result<Option<GroupFunctor<'a>>> {
+        let Some(iso) = caylex_search::isomorphism(&self.group, &other.group, &options(budget))?
+        else {
+            return Ok(None);
+        };
+        let images = self
+            .generators
+            .iter()
+            .map(|g| {
+                iso.apply(g)?.ok_or(caylex_core::Error::Verification(
+                    "a generator outside G".into(),
+                ))
+            })
+            .collect::<caylex_core::Result<Vec<_>>>()?;
+        let functor = self.functor_to(other, images)?;
+        if !functor.is_isomorphism() {
+            return Err(Error::CertificateRejected("isomorphism of groups"));
+        }
+        Ok(Some(functor))
     }
 
     /// `BG` as a finite category with its composition table, if `|G| ≤
