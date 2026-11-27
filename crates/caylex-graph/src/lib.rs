@@ -4,7 +4,7 @@ mod structural;
 pub use colored::{ColoredDigraph, ColoredDigraphTransporter};
 pub use structural::{STRUCTURAL_CANONICAL_CODE_VERSION, StructuralGraphResult, StructureStats};
 pub const CANONICAL_CODE_VERSION: u32 = 5;
-use caylex_backtrack::{Partition, RefinementContext, Refiner, Side};
+use caylex_backtrack::{Partition, RefinementContext, Refiner, RefinerSession, Side};
 pub use caylex_backtrack::{RBase, SearchConfig, SearchStats};
 use caylex_bsgs::{OrderCertificate, PermutationGroup};
 use caylex_core::{Error, Result, validate_degree};
@@ -40,6 +40,30 @@ impl Csr {
     }
     fn adjacent(&self, a: u32, b: u32) -> bool {
         self.row(a).binary_search(&b).is_ok()
+    }
+    /// Whether `p` maps the neighbourhood of every vertex onto the
+    /// neighbourhood of its image in `target`: `p(N(v)) = N_target(p(v))`,
+    /// which for a bijection `p` says exactly that it is an isomorphism of
+    /// the edge sets. Equal degrees and `p(N(v)) ⊆ N_target(p(v))` are
+    /// checked with one mark per vertex of `N_target(p(v))`, in `O(n + m)`
+    /// instead of a binary search per edge. `marks` has one entry per vertex
+    /// and is all `false` on entry and on return.
+    fn maps_onto(&self, target: &Csr, p: &[u32], marks: &mut [bool]) -> bool {
+        (0..self.offsets.len() - 1).all(|v| {
+            let row = self.row(v as u32);
+            let image_row = target.row(p[v]);
+            if row.len() != image_row.len() {
+                return false;
+            }
+            for &w in image_row {
+                marks[w as usize] = true;
+            }
+            let inside = row.iter().all(|&w| marks[p[w as usize] as usize]);
+            for &w in image_row {
+                marks[w as usize] = false;
+            }
+            inside
+        })
     }
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -228,18 +252,16 @@ impl Graph {
                 actual: p.degree(),
             });
         }
-        for v in 0..self.degree() as u32 {
-            let image = p.images()[v as usize];
-            if self.colors[v as usize] != self.colors[image as usize] {
-                return Ok(false);
-            }
-            for &w in self.adjacency.row(v) {
-                if !self.adjacency.adjacent(image, p.images()[w as usize]) {
-                    return Ok(false);
-                }
-            }
-        }
-        Ok(true)
+        Ok(self.maps_to(self, p.images(), &mut vec![false; self.degree()]))
+    }
+    /// Whether the bijection `p` is a colour-preserving isomorphism from
+    /// `self` to `target` (graphs of the same degree); see [`Csr::maps_onto`].
+    fn maps_to(&self, target: &Graph, p: &[u32], marks: &mut [bool]) -> bool {
+        self.colors
+            .iter()
+            .zip(p)
+            .all(|(&c, &image)| c == target.colors[image as usize])
+            && self.adjacency.maps_onto(&target.adjacency, p, marks)
     }
     fn certificate(&self, order: &[u32], out: &mut Vec<u64>) {
         out.push(order.len() as u64);
@@ -389,8 +411,37 @@ impl Refiner for Graph {
     fn is_satisfied(&self, p: &Permutation) -> bool {
         self.is_automorphism(p).unwrap_or(false)
     }
+    fn session(&self) -> Box<dyn RefinerSession + '_> {
+        Box::new(IsomorphismCheck::new(self, self))
+    }
     fn append_code(&self, order: &[u32], _side: Side, out: &mut Vec<u64>) {
         self.certificate(order, out);
+    }
+}
+
+/// The leaf check of a search over graphs, `left -> right`, with the marks of
+/// [`Csr::maps_onto`] kept across leaves.
+struct IsomorphismCheck<'a> {
+    left: &'a Graph,
+    right: &'a Graph,
+    marks: Vec<bool>,
+}
+impl<'a> IsomorphismCheck<'a> {
+    fn new(left: &'a Graph, right: &'a Graph) -> Self {
+        Self {
+            left,
+            right,
+            marks: vec![false; right.degree()],
+        }
+    }
+}
+impl RefinerSession for IsomorphismCheck<'_> {
+    fn check(&mut self, p: &Permutation) -> bool {
+        p.degree() == self.left.degree()
+            && self.left.maps_to(self.right, p.images(), &mut self.marks)
+    }
+    fn memory_bytes(&self) -> usize {
+        self.marks.capacity() * std::mem::size_of::<bool>()
     }
 }
 
@@ -434,23 +485,10 @@ impl Refiner for GraphTransporter<'_> {
         }
     }
     fn is_satisfied(&self, p: &Permutation) -> bool {
-        if p.degree() != self.degree()
-            || self.left.adjacency.neighbors.len() != self.right.adjacency.neighbors.len()
-        {
-            return false;
-        }
-        for v in 0..self.degree() as u32 {
-            let image = p.images()[v as usize];
-            if self.left.colors[v as usize] != self.right.colors[image as usize] {
-                return false;
-            }
-            for &w in self.left.adjacency.row(v) {
-                if !self.right.adjacency.adjacent(image, p.images()[w as usize]) {
-                    return false;
-                }
-            }
-        }
-        true
+        IsomorphismCheck::new(self.left, self.right).check(p)
+    }
+    fn session(&self) -> Box<dyn RefinerSession + '_> {
+        Box::new(IsomorphismCheck::new(self.left, self.right))
     }
 }
 

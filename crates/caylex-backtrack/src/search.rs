@@ -1,6 +1,8 @@
 use crate::{
     Partition, SparseSet,
+    generators::GeneratorList,
     orbits::OrbitPartition,
+    prefix_table::{Entry, PrefixTable},
     trace::{RBase, TraceEvent, TraceMark, Tracer},
 };
 use caylex_core::{Error, GroupOrder, Result, validate_degree};
@@ -387,12 +389,16 @@ impl RefinementContext<'_> {
             }) {
                 return false;
             }
+            // `counts` is zero exactly off `vertices` (cleared above), so a
+            // vertex and its cell are recorded when it is first counted.
             for &v in p.cell(splitter) {
                 for &w in &neighbors[offsets[v as usize]..offsets[v as usize + 1]] {
                     let w = w as usize;
-                    self.scratch.vertices.insert(w);
+                    if self.scratch.counts[w] == 0 {
+                        self.scratch.vertices.insert_absent(w);
+                        self.scratch.cells.insert(p.cell_of(w as u32));
+                    }
                     self.scratch.counts[w] += 1;
-                    self.scratch.cells.insert(p.cell_of(w as u32));
                 }
             }
             self.scratch.cells.dense.sort_unstable();
@@ -443,9 +449,20 @@ impl RefinementContext<'_> {
                     for index in view.offsets[v as usize]..view.offsets[v as usize + 1] {
                         let w = view.neighbors[index];
                         let color = (direction << 32) | u64::from(view.colors[index]);
-                        self.scratch.signatures[w as usize].push((color, 1));
-                        self.scratch.vertices.insert(w as usize);
-                        self.scratch.cells.insert(p.cell_of(w));
+                        // Signatures are empty exactly off `vertices`. Runs
+                        // of one colour are counted in place; the sort and
+                        // merge below give the same signature either way.
+                        let signature = &mut self.scratch.signatures[w as usize];
+                        match signature.last_mut() {
+                            Some((last, count)) if *last == color => *count += 1,
+                            last => {
+                                if last.is_none() {
+                                    self.scratch.vertices.insert_absent(w as usize);
+                                    self.scratch.cells.insert(p.cell_of(w));
+                                }
+                                signature.push((color, 1));
+                            }
+                        }
                     }
                 }
             }
@@ -530,7 +547,7 @@ pub struct RawSearchResult {
 struct Frame {
     candidates: Vec<u32>,
     orbits: Option<OrbitPartition>,
-    sifter: Vec<(usize, u32, Permutation, Permutation)>,
+    sifter: PrefixTable,
     allowed: Vec<bool>,
 }
 impl Frame {
@@ -541,7 +558,7 @@ impl Frame {
                 .orbits
                 .as_ref()
                 .map_or(0, |_| degree * (4 * size_of::<usize>() + size_of::<u32>()))
-            + self.sifter.len() * (size_of::<(usize, u32)>() + 2 * degree * size_of::<u32>())
+            + self.sifter.memory_bytes(degree)
     }
 }
 /// A node of the depth-first search whose candidates are being explored:
@@ -568,72 +585,6 @@ struct Descent {
     frontier: Option<usize>,
     trace_mark: TraceMark,
 }
-fn sift_prefix(
-    mut cur: Permutation,
-    prefix: &[u32],
-    sifter: &mut Vec<(usize, u32, Permutation, Permutation)>,
-) -> Option<Permutation> {
-    for (k, &base_pt) in prefix.iter().enumerate() {
-        let img = cur.images()[base_pt as usize];
-        if img == base_pt {
-            continue;
-        }
-        if let Some((_, _, _, u_inv)) = sifter
-            .iter()
-            .find(|&&(lvl, pt, _, _)| lvl == k && pt == img)
-        {
-            cur = cur.compose(u_inv).ok()?;
-        } else {
-            let inv = cur.inverse();
-            sifter.push((k, img, cur, inv));
-            return None;
-        }
-    }
-    (!cur.is_identity()).then_some(cur)
-}
-// Close products at every partial-base level, without constructing a BSGS.
-// Only proven prefix stabilizers contribute orbits; a bounded work budget
-// weakens pruning if exhausted, never the exact leaf condition.
-fn close_prefix(
-    prefix: &[u32],
-    sifter: &mut Vec<(usize, u32, Permutation, Permutation)>,
-    first: usize,
-    orbits: &mut OrbitPartition,
-) -> Result<(u64, u64)> {
-    let mut row = first;
-    let mut products = 0;
-    let mut residues = 0;
-    while row < sifter.len() && products < 512 {
-        for other in 0..=row {
-            for variant in 0..4 {
-                if products == 512 {
-                    return Ok((products, residues));
-                }
-                let a = if variant & 1 == 0 {
-                    &sifter[row].2
-                } else {
-                    &sifter[row].3
-                };
-                let b = if variant & 2 == 0 {
-                    &sifter[other].2
-                } else {
-                    &sifter[other].3
-                };
-                caylex_core::resources::checkpoint()?;
-                let product = a.compose(b)?;
-                products += 1;
-                if let Some(stabilizer) = sift_prefix(product, prefix, sifter) {
-                    debug_assert!(prefix.iter().all(|&v| stabilizer.images()[v as usize] == v));
-                    orbits.union_permutation(&stabilizer);
-                    residues += 1;
-                }
-            }
-        }
-        row += 1;
-    }
-    Ok((products, residues))
-}
-
 struct Search<'a> {
     degree: usize,
     refiners: &'a [&'a dyn Refiner],
@@ -648,7 +599,7 @@ struct Search<'a> {
     stats: SearchStats,
     prefix: Vec<u32>,
     rbase: Option<RBase>,
-    generators: Vec<Permutation>,
+    generators: GeneratorList,
     representative: Option<Permutation>,
     best: Option<(Vec<u64>, Vec<u32>)>,
     frames: Vec<Option<Frame>>,
@@ -706,7 +657,7 @@ impl<'a> Search<'a> {
             stats: SearchStats::default(),
             prefix: vec![],
             rbase: None,
-            generators: vec![],
+            generators: GeneratorList::default(),
             representative: None,
             best: None,
             frames: vec![],
@@ -752,7 +703,7 @@ impl<'a> Search<'a> {
             }
         };
         let trace_bytes = (self.tracer.current.capacity() + shared_trace) * size_of::<TraceEvent>();
-        let gen_bytes = self.generators.len() * self.degree * size_of::<u32>();
+        let gen_bytes = self.generators.memory_bytes(self.degree);
         let ref_part_bytes: usize = self
             .reference_partitions
             .iter()
@@ -994,7 +945,7 @@ impl<'a> Search<'a> {
         let mut frame = self.frames[depth].take().unwrap_or_else(|| Frame {
             candidates: Vec::with_capacity(self.degree),
             orbits: None,
-            sifter: Vec::new(),
+            sifter: PrefixTable::default(),
             allowed: vec![true; self.degree],
         });
         frame.candidates.clear();
@@ -1076,7 +1027,12 @@ impl<'a> Search<'a> {
                         orbits.union_permutation(g);
                         self.stats.orbit_updates += 1;
                     } else {
-                        for (_, _, a, a_inv) in &frame.sifter {
+                        for Entry {
+                            element: a,
+                            inverse: a_inv,
+                            ..
+                        } in frame.sifter.entries()
+                        {
                             if self.prefix.iter().all(|&pt| {
                                 let t = a.images()[pt as usize];
                                 g.images()[t as usize] == t
@@ -1087,11 +1043,15 @@ impl<'a> Search<'a> {
                         }
                         for cand in [g.clone(), g.inverse()] {
                             let old_len = frame.sifter.len();
-                            if let Some(stab) = sift_prefix(cand, &self.prefix, &mut frame.sifter) {
+                            if let Some(stab) = frame.sifter.sift(cand, &self.prefix) {
                                 orbits.union_permutation(&stab);
                                 self.stats.orbit_updates += 1;
                             } else if frame.sifter.len() > old_len {
-                                let (_, _, a, a_inv) = frame.sifter.last().unwrap();
+                                let Entry {
+                                    element: a,
+                                    inverse: a_inv,
+                                    ..
+                                } = &frame.sifter.entries()[frame.sifter.len() - 1];
                                 for b in &self.generators[..g_idx] {
                                     if self.prefix.iter().all(|&pt| {
                                         let t = a.images()[pt as usize];
@@ -1102,7 +1062,7 @@ impl<'a> Search<'a> {
                                     }
                                 }
                                 let (products, residues) =
-                                    close_prefix(&self.prefix, &mut frame.sifter, old_len, orbits)?;
+                                    frame.sifter.close(&self.prefix, old_len, orbits)?;
                                 self.stats.prefix_closure_products += products;
                                 self.stats.orbit_updates += residues;
                             }
@@ -1236,9 +1196,7 @@ impl<'a> Search<'a> {
                             .inverse()
                             .compose(&p)?
                     };
-                    if !g.is_identity() && !self.generators.contains(&g) {
-                        self.generators.push(g);
-                    }
+                    self.generators.insert(g);
                 }
             } else {
                 self.stats.rejected_leaves += 1;
@@ -1255,14 +1213,20 @@ impl<'a> Search<'a> {
             } else {
                 order
             };
+            // The order is (trace, code): a leaf whose trace already compares
+            // greater than the best can change nothing, so its code is not
+            // built.
+            let trace_cmp = self.best.as_ref().map(|_| self.tracer.canonical_cmp());
+            if trace_cmp == Some(Ordering::Greater) {
+                return Ok(valid);
+            }
             let mut code = Vec::new();
             for r in self.refiners {
                 r.append_code(order, Side::Left, &mut code);
             }
-            let cmp = self
-                .best
-                .as_ref()
-                .map(|(best, _)| self.tracer.canonical_cmp().then_with(|| code.cmp(best)));
+            let cmp = trace_cmp
+                .zip(self.best.as_ref())
+                .map(|(trace, (best, _))| trace.then_with(|| code.cmp(best)));
             match cmp {
                 None | Some(Ordering::Less) => {
                     self.tracer.set_best();
@@ -1279,7 +1243,7 @@ impl<'a> Search<'a> {
                             && check_sessions(&mut self.sessions, &p)?
                             && !self.generators.contains(&p)
                         {
-                            self.generators.push(p);
+                            self.generators.insert(p);
                         }
                     }
                 }
@@ -1300,7 +1264,7 @@ impl<'a> Search<'a> {
         self.rbase.as_mut().expect("RBase built").trace = self.tracer.take_symmetry_trace();
         RawSearchResult {
             order: (!self.single).then_some(self.order),
-            generators: self.generators,
+            generators: self.generators.into_vec(),
             representative: self.representative,
             canonical_order,
             canonical_code,
@@ -1352,9 +1316,7 @@ pub fn canonical_search_with_generators(
                 "invalid known automorphism generator".into(),
             ));
         }
-        if !generator.is_identity() && !s.generators.contains(generator) {
-            s.generators.push(generator.clone());
-        }
+        s.generators.insert_ref(generator);
     }
     s.visit()?;
     s.check_resource_limits()?;

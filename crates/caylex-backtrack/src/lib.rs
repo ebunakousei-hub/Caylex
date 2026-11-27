@@ -1,6 +1,8 @@
 //! Reusable partition/refiner search. This crate has NO dependency on BSGS:
 //! search-time pruning uses only discovered permutations and orbit arrays.
+mod generators;
 mod orbits;
+mod prefix_table;
 mod search;
 mod trace;
 use caylex_core::{Result, validate_degree};
@@ -231,6 +233,12 @@ impl SparseSet {
         self.sparse[x] = self.dense.len();
         self.dense.push(x);
         true
+    }
+    /// Inserts `x`, which the caller knows is absent.
+    fn insert_absent(&mut self, x: usize) {
+        debug_assert!(self.dense.get(self.sparse[x]) != Some(&x));
+        self.sparse[x] = self.dense.len();
+        self.dense.push(x);
     }
     fn clear(&mut self) {
         self.dense.clear();

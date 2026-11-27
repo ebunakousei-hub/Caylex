@@ -16,7 +16,7 @@
 pub use caylex_bsgs::{
     BuildOptions, BuildStats, CERTIFIED_AUDIT_SAMPLES, InputGeneratorSlp, MembershipWorkspace,
     OrderCertificate, PermutationGroup, PrefixSifter, RightCoset, SlpInstruction,
-    VerificationReport, jerrum_filter,
+    VerificationMethod, VerificationReport, jerrum_filter,
 };
 pub use caylex_core::{
     ENGINE_VERSION, Error, GroupOrder, ResourceContext, ResourceLimits, ResourceScope, Result,
