@@ -14,8 +14,9 @@
 //! # Ok(()) }
 //! ```
 pub use caylex_bsgs::{
-    BuildOptions, BuildStats, InputGeneratorSlp, MembershipWorkspace, PermutationGroup,
-    PrefixSifter, RightCoset, SlpInstruction, VerificationReport, jerrum_filter,
+    BuildOptions, BuildStats, CERTIFIED_AUDIT_SAMPLES, InputGeneratorSlp, MembershipWorkspace,
+    OrderCertificate, PermutationGroup, PrefixSifter, RightCoset, SlpInstruction,
+    VerificationMethod, VerificationReport, jerrum_filter,
 };
 pub use caylex_core::{
     ENGINE_VERSION, Error, GroupOrder, ResourceContext, ResourceLimits, ResourceScope, Result,

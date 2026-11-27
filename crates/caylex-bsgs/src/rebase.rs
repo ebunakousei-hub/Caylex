@@ -74,9 +74,13 @@ impl PermutationGroup {
             conjugate.insert(arena.inverse(id).0, arena.inverse(c));
             Ok(c)
         };
-        for j in position..self.levels.len() {
+        // The new tail is built aside and installed only once every level is
+        // done: a resource limit inside this loop must leave the old (complete)
+        // chain, not a mixture of conjugated and unconjugated levels, which
+        // describes no stabilizer chain at all. New arena entries are harmless.
+        let mut tail = Vec::with_capacity(self.levels.len() - position);
+        for old in &self.levels[position..] {
             checkpoint()?;
-            let old = Arc::clone(&self.levels[j]);
             let arena = Arc::make_mut(&mut self.arena);
             let mut level = Level::new(n, t[old.base as usize]);
             level.generators = old
@@ -98,9 +102,12 @@ impl PermutationGroup {
                     level.edge[y] = edge_id(map(GeneratorId(edge as usize), arena)?);
                 }
             }
+            tail.push(Arc::new(level));
+        }
+        self.stats.level_allocations += tail.len() as u64;
+        for (j, level) in (position..).zip(tail) {
             self.base[j] = level.base;
-            self.levels[j] = Arc::new(level);
-            self.stats.level_allocations += 1;
+            self.levels[j] = level;
         }
         // The strong list must contain the new level generators: callers
         // that read it before `finish_storage` rebuilds it (the pointwise
@@ -244,7 +251,10 @@ mod tests {
         let mut conjugations = 0;
         for group in groups(&mut state) {
             let n = group.degree();
-            for _ in 0..3 {
+            // Every case ends in `verify`, whose U_i audit is costly on
+            // rebased incremental chains (no transversal caches) in debug
+            // builds; release runs all repetitions.
+            for _ in 0..if cfg!(debug_assertions) { 1 } else { 3 } {
                 // A random prefix, extended one point at a time as a search
                 // does, both in place and by `rebased`.
                 let order: Vec<u32> = random(n, &mut state).images().to_vec();
@@ -275,7 +285,8 @@ mod tests {
                 refreshed.verify().unwrap();
             }
         }
-        assert!(conjugations > 30, "{conjugations}");
+        let expected = if cfg!(debug_assertions) { 10 } else { 30 };
+        assert!(conjugations > expected, "{conjugations}");
     }
 
     #[test]
@@ -298,6 +309,47 @@ mod tests {
                     let generated = PermutationGroup::new(n, generators).unwrap();
                     assert_eq!(generated.order(), stabilizer.order(), "k = {k}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn interrupted_conjugation_leaves_the_old_complete_chain() {
+        // `rebase` promises a complete chain of the same group after a
+        // resource error. Interrupt conjugations of Sym(n) at many points of
+        // their tail loop and check membership of the group's own elements.
+        use caylex_core::{ResourceLimits, ResourceScope};
+        // Debug builds audit every giant certificate with `verify`, which is
+        // far costlier than the rebase itself; a smaller degree suffices there.
+        let n = if cfg!(debug_assertions) { 120 } else { 1000 };
+        let all: Vec<u32> = (0..n as u32).collect();
+        let inputs = vec![cycle(n, &[0, 1]), cycle(n, &all)];
+        let group = PermutationGroup::new(n, inputs.clone()).unwrap();
+        let order = group.order();
+        let target = *group.base().last().unwrap();
+        let mut state = 9;
+        let samples: Vec<Permutation> = (0..4).map(|_| random(n, &mut state)).collect();
+        // Time limits are the only interruption a test can inject; the sweep
+        // stops at the first limit the rebase fits in (about 20 interruptions
+        // on the development machine, so the old code failed reliably).
+        for limit_ms in 1..=200u64 {
+            let mut g = group.clone();
+            let result = {
+                let _scope = ResourceScope::enter(ResourceLimits {
+                    time_limit_ms: Some(limit_ms),
+                    memory_limit_bytes: None,
+                })
+                .unwrap();
+                g.rebase(&[target])
+            };
+            match result {
+                Ok(()) => break,
+                Err(Error::TimeLimit { .. }) => {}
+                Err(e) => panic!("{e}"),
+            }
+            assert_eq!(g.order(), order, "limit {limit_ms} ms");
+            for p in inputs.iter().chain(&samples) {
+                assert!(g.contains(p).unwrap(), "limit {limit_ms} ms");
             }
         }
     }

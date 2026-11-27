@@ -1,6 +1,34 @@
 //! Validated dense permutations with a fixed degree and GAP's right action.
 use caylex_core::{Error, GroupOrder, Result, validate_degree};
 
+/// A bitset over `0..degree` for duplicate detection, on the stack up to
+/// degree 256 (the common case) and on the heap beyond.
+enum PointSet {
+    Small([u64; 4]),
+    Large(Vec<u64>),
+}
+impl PointSet {
+    fn new(degree: usize) -> Self {
+        if degree <= 256 {
+            Self::Small([0; 4])
+        } else {
+            Self::Large(vec![0; degree.div_ceil(64)])
+        }
+    }
+    /// Insert an in-range point; false if it was already present.
+    fn insert(&mut self, point: u32) -> bool {
+        let words: &mut [u64] = match self {
+            Self::Small(words) => words,
+            Self::Large(words) => words,
+        };
+        let word = &mut words[point as usize / 64];
+        let bit = 1u64 << (point % 64);
+        let fresh = *word & bit == 0;
+        *word |= bit;
+        fresh
+    }
+}
+
 /// A bijection on `0..degree`. Trailing fixed points are retained deliberately:
 /// mixed degrees are rejected at API boundaries instead of padded implicitly.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -12,14 +40,7 @@ impl Permutation {
     pub fn new(images: Vec<u32>) -> Result<Self> {
         let degree = images.len();
         validate_degree(degree)?;
-        let mut small_seen = [0u64; 4];
-        let mut large_seen = Vec::new();
-        let seen = if degree <= 256 {
-            &mut small_seen[..]
-        } else {
-            large_seen.resize(degree.div_ceil(64), 0u64);
-            &mut large_seen[..]
-        };
+        let mut seen = PointSet::new(degree);
         for (point, &image) in images.iter().enumerate() {
             if image as usize >= degree {
                 return Err(Error::InvalidImage {
@@ -28,14 +49,22 @@ impl Permutation {
                     degree,
                 });
             }
-            let word = &mut seen[image as usize / 64];
-            let bit = 1u64 << (image % 64);
-            if *word & bit != 0 {
+            if !seen.insert(image) {
                 return Err(Error::DuplicateImage(image));
             }
-            *word |= bit;
         }
         Ok(Self::from_valid_images(images))
+    }
+
+    fn check_same_degree(&self, other: &Self) -> Result<()> {
+        if other.degree() == self.degree() {
+            Ok(())
+        } else {
+            Err(Error::DegreeMismatch {
+                expected: self.degree(),
+                actual: other.degree(),
+            })
+        }
     }
 
     fn from_valid_images(images: Vec<u32>) -> Self {
@@ -53,25 +82,15 @@ impl Permutation {
     /// repeated points (even between cycles) are rejected.
     pub fn from_cycles(degree: usize, cycles: &[&[u32]]) -> Result<Self> {
         let mut p = Self::identity(degree)?;
-        let mut small_seen = [0u64; 4];
-        let mut large_seen = Vec::new();
-        let seen = if degree <= 256 {
-            &mut small_seen[..]
-        } else {
-            large_seen.resize(degree.div_ceil(64), 0u64);
-            &mut large_seen[..]
-        };
+        let mut seen = PointSet::new(degree);
         for cycle in cycles {
             for &point in *cycle {
                 if point as usize >= degree {
                     return Err(Error::PointOutOfRange { point, degree });
                 }
-                let word = &mut seen[point as usize / 64];
-                let bit = 1u64 << (point % 64);
-                if *word & bit != 0 {
+                if !seen.insert(point) {
                     return Err(Error::DuplicateImage(point));
                 }
-                *word |= bit;
             }
             for (i, &point) in cycle.iter().enumerate() {
                 p.images[point as usize] = cycle[(i + 1) % cycle.len()];
@@ -113,14 +132,19 @@ impl Permutation {
         Ok(Self::from_valid_images(images))
     }
 
+    /// `self <- self * rhs` in place (apply `self`, then `rhs`), without
+    /// allocating. On a degree error, `self` is unchanged.
+    pub fn compose_assign(&mut self, rhs: &Self) -> Result<()> {
+        self.check_same_degree(rhs)?;
+        for x in self.images.iter_mut() {
+            *x = rhs.images[*x as usize];
+        }
+        Ok(())
+    }
+
     /// Reuse the caller's allocation. On a degree error, `out` is unchanged.
     pub fn compose_into(&self, rhs: &Self, out: &mut Vec<u32>) -> Result<()> {
-        if rhs.degree() != self.degree() {
-            return Err(Error::DegreeMismatch {
-                expected: self.degree(),
-                actual: rhs.degree(),
-            });
-        }
+        self.check_same_degree(rhs)?;
         out.clear();
         out.extend(self.images.iter().map(|&x| rhs.images[x as usize]));
         Ok(())
@@ -174,12 +198,7 @@ impl Permutation {
 
     /// Conjugate `self` by `by` in right action: `by^-1 * self * by`.
     pub fn conjugate_by(&self, by: &Self) -> Result<Self> {
-        if by.degree() != self.degree() {
-            return Err(Error::DegreeMismatch {
-                expected: self.degree(),
-                actual: by.degree(),
-            });
-        }
+        self.check_same_degree(by)?;
         let mut images = vec![0; self.degree()];
         for (x, &bx) in by.images.iter().enumerate() {
             images[bx as usize] = by.images[self.images[x] as usize];
@@ -189,12 +208,7 @@ impl Permutation {
 
     /// Group-theoretic commutator `[self, other] = self^-1 * other^-1 * self * other`.
     pub fn commutator(&self, other: &Self) -> Result<Self> {
-        if other.degree() != self.degree() {
-            return Err(Error::DegreeMismatch {
-                expected: self.degree(),
-                actual: other.degree(),
-            });
-        }
+        self.check_same_degree(other)?;
         let self_inv = self.inverse();
         let other_inv = other.inverse();
         let mut images = Vec::with_capacity(self.degree());
@@ -234,28 +248,27 @@ impl Permutation {
         cycles
     }
 
+    /// Lengths of all cycles, fixed points included, by least point.
+    fn cycle_lengths(&self) -> impl Iterator<Item = usize> + '_ {
+        let mut visited = vec![false; self.degree()];
+        (0..self.degree()).filter_map(move |start| {
+            if visited[start] {
+                return None;
+            }
+            let mut length = 0;
+            let mut point = start;
+            while !visited[point] {
+                visited[point] = true;
+                point = self.images[point] as usize;
+                length += 1;
+            }
+            Some(length)
+        })
+    }
+
     /// Sorted `(cycle_length, multiplicity)` pairs for all moved cycles (`length >= 2`).
     pub fn cycle_structure(&self) -> Vec<(usize, usize)> {
-        let n = self.degree();
-        let mut visited = vec![false; n];
-        let mut lengths = Vec::new();
-        for start in 0..n {
-            if visited[start] {
-                continue;
-            }
-            visited[start] = true;
-            let mut cur = self.images[start] as usize;
-            if cur == start {
-                continue;
-            }
-            let mut len = 1usize;
-            while cur != start {
-                visited[cur] = true;
-                len += 1;
-                cur = self.images[cur] as usize;
-            }
-            lengths.push(len);
-        }
+        let mut lengths: Vec<usize> = self.cycle_lengths().filter(|&l| l > 1).collect();
         lengths.sort_unstable();
         let mut out: Vec<(usize, usize)> = Vec::new();
         for len in lengths {
@@ -277,23 +290,10 @@ impl Permutation {
         order
     }
 
-    /// Sign (`1` for even, `-1` for odd) of this permutation.
+    /// Sign (`1` for even, `-1` for odd) of this permutation: a cycle of
+    /// length `l` is a product of `l - 1` transpositions.
     pub fn sign(&self) -> i8 {
-        let n = self.degree();
-        let mut visited = vec![false; n];
-        let mut transpositions = 0usize;
-        for start in 0..n {
-            if visited[start] {
-                continue;
-            }
-            visited[start] = true;
-            let mut cur = self.images[start] as usize;
-            while cur != start {
-                visited[cur] = true;
-                transpositions += 1;
-                cur = self.images[cur] as usize;
-            }
-        }
+        let transpositions: usize = self.cycle_lengths().map(|l| l - 1).sum();
         if transpositions % 2 == 0 { 1 } else { -1 }
     }
 

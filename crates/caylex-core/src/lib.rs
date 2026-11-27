@@ -131,13 +131,15 @@ impl GroupOrder {
         Self(vec![1])
     }
 
-    pub fn from_u128(value: u128) -> Self {
-        if value == 0 {
-            return Self::zero();
+    pub fn from_u128(mut value: u128) -> Self {
+        let mut limbs = Vec::with_capacity(5);
+        loop {
+            limbs.push((value % u128::from(Self::BASE)) as u32);
+            value /= u128::from(Self::BASE);
+            if value == 0 {
+                return Self(limbs);
+            }
         }
-        let mut out = Self::one();
-        out.multiply_u128(value);
-        out
     }
 
     pub fn is_zero(&self) -> bool {
@@ -177,34 +179,12 @@ impl GroupOrder {
     }
 
     pub fn multiply_u128(&mut self, factor: u128) {
-        if let Ok(small) = u32::try_from(factor) {
-            self.multiply(small);
-            return;
+        // A base-1e9 limb times an arbitrary u128 can overflow; split the
+        // factor into limbs too, so each accumulation fits in u64.
+        match u32::try_from(factor) {
+            Ok(small) => self.multiply(small),
+            Err(_) => self.multiply_order(&Self::from_u128(factor)),
         }
-        if self.is_zero() {
-            return;
-        }
-        // Multiplying a base-1e9 limb directly by an arbitrary u128 can
-        // overflow even though this type's result is unbounded. Split the
-        // coefficient into limbs too; each accumulation then fits in u64.
-        let mut digits = Vec::new();
-        let mut remaining = factor;
-        while remaining != 0 {
-            digits.push((remaining % 1_000_000_000) as u32);
-            remaining /= 1_000_000_000;
-        }
-        let mut product = vec![0u32; self.0.len() + digits.len()];
-        for (i, &left) in self.0.iter().enumerate() {
-            let mut carry = 0u64;
-            for (j, &right) in digits.iter().enumerate() {
-                let value = u64::from(left) * u64::from(right) + u64::from(product[i + j]) + carry;
-                product[i + j] = (value % Self::BASE) as u32;
-                carry = value / Self::BASE;
-            }
-            product[i + digits.len()] = carry as u32;
-        }
-        self.0 = product;
-        self.normalize();
     }
 
     pub fn multiply_order(&mut self, other: &Self) {

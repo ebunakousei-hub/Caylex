@@ -33,6 +33,7 @@ use caylex_graph::ColoredDigraph;
 use caylex_permutation::Permutation;
 use std::collections::HashMap;
 use std::mem::size_of;
+use std::sync::{Mutex, TryLockError};
 
 /// A combinatorial object on the points `0..n`, acted on pointwise.
 ///
@@ -109,6 +110,15 @@ struct Auxiliary {
     out: Vec<(u32, u32)>,
     in_offsets: Vec<usize>,
     inn: Vec<(u32, u32)>,
+    /// Rank of each vertex colour among the distinct vertex colours, so
+    /// that `static_rank[v] < static_rank[w]` iff `colors[v] < colors[w]`.
+    static_rank: Vec<u32>,
+    /// Start of each static colour block in `template`, and the total.
+    block_start: Vec<usize>,
+    /// Vertices grouped by static colour, ascending; inside a block the
+    /// points come first (their slots are rewritten per call in cell
+    /// order) and the extra vertices last.
+    template: Vec<u32>,
 }
 impl Auxiliary {
     fn new(points: usize, colors: Vec<(u64, u64)>, arcs: &[(u32, u32, u32)]) -> Result<Self> {
@@ -145,6 +155,28 @@ impl Auxiliary {
         };
         let (out_offsets, out) = csr(false);
         let (in_offsets, inn) = csr(true);
+        let mut palette = colors.clone();
+        palette.sort_unstable();
+        palette.dedup();
+        let static_rank: Vec<u32> = colors
+            .iter()
+            .map(|c| palette.binary_search(c).expect("present") as u32)
+            .collect();
+        // Stable counting sort by static rank: points (vertices below
+        // `points`) precede the extra vertices inside every block.
+        let mut block_start = vec![0usize; palette.len() + 1];
+        for &k in &static_rank {
+            block_start[k as usize + 1] += 1;
+        }
+        for k in 0..palette.len() {
+            block_start[k + 1] += block_start[k];
+        }
+        let mut cursor = block_start.clone();
+        let mut template = vec![0u32; total];
+        for (v, &k) in static_rank.iter().enumerate() {
+            template[cursor[k as usize]] = v as u32;
+            cursor[k as usize] += 1;
+        }
         checkpoint()?;
         Ok(Self {
             points,
@@ -153,6 +185,9 @@ impl Auxiliary {
             out,
             in_offsets,
             inn,
+            static_rank,
+            block_start,
+            template,
         })
     }
     fn total(&self) -> usize {
@@ -163,18 +198,135 @@ impl Auxiliary {
             + (self.out_offsets.len() + self.in_offsets.len()) * size_of::<usize>()
             + (self.out.len() + self.inn.len()) * size_of::<(u32, u32)>()
     }
+    /// The refinement key of `v` under `color`, after its own colour.
+    #[inline]
+    fn signature(&self, v: usize, color: &[u32]) -> u64 {
+        let out = self.out[self.out_offsets[v]..self.out_offsets[v + 1]]
+            .iter()
+            .map(|&(w, c)| mix(u64::from(color[w as usize]) << 32 | u64::from(c)))
+            .fold(0u64, u64::wrapping_add);
+        let inn = self.inn[self.in_offsets[v]..self.in_offsets[v + 1]]
+            .iter()
+            .map(|&(w, c)| mix((u64::from(color[w as usize]) << 32 | u64::from(c)) ^ 0x5555_5555))
+            .fold(0u64, u64::wrapping_add);
+        mix(out) ^ inn
+    }
     /// Stable colours of all vertices, starting from the cells of `p` on the
-    /// points and the given colours on every vertex. Returns the colour ranks
-    /// and a fingerprint of the colour classes of the extra vertices.
-    fn refine(&self, p: &Partition) -> Result<(Vec<u32>, u64, u32)> {
+    /// points and the given colours on every vertex. Leaves the colour ranks
+    /// in `scratch.color[..total]` and returns a fingerprint of the colour
+    /// classes of the extra vertices and the number of colours.
+    ///
+    /// Each round ranks the keys `(colour, signature)`; the colour is the
+    /// primary key, so the new ranks are the old classes in order, each
+    /// split by ascending signature. The classes are kept as contiguous
+    /// runs of `scratch.order`, so a round sorts only inside classes, and a
+    /// singleton class (which cannot split) needs no signature at all. The
+    /// ranks, counts and fingerprints are exactly those of sorting all
+    /// `total` keys every round, as [`Self::refine_reference`] does.
+    fn refine(&self, p: &Partition, scratch: &mut Scratch) -> Result<(u64, u32)> {
         checkpoint()?;
         let total = self.total();
-        let mix = |mut z: u64| {
-            z = z.wrapping_add(0x9E37_79B9_7F4A_7C15);
-            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-            z ^ (z >> 31)
-        };
+        let blocks = self.block_start.len() - 1;
+        scratch.reserve(total, blocks);
+        let Scratch {
+            color,
+            next_color,
+            order,
+            starts,
+            next_starts,
+            cursor,
+            keyed,
+        } = scratch;
+        // `color` and `next_color` stay whole vectors (at least `total`
+        // long) so that a round can swap them.
+        let order = &mut order[..total];
+        // Initial colours: rank of (vertex colour, cell) for points and
+        // (vertex colour, after every cell) for extra vertices. Visiting the
+        // cells in ascending order fills each block's point slots sorted by
+        // cell; the extra vertices stay at the end of their block.
+        order.copy_from_slice(&self.template);
+        cursor.clear();
+        cursor.extend_from_slice(&self.block_start[..blocks]);
+        let mut cell = 0;
+        while cell < p.degree() {
+            for &v in p.cell(cell) {
+                let k = self.static_rank[v as usize] as usize;
+                order[cursor[k]] = v;
+                cursor[k] += 1;
+            }
+            cell = p.next_cell(cell);
+        }
+        starts.clear();
+        let mut previous = None;
+        for (i, &v) in order.iter().enumerate() {
+            let cell = if (v as usize) < self.points {
+                p.cell_of(v)
+            } else {
+                usize::MAX
+            };
+            let key = (self.static_rank[v as usize], cell);
+            if previous != Some(key) {
+                starts.push(i);
+                previous = Some(key);
+            }
+            color[v as usize] = (starts.len() - 1) as u32;
+        }
+        starts.push(total);
+        let mut count = starts.len() - 1;
+        // A discrete colouring is stable: the next round would only confirm it.
+        while count < total {
+            checkpoint()?;
+            next_starts.clear();
+            for k in 0..count {
+                let (a, b) = (starts[k], starts[k + 1]);
+                if b - a == 1 {
+                    next_color[order[a] as usize] = next_starts.len() as u32;
+                    next_starts.push(a);
+                    continue;
+                }
+                keyed.clear();
+                keyed.extend(
+                    order[a..b]
+                        .iter()
+                        .map(|&v| (self.signature(v as usize, color), v)),
+                );
+                keyed.sort_unstable();
+                for (j, &(key, v)) in keyed.iter().enumerate() {
+                    if j == 0 || key != keyed[j - 1].0 {
+                        next_starts.push(a + j);
+                    }
+                    order[a + j] = v;
+                    next_color[v as usize] = (next_starts.len() - 1) as u32;
+                }
+            }
+            next_starts.push(total);
+            let refined = next_starts.len() - 1;
+            if refined == count {
+                // No class split, so the new ranks equal the old ones.
+                break;
+            }
+            std::mem::swap(color, next_color);
+            std::mem::swap(starts, next_starts);
+            count = refined;
+        }
+        // `order` lists the vertices by ascending colour, so the colours of
+        // the extra vertices appear sorted.
+        let fingerprint = order
+            .iter()
+            .filter(|&&v| v as usize >= self.points)
+            .fold((total - self.points) as u64, |h, &v| {
+                mix(h ^ u64::from(color[v as usize]))
+            });
+        checkpoint()?;
+        Ok((fingerprint, count as u32))
+    }
+    /// The original whole-digraph recolouring: every round sorts the keys
+    /// of all vertices. Kept as the specification [`Self::refine`] is
+    /// tested against.
+    #[cfg(test)]
+    fn refine_reference(&self, p: &Partition) -> Result<(Vec<u32>, u64, u32)> {
+        checkpoint()?;
+        let total = self.total();
         // Initial colours: (vertex colour, cell) for points, (colour, extra).
         let mut initial: Vec<((u64, u64, u64), u32)> = (0..total)
             .map(|v| {
@@ -220,7 +372,47 @@ impl Auxiliary {
     }
 }
 
+/// The SplitMix64 finaliser.
+#[inline]
+fn mix(mut z: u64) -> u64 {
+    z = z.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+/// Buffers of [`Auxiliary::refine`], reused across calls; their contents
+/// never outlive one call.
+#[derive(Debug, Default)]
+struct Scratch {
+    /// Colour rank of every vertex.
+    color: Vec<u32>,
+    next_color: Vec<u32>,
+    /// The vertices, grouped by colour class in ascending colour.
+    order: Vec<u32>,
+    /// Start of each class in `order`, then the vertex count.
+    starts: Vec<usize>,
+    next_starts: Vec<usize>,
+    /// Next free point slot of each static colour block.
+    cursor: Vec<usize>,
+    /// (signature, vertex) of one class being split.
+    keyed: Vec<(u64, u32)>,
+}
+impl Scratch {
+    fn reserve(&mut self, total: usize, blocks: usize) {
+        for buffer in [&mut self.color, &mut self.next_color, &mut self.order] {
+            if buffer.len() < total {
+                buffer.resize(total, 0);
+            }
+        }
+        self.starts.reserve(total + 1);
+        self.next_starts.reserve(total + 1);
+        self.cursor.reserve(blocks);
+    }
+}
+
 /// Colours are the ranks of the sorted keys (equal keys, equal colour).
+#[cfg(test)]
 fn rank<K: Ord + Copy>(keys: &mut [(K, u32)], color: &mut [u32]) -> u32 {
     keys.sort_unstable();
     let mut next = 0u32;
@@ -245,13 +437,29 @@ enum Leaf {
 /// A constraint given by a coloured digraph on the points and extra
 /// vertices: a permutation of the points is accepted when it extends to an
 /// isomorphism of the digraphs that maps extra vertices to extra vertices.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct ExtraVertexRefiner {
     degree: usize,
     left: Auxiliary,
     right: Option<Auxiliary>,
     leaf: Leaf,
     stabilizer: bool,
+    /// Refinement buffers. A call that finds them in use (the refiner is
+    /// shared by concurrent searches) works in fresh buffers instead; the
+    /// result does not depend on which.
+    scratch: Mutex<Scratch>,
+}
+impl Clone for ExtraVertexRefiner {
+    fn clone(&self) -> Self {
+        Self {
+            degree: self.degree,
+            left: self.left.clone(),
+            right: self.right.clone(),
+            leaf: self.leaf.clone(),
+            stabilizer: self.stabilizer,
+            scratch: Mutex::default(),
+        }
+    }
 }
 impl ExtraVertexRefiner {
     /// A digraph on `degree` points (vertices `0..degree`) and
@@ -277,6 +485,7 @@ impl ExtraVertexRefiner {
             stabilizer: right.is_none(),
             right,
             leaf: Leaf::Digraph,
+            scratch: Mutex::default(),
         })
     }
     /// The stabilizer of a digraph with extra vertices.
@@ -305,6 +514,7 @@ impl ExtraVertexRefiner {
             },
             stabilizer,
             leaf: Leaf::Structure { left, right },
+            scratch: Mutex::default(),
         })
     }
     /// The stabilizer of a composite object.
@@ -416,6 +626,9 @@ impl Refiner for ExtraVertexRefiner {
     fn degree(&self) -> usize {
         self.degree
     }
+    fn certified_equivariant(&self) -> bool {
+        true
+    }
     fn reaches_fixpoint(&self) -> bool {
         true
     }
@@ -438,7 +651,25 @@ impl Refiner for ExtraVertexRefiner {
         ctx: &mut RefinementContext<'_>,
     ) -> Result<bool> {
         let aux = self.side(side);
-        let (colors, fingerprint, count) = aux.refine(p)?;
+        let mut guard;
+        let mut fresh;
+        let scratch: &mut Scratch = match self.scratch.try_lock() {
+            Ok(g) => {
+                guard = g;
+                &mut guard
+            }
+            // Every call rewrites the buffers before reading them, so a
+            // panic in an earlier call leaves nothing stale behind.
+            Err(TryLockError::Poisoned(e)) => {
+                guard = e.into_inner();
+                &mut guard
+            }
+            Err(TryLockError::WouldBlock) => {
+                fresh = Scratch::default();
+                &mut fresh
+            }
+        };
+        let (fingerprint, count) = aux.refine(p, scratch)?;
         // The colour classes of the extra vertices must correspond on both
         // sides; the trace compares them, which prunes transporter branches
         // whose extra vertices cannot be matched.
@@ -447,7 +678,7 @@ impl Refiner for ExtraVertexRefiner {
             cell: 0,
             color: fingerprint,
             count,
-        }) && ctx.split_by_labels(p, &colors[..self.degree], 7))
+        }) && ctx.split_by_labels(p, &scratch.color[..self.degree], 7))
     }
     fn is_satisfied(&self, p: &Permutation) -> bool {
         self.try_is_satisfied(p).unwrap_or(false)
@@ -475,6 +706,95 @@ impl Refiner for ExtraVertexRefiner {
                 .map_points(&|x| position[x as usize])
                 .normalized()
                 .encode(out);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Rng(u64);
+    impl Rng {
+        fn below(&mut self, n: usize) -> usize {
+            self.0 = self.0.wrapping_add(1);
+            (mix(self.0) % n as u64) as usize
+        }
+    }
+
+    fn check(aux: &Auxiliary, p: &Partition, scratch: &mut Scratch) {
+        let (colors, fingerprint, count) = aux.refine_reference(p).unwrap();
+        let got = aux.refine(p, scratch).unwrap();
+        assert_eq!(got, (fingerprint, count));
+        assert_eq!(&scratch.color[..aux.total()], &colors[..]);
+    }
+
+    /// Random partitions of the points, coarse and after individualising.
+    fn partitions(n: usize, rng: &mut Rng, mut f: impl FnMut(&Partition)) {
+        for classes in [1, 2, n.max(1)] {
+            let keys: Vec<u32> = (0..n).map(|_| rng.below(classes) as u32).collect();
+            let mut p = Partition::new(&keys).unwrap();
+            f(&p);
+            for _ in 0..n.min(3) {
+                if let Some(cell) = p.branching_cell() {
+                    let v = p.cell(cell)[rng.below(p.cell(cell).len())];
+                    p.individualize(v);
+                    f(&p);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn bucketed_refinement_matches_whole_digraph_sorting() {
+        let mut rng = Rng(7);
+        // One scratch across all sizes, as a refiner reuses it.
+        let mut scratch = Scratch::default();
+        for case in 0..300 {
+            let n = rng.below(9);
+            let extra = rng.below(7);
+            let total = n + extra;
+            if total == 0 {
+                continue;
+            }
+            let palette = 1 + rng.below(3);
+            let colors: Vec<(u64, u64)> =
+                (0..total).map(|_| (0, rng.below(palette) as u64)).collect();
+            let arcs: Vec<(u32, u32, u32)> = (0..rng.below(3 * total + 1))
+                .map(|_| {
+                    (
+                        rng.below(total) as u32,
+                        rng.below(total) as u32,
+                        rng.below(1 + case % 3) as u32,
+                    )
+                })
+                .collect();
+            let aux = Auxiliary::new(n, colors, &arcs).unwrap();
+            partitions(n, &mut rng, |p| check(&aux, p, &mut scratch));
+        }
+    }
+
+    #[test]
+    fn bucketed_refinement_matches_on_structures() {
+        let mut scratch = Scratch::default();
+        let pair = |a, b| Structure::Set(vec![Structure::Point(a), Structure::Point(b)]);
+        let objects = [
+            Structure::Set((0..6).map(|i| pair(i, (i + 1) % 6)).collect()),
+            Structure::Tuple(vec![
+                Structure::Set(vec![pair(0, 1), pair(2, 3)]),
+                Structure::Tuple(vec![Structure::Point(4), Structure::Constant(9)]),
+                Structure::Set(vec![pair(1, 5), Structure::Point(3)]),
+            ]),
+            Structure::Set(vec![
+                Structure::Tuple(vec![Structure::Point(0), Structure::Point(1)]),
+                Structure::Tuple(vec![Structure::Point(1), Structure::Point(0)]),
+                Structure::Tuple(vec![Structure::Point(2), Structure::Point(3)]),
+            ]),
+        ];
+        let mut rng = Rng(11);
+        for object in &objects {
+            let aux = encode(6, &object.normalized()).unwrap();
+            partitions(6, &mut rng, |p| check(&aux, p, &mut scratch));
         }
     }
 }

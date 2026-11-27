@@ -147,7 +147,7 @@ let result = graph.analyze_structural(SearchConfig::default())?;
 assert_eq!(result.automorphisms.order().to_string(), "720000000");
 assert_eq!(result.structure.union_nodes, 1);
 assert_eq!(result.structure.largest_generic_search, 5);
-assert_eq!(STRUCTURAL_CANONICAL_CODE_VERSION, 5);
+assert_eq!(STRUCTURAL_CANONICAL_CODE_VERSION, 6);
 ```
 
 `Graph::analyze_structural` は、連結成分・補グラフの成分・双子頂点の類で再帰的に分解し、分解できない部分にだけ汎用探索を使います。同型な成分はwreath積、双子の類は対称群として組み立て、生成元は元の頂点上の置換として返します。各生成元が自己同型であることを検査し、BSGSは積公式の位数で認証します。どの規則が使われたかは `structure`（`StructureStats`）に入ります。構造認識で分解できなかった片は、全体を汎用探索します。`node_limit` は全ての汎用探索の合計に対する上限です。
@@ -158,11 +158,13 @@ assert_eq!(STRUCTURAL_CANONICAL_CODE_VERSION, 5);
 
 `ColoredDigraph::analyze_structural` は頂点・弧に色のある有向グラフ（ループと異なる色の並行弧を含む）を弱連結成分と双子類（両向きの弧の色の集合が等しく、他の全ての頂点との弧の色が等しい頂点の組）で再帰的に分解し、さらに極大強モジュール（両向きの弧の色の組を「ラベル」として、外の各頂点が全体に同じラベルを持つ頂点集合）で分解します。他の全ての頂点に一つのラベルを持つ頂点の連鎖は、残りを複製せずに反復で剥がします（深さの上限に数えない）。根が完全（子の間が一つの対称なラベル）なら成分と同じく同型な子の花輪積、線形（子が一列に並び、前から後ろへ一つの非対称なラベル）なら子の群の直積、素なら商を子のコードで色付けして探索します（`StructureStats::join_nodes`・`linear_nodes`・`module_nodes`）。コードは同じ版番号の下で有向グラフ同士でだけ比較できます。
 
-**構造的正準コードの互換性:** `analyze_structural` の `canonical_code` は `STRUCTURAL_CANONICAL_CODE_VERSION = 5` に従います。版4との違いは有向グラフの普遍頂点の連鎖を反復で剥がすこと（剥離は深さの上限に数えない）で、版4の解析で `depth_fallbacks > 0` だった有向グラフだけのコードが変わります。無向グラフのコードは版4と同一です。版3と版4の違いは有向グラフ（`ColoredDigraph`）だけで、版4の解析で `module_nodes`・`linear_nodes`・`join_nodes` のいずれかが正になる有向グラフのコードが変わります。無向グラフのコードは版3と同一です。版2と版3の違いは、版3の解析で `module_nodes > 0` となるグラフだけで、それ以外のグラフのコードは版2と同一です。版1と版2の違いは、版1の解析で `depth_fallbacks > 0` だったグラフ（深さ160を超える入れ子）だけです。`analyze` の `CANONICAL_CODE_VERSION = 5` のコードとは代表元の選び方が異なり、互いに比較できません。同じAPIのコード同士では、等しいことと同型であることが同値です。`analyze` のコードと正準ラベルの規則は0.6.3から変わっていません。
+**構造的正準コードの互換性:** `analyze_structural` の `canonical_code` は `STRUCTURAL_CANONICAL_CODE_VERSION = 6` に従います。版5との違いは分解を再帰ではなく明示的な作業スタックで辿ること（入れ子の深さに上限がなく、深さを理由に一般探索へ切り替えない）で、版5の解析で `depth_fallbacks > 0` だった無向グラフ・有向グラフだけのコードが変わります（版6では `depth_fallbacks` は常に0です）。版4と版5の違いは有向グラフの普遍頂点の連鎖を反復で剥がすこと（剥離は深さの上限に数えない）で、版4の解析で `depth_fallbacks > 0` だった有向グラフだけのコードが変わります。無向グラフのコードは版4と同一です。版3と版4の違いは有向グラフ（`ColoredDigraph`）だけで、版4の解析で `module_nodes`・`linear_nodes`・`join_nodes` のいずれかが正になる有向グラフのコードが変わります。無向グラフのコードは版3と同一です。版2と版3の違いは、版3の解析で `module_nodes > 0` となるグラフだけで、それ以外のグラフのコードは版2と同一です。版1と版2の違いは、版1の解析で `depth_fallbacks > 0` だったグラフ（深さ160を超える入れ子）だけです。`analyze` の `CANONICAL_CODE_VERSION = 5` のコードとは代表元の選び方が異なり、互いに比較できません。同じAPIのコード同士では、等しいことと同型であることが同値です。`analyze` のコードと正準ラベルの規則は0.6.3から変わっていません。
 
 `Graph::isomorphism_to` は、節点数を `2n+64` に制限した直接のTransporter探索を先に行い、制限内に同型を見つけるか探索木を尽くせばそれを答えとします。制限に達した場合だけ両方の構造的正準形を比べます。返る写像は従来と異なる（同じく正しい）同型になることがあります。
 
 探索結果のBSGSは、探索が参照パス上で数えた正確な群位数で完全性を証明します（`PermutationGroup::with_base_and_exact_order`）。呼び出し側が証明した上界を使う `with_base_and_order_bound` も公開しています。上界は推定ではなく定理でなければなりません。デバッグビルドでは認証した鎖を完全なSchreier検査にかけます。0.6.5から、この二つはまず生成元を与えられた基底の強生成系とみなし、各段に「それより前の基底点を固定する生成元」を入れて一回ずつ木探索します（点ごとの「その点を動かす生成元」の表で探索するので、疎な生成元では軌道×動かす生成元数で済みます）。軌道長の積が位数に達すれば鎖は完全で、篩もSchreier生成元の検査も行いません（`BuildStats::direct_strong_chains`）。達しなければ従来の構築に戻ります。完成後に残す逆代表元表（深さ2以上の経路）は親の行からの一回の引き写しで直接作り、前向きの表と圧縮は経由しません。
+
+`verify` は鎖の作り方に依存しない厳密な検査です。生成元から、軌道ごとの直積・ブロック系の花輪積・原始因子（`Sym`、`Alt`、またはSchreier検査済みの小さな鎖）を組み合わせて、生成された群を含み位数の分かる群 `K` を作ります。鎖の位数が `|K|`（全生成元が偶置換なら `|K ∩ Alt|` も可）と一致すれば、各代表元が `K` に属することを確かめるだけで、受理集合が `K` そのものであることが数え上げから従います（`VerificationMethod::Overgroup`、構造は `VerificationReport::overgroup`、例 `Group(10) wr Sym(8)`）。一致しない群と、Schreier関係が少なく直接の検査の方が安い小さな鎖は、従来どおりSchreier閉包で検査します（`SchreierClosure`）。証明・反例テスト・測定は [docs/fast-verification-2026-11-26.md](docs/fast-verification-2026-11-26.md) と [docs/overgroup-and-search-2026-11-27.md](docs/overgroup-and-search-2026-11-27.md) にあります。
 
 位数による認証はRefinerの同変性を前提にします。契約を破るユーザー定義Refinerに備えて、Cargoの機能 `audit-certificates`（`caylex` または `caylex-bsgs`）を有効にすると、リリースビルドでも認証した全ての鎖に完全なSchreier検査を行います（`PermutationGroup::CERTIFICATES_AUDITED`）。安価な確率的検査として `PermutationGroup::audit_sample(標本数, 種)` は生成された群の乱元（product replacement）を篩い、不完全な鎖を高い確率で検出します（証明ではありません）。
 

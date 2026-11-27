@@ -266,6 +266,9 @@ impl Refiner for ColoredDigraphTransporter<'_> {
     fn degree(&self) -> usize {
         self.left.degree()
     }
+    fn certified_equivariant(&self) -> bool {
+        true
+    }
     fn memory_bytes(&self) -> usize {
         self.left.storage_bytes_lower_bound() + self.right.storage_bytes_lower_bound()
     }
@@ -308,6 +311,9 @@ impl Refiner for ColoredDigraphTransporter<'_> {
 impl Refiner for ColoredDigraph {
     fn degree(&self) -> usize {
         self.degree()
+    }
+    fn certified_equivariant(&self) -> bool {
+        true
     }
     fn memory_bytes(&self) -> usize {
         self.storage_bytes_lower_bound()

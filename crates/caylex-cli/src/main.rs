@@ -107,7 +107,9 @@ fn group(request: &Value) -> Result<Value> {
     {
         let start = Instant::now();
         let report = g.verify()?;
-        result["verification"] = json!({ "passed": true, "schreier_relations": report.schreier_relations,
+        result["verification"] = json!({ "passed": true, "method": report.method.name(),
+            "overgroup": report.overgroup,
+            "schreier_relations": report.schreier_relations,
             "elapsed_ns": start.elapsed().as_nanos() as u64 });
     }
     if let Some(name) = request.get("name") {
