@@ -112,7 +112,12 @@ pub fn toric_code() -> Result<FusionCategory<Cyclotomic>> {
 /// The Fibonacci category over `Q(ζ_5)`: simples `1 = 0`, `τ = 1`, `τ ⊗ τ =
 /// 1 + τ`. The unitary F-matrix `F^{τττ}_τ = [[φ⁻¹, φ^{−1/2}], [φ^{−1/2},
 /// −φ⁻¹]]` (`φ` the golden ratio) needs `√φ`, which is in no cyclotomic
-/// field (the Galois closure of `Q(√φ)` has a dihedral group); the gauge
+/// field (`Q(√φ)` is not Galois over `Q`, while every subfield of `Q(ζ_n)`
+/// is), and no other unitary gauge is cyclotomic either: `F_{11} = φ⁻¹` is
+/// gauge invariant, so unitarity forces `F_{1τ} \bar F_{1τ} = 1 − φ⁻² =
+/// φ⁻¹`, which in `Q(ζ_n)` would be totally positive (complex conjugation
+/// commutes with every embedding of an abelian field), while its conjugate
+/// `−φ` is negative. The gauge
 /// `u^{ττ}_1 / (u^{ττ}_τ)² = √φ` turns it into `[[φ⁻¹, 1], [φ⁻¹, −φ⁻¹]]` with
 /// entries in `Q(√5) ⊂ Q(ζ_5)`, `φ⁻¹ = ζ + ζ⁴`, and leaves `F^{τττ}_1 = 1`
 /// and the symbols with a unit index. The R-symbols `R^{ττ}_1 = e^{−4πi/5}
