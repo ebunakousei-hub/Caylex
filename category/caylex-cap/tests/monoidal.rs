@@ -28,10 +28,10 @@ fn finite_sets() {
 #[test]
 fn matrices() {
     // The bifunctor law is checked over the pairs of composable pairs of
-    // listed morphisms, about 250 000 Kronecker products among `0..=2` over
-    // `F_2`; so the monoidal axioms are checked there once, and otherwise on
-    // `0..=1`, while the braiding and the closed structure (whose checks
-    // are over pairs of morphisms at most) are checked on `0..=2`.
+    // listed morphisms (about 250 000 among `0..=2` over `F_2`, each one
+    // composite of tabulated tensor products); so the monoidal axioms are
+    // checked there once, and otherwise on `0..=1`, while the braiding and
+    // the closed structure are checked on `0..=2`.
     let m = MatrixCategory::new(2).unwrap();
     check::monoidal_axioms(&m, &[0, 1, 2], LIMIT).unwrap();
     for (p, objects) in [(2, vec![0, 1]), (3, vec![0, 1])] {

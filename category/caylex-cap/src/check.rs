@@ -75,6 +75,19 @@
 //! on its morphisms); computing both sides from the values relies on the
 //! same to say anything about the morphisms. So each law is checked for
 //! the same morphisms as by computing both sides.
+//!
+//! The checks of homomorphism structures and of monoidal structures use
+//! the same tables of composites (with any listed morphism equal to `f ;
+//! g`, as for functors), and compute `ν(f)`, `H(alpha, beta)` and `f ⊗ g`
+//! once for each listed morphism or pair of them: `H(alpha' ; alpha, beta ;
+//! beta')`, `ν((alpha ; h) ; beta)` and `(f ; f') ⊗ (g ; g')` are read at
+//! the listed morphisms equal to the composites, as `H`, `ν` and `⊗` take
+//! equal morphisms to equal values. A law that compares a composite in `V`
+//! (or of tensor products) with such a value costs one composite per
+//! instance instead of three to five operations. The lattice of
+//! subobjects is checked likewise: each operation once per element or
+//! pair, the containment `m ≤ n` (by listing) once per pair of distinct
+//! morphisms compared.
 use crate::additive::{HasCokernels, HasDirectSums, HasKernels, PreAdditive};
 use crate::category::{Category, FiniteHomSets, Opposite};
 use crate::diagrams::{DiagramOf, HasFiniteColimits, HasFiniteLimits};
@@ -724,6 +737,7 @@ impl<'a, C: FiniteHomSets> Listing<'a, C> {
     /// `(i · n + j) · n + k`; empty where there is no composable pair.
     fn all_composites(
         &self,
+        find: Find,
         check: impl Fn(&C::Morphism, (usize, usize, usize)) -> Result<()>,
     ) -> Result<Vec<Vec<usize>>> {
         let n = self.n;
@@ -732,11 +746,53 @@ impl<'a, C: FiniteHomSets> Listing<'a, C> {
             for j in 0..n {
                 for k in 0..n {
                     let check = |fg: &C::Morphism| check(fg, (i, j, k));
-                    tables.push(self.composites((i, j, k), Find::First, check)?);
+                    tables.push(self.composites((i, j, k), find, check)?);
                 }
             }
         }
         Ok(tables)
+    }
+
+    /// A value for every pair of listed morphisms, `value(f, g)` for `f` in
+    /// `hom(p, q)` and `g` in `hom(r, s)`, by the ends (see [`PairTable`]).
+    fn pair_table<M>(
+        &self,
+        mut value: impl FnMut((usize, usize), (usize, usize), &C::Morphism, &C::Morphism) -> Result<M>,
+    ) -> Result<PairTable<M>> {
+        let n = self.n;
+        let mut cells = Vec::with_capacity(n * n * n * n);
+        for p in 0..n {
+            for q in 0..n {
+                for r in 0..n {
+                    for s in 0..n {
+                        let (fs, gs) = (self.hom(p, q), self.hom(r, s));
+                        let mut cell = Vec::with_capacity(fs.len() * gs.len());
+                        for f in fs {
+                            for g in gs {
+                                cell.push(value((p, q), (r, s), f, g)?);
+                            }
+                        }
+                        cells.push(cell);
+                    }
+                }
+            }
+        }
+        Ok(PairTable { n, cells })
+    }
+}
+
+/// A value for every pair `(f, g)` of listed morphisms, `f: objects[p] →
+/// objects[q]` and `g: objects[r] → objects[s]`: cell `((p · n + q) · n + r)
+/// · n + s`, row `f`, column `g`.
+struct PairTable<M> {
+    n: usize,
+    cells: Vec<Vec<M>>,
+}
+
+impl<M> PairTable<M> {
+    fn cell(&self, (p, q): (usize, usize), (r, s): (usize, usize)) -> &[M] {
+        let n = self.n;
+        &self.cells[((p * n + q) * n + r) * n + s]
     }
 }
 
@@ -851,7 +907,7 @@ pub fn category_axioms<C: FiniteHomSets>(c: &C, objects: &[C::Object], limit: us
             }
         }
     }
-    let tables = listing.all_composites(|fg, (i, _, k)| {
+    let tables = listing.all_composites(Find::First, |fg, (i, _, k)| {
         if !c.is_well_defined_morphism(fg)
             || c.source(fg) != objects[i]
             || c.range(fg) != objects[k]
@@ -1461,14 +1517,29 @@ pub fn cokernel<C: FiniteHomSets + HasCokernels + Clone>(
 }
 
 /// The laws of a homomorphism structure on the given objects (see
-/// [`crate::hom_structure`]): `ν` is a bijection `Hom(a, b) →
-/// Hom_V(1, H(a, b))` (injective on the listed morphisms, onto as both have
-/// as many, and inverted by `interpret_as_morphism`); it is natural, `ν(alpha
-/// ; h ; beta) = ν(h) ; H(alpha, beta)` for all listed `alpha: a' → a`, `h: a
-/// → b`, `beta: b → b'`; and `H` is a functor `C^op × C → V`, `H(id, id) =
-/// id` and `H(alpha' ; alpha, beta ; beta') = H(alpha, beta) ; H(alpha',
-/// beta')`, the last over the listed pairs of composable pairs among the
-/// objects.
+/// [`crate::hom_structure`]), over the listed morphisms among them, in
+/// this order:
+///
+/// 1. `ν` is a bijection `Hom(a, b) → Hom_V(1, H(a, b))`, inverted by
+///    `interpret_as_morphism`: `Hom_V(1, H(a, b))` lists as many points as
+///    `Hom(a, b)` has morphisms, each `ν(f)` is a well-defined morphism `1 →
+///    H(a, b)`, no two are equal (so `ν` is injective, and onto by the
+///    count), and `ν(f)` is interpreted back as `f`;
+/// 2. `H` is a functor `C^op × C → V`: for all `alpha: a' → a` and `beta: b
+///    → b'`, `H(alpha, beta)` is a well-defined morphism `H(a, b) → H(a',
+///    b')`; `H(id_a, id_b) = id`; and `H(alpha' ; alpha, beta ; beta') =
+///    H(alpha, beta) ; H(alpha', beta')` for all `alpha': a'' → a'` and
+///    `beta': b' → b''`;
+/// 3. `ν` is natural: `ν(alpha ; h ; beta) = ν(h) ; H(alpha, beta)` for all
+///    `alpha`, `h: a → b` and `beta`.
+///
+/// Each `ν(f)` and each `H(alpha, beta)` is computed once, for each listed
+/// morphism and each pair of them, and the composites `alpha' ; alpha`,
+/// `beta ; beta'` and `(alpha ; h) ; beta` are replaced by their positions
+/// in the listed hom-sets (where they must be), with `ν` and `H` read at
+/// the listed morphisms there: each instance of the laws of 2 and 3 costs
+/// one composite in `V` (see the module documentation, "Axioms, by tables";
+/// `ν` and `H` take equal morphisms to equal values).
 pub fn homomorphism_structure<C>(c: &C, objects: &[C::Object], limit: usize) -> Result<()>
 where
     C: FiniteHomSets + HasHomomorphismStructure,
@@ -1478,72 +1549,79 @@ where
     let one = c.distinguished_object()?;
     let axiom = Error::AxiomFails;
     let n = objects.len();
-    let mut homs = Vec::with_capacity(n * n);
-    for a in objects {
-        for b in objects {
-            let listed = c.morphisms(a, b, limit)?;
+    let listing = Listing::new(c, objects, limit)?;
+    // 1. `H(a, b)` and `ν` on `Hom(a, b)`, at `i · n + j`.
+    let mut values = Vec::with_capacity(n * n);
+    let mut nu = Vec::with_capacity(n * n);
+    for (i, a) in objects.iter().enumerate() {
+        for (j, b) in objects.iter().enumerate() {
+            let listed = listing.hom(i, j);
             let h = c.hom_structure_on_objects(a, b)?;
-            let points = v.morphisms(&one, &h, limit)?;
-            if points.len() != listed.len() {
+            if v.morphisms(&one, &h, limit)?.len() != listed.len() {
                 return Err(axiom("|Hom_V(1, H(a, b))| ≠ |Hom(a, b)|"));
             }
             let mut images = Vec::with_capacity(listed.len());
-            for f in &listed {
+            for f in listed {
                 let x = c.interpret_morphism(f)?;
-                if !v.is_well_defined_morphism(&x) || v.source(&x) != one || v.range(&x) != h {
+                if !goes(v, &x, &one, &h) {
                     return Err(axiom("ν(f) is not a morphism 1 → H(a, b)"));
-                }
-                if !c.is_equal_for_morphisms(&c.interpret_as_morphism(a, b, &x)?, f) {
-                    return Err(axiom("interpreting ν(f) back does not give f"));
                 }
                 if images.iter().any(|y| v.is_equal_for_morphisms(y, &x)) {
                     return Err(axiom("ν is not injective"));
                 }
+                if !c.is_equal_for_morphisms(&c.interpret_as_morphism(a, b, &x)?, f) {
+                    return Err(axiom("interpreting ν(f) back does not give f"));
+                }
                 images.push(x);
             }
-            let id =
-                c.hom_structure_on_morphisms(&c.identity_morphism(a), &c.identity_morphism(b))?;
-            if !v.is_equal_for_morphisms(&id, &v.identity_morphism(&h)) {
-                return Err(axiom("H(id_a, id_b) ≠ id"));
-            }
-            homs.push((listed, images));
+            values.push(h);
+            nu.push(images);
         }
     }
-    let hom = |i: usize, j: usize| &homs[i * n + j];
-    // Naturality and functoriality, for `alpha: a' → a` and `beta: b → b'`.
-    for (i2, i) in (0..n).flat_map(|x| (0..n).map(move |y| (x, y))) {
-        for (j, j2) in (0..n).flat_map(|x| (0..n).map(move |y| (x, y))) {
-            for alpha in &hom(i2, i).0 {
-                for beta in &hom(j, j2).0 {
-                    let h_ab = c.hom_structure_on_morphisms(alpha, beta)?;
-                    for (h, x) in hom(i, j).0.iter().zip(&hom(i, j).1) {
-                        let moved =
-                            c.pre_compose_list(&[alpha.clone(), h.clone(), beta.clone()])?;
-                        let left = c.interpret_morphism(&moved)?;
-                        if !v.is_equal_for_morphisms(&left, &v.pre_compose(x, &h_ab)?) {
-                            return Err(axiom("naturality: ν(α ; h ; β) ≠ ν(h) ; H(α, β)"));
-                        }
-                    }
-                    // `H(alpha' ; alpha, beta ; beta')` for `alpha': a'' → a'`
-                    // and `beta': b' → b''`.
-                    for i3 in 0..n {
-                        for j3 in 0..n {
-                            for alpha2 in &hom(i3, i2).0 {
-                                for beta2 in &hom(j2, j3).0 {
-                                    let whole = c.hom_structure_on_morphisms(
-                                        &c.pre_compose(alpha2, alpha)?,
-                                        &c.pre_compose(beta, beta2)?,
-                                    )?;
-                                    let parts = v.pre_compose(
-                                        &h_ab,
-                                        &c.hom_structure_on_morphisms(alpha2, beta2)?,
-                                    )?;
-                                    if !v.is_equal_for_morphisms(&whole, &parts) {
-                                        return Err(axiom(
-                                            "H(α' ; α, β ; β') ≠ H(α, β) ; H(α', β')",
-                                        ));
-                                    }
-                                }
+    let value = |i: usize, j: usize| &values[i * n + j];
+    // 2. `H(alpha, beta)` for `alpha` in `hom(i2, i)` and `beta` in `hom(j,
+    // j2)`, in the cell `((i2, i), (j, j2))`.
+    let h = listing.pair_table(|(i2, i), (j, j2), alpha, beta| {
+        let x = c.hom_structure_on_morphisms(alpha, beta)?;
+        if !goes(v, &x, value(i, j), value(i2, j2)) {
+            return Err(axiom("H(α, β) is not a morphism H(a, b) → H(a', b')"));
+        }
+        Ok(x)
+    })?;
+    for (i, a) in objects.iter().enumerate() {
+        for (j, b) in objects.iter().enumerate() {
+            let id =
+                c.hom_structure_on_morphisms(&c.identity_morphism(a), &c.identity_morphism(b))?;
+            if !v.is_equal_for_morphisms(&id, &v.identity_morphism(value(i, j))) {
+                return Err(axiom("H(id_a, id_b) ≠ id"));
+            }
+        }
+    }
+    // The positions of the composites `f ; g`, by triples of objects.
+    let tables = listing.all_composites(Find::Any, |_, _| Ok(()))?;
+    let composites = |i: usize, j: usize, k: usize| &tables[(i * n + j) * n + k];
+    let size = |i: usize, j: usize| listing.hom(i, j).len();
+    // `H(alpha' ; alpha, beta ; beta') = H(alpha, beta) ; H(alpha', beta')`
+    // for `alpha': i3 → i2`, `alpha: i2 → i`, `beta: j → j2`, `beta': j2 →
+    // j3`.
+    for (i2, i, j, j2) in quadruples(n) {
+        let outer = h.cell((i2, i), (j, j2));
+        for (i3, j3) in (0..n).flat_map(|x| (0..n).map(move |y| (x, y))) {
+            let (inner, whole) = (h.cell((i3, i2), (j2, j3)), h.cell((i3, i), (j, j3)));
+            let (alphas, betas) = (composites(i3, i2, i), composites(j, j2, j3));
+            let (n_alpha, n_beta, n_alpha2, n_beta2) =
+                (size(i2, i), size(j, j2), size(i3, i2), size(j2, j3));
+            let width = size(j, j3);
+            for alpha in 0..n_alpha {
+                for beta in 0..n_beta {
+                    let first = &outer[alpha * n_beta + beta];
+                    for alpha2 in 0..n_alpha2 {
+                        let row = &whole[alphas[alpha2 * n_alpha + alpha] * width..];
+                        for beta2 in 0..n_beta2 {
+                            let parts = v.pre_compose(first, &inner[alpha2 * n_beta2 + beta2])?;
+                            let whole = &row[betas[beta * n_beta2 + beta2]];
+                            if !v.is_equal_for_morphisms(whole, &parts) {
+                                return Err(axiom("H(α' ; α, β ; β') ≠ H(α, β) ; H(α', β')"));
                             }
                         }
                     }
@@ -1551,7 +1629,34 @@ where
             }
         }
     }
+    // 3. `ν(alpha ; h ; beta) = ν(h) ; H(alpha, beta)` for `alpha: i2 → i`,
+    // `h: i → j` and `beta: j → j2`.
+    for (i2, i, j, j2) in quadruples(n) {
+        let moved = h.cell((i2, i), (j, j2));
+        let (before, after) = (&nu[i * n + j], &nu[i2 * n + j2]);
+        let (first, then) = (composites(i2, i, j), composites(i2, j, j2));
+        let (n_h, n_beta) = (size(i, j), size(j, j2));
+        for alpha in 0..size(i2, i) {
+            for (x, nu_h) in before.iter().enumerate() {
+                let alpha_h = first[alpha * n_h + x];
+                for beta in 0..n_beta {
+                    let left = &after[then[alpha_h * n_beta + beta]];
+                    let right = v.pre_compose(nu_h, &moved[alpha * n_beta + beta])?;
+                    if !v.is_equal_for_morphisms(left, &right) {
+                        return Err(axiom("naturality: ν(α ; h ; β) ≠ ν(h) ; H(α, β)"));
+                    }
+                }
+            }
+        }
+    }
     Ok(())
+}
+
+/// The quadruples of `0..n`, in lexicographic order.
+fn quadruples(n: usize) -> impl Iterator<Item = (usize, usize, usize, usize)> {
+    (0..n).flat_map(move |a| {
+        (0..n).flat_map(move |b| (0..n).flat_map(move |c| (0..n).map(move |d| (a, b, c, d))))
+    })
 }
 
 /// The limit of a finite diagram, by definition: its cones are tested
@@ -1615,143 +1720,227 @@ fn inverse_pair<C: Category>(
         && c.is_equal_for_morphisms(&c.pre_compose(g, f)?, &c.identity_morphism(b)))
 }
 
-/// The listed morphisms among the objects, with their ends.
-fn listed_among<C: FiniteHomSets>(
-    c: &C,
-    objects: &[C::Object],
-    limit: usize,
-) -> Result<Vec<(usize, usize, C::Morphism)>> {
-    let mut out = Vec::new();
-    for (i, a) in objects.iter().enumerate() {
-        for (j, b) in objects.iter().enumerate() {
-            out.extend(c.morphisms(a, b, limit)?.into_iter().map(|f| (i, j, f)));
+/// The pairs, then the triples, of `0..n`, in lexicographic order.
+fn pairs(n: usize) -> impl Iterator<Item = (usize, usize)> {
+    (0..n).flat_map(move |a| (0..n).map(move |b| (a, b)))
+}
+fn triples(n: usize) -> impl Iterator<Item = (usize, usize, usize)> {
+    (0..n).flat_map(move |a| (0..n).flat_map(move |b| (0..n).map(move |c| (a, b, c))))
+}
+
+/// The tensor products `objects[i] ⊗ objects[j]` (at `i · n + j`), each a
+/// well-defined object.
+fn tensors_of_objects<C: MonoidalCategory>(c: &C, objects: &[C::Object]) -> Result<Vec<C::Object>> {
+    let mut out = Vec::with_capacity(objects.len() * objects.len());
+    for a in objects {
+        for b in objects {
+            let ab = c.tensor_product_on_objects(a, b)?;
+            if !c.is_well_defined_object(&ab) {
+                return Err(Error::AxiomFails("a ⊗ b is not a well-defined object"));
+            }
+            out.push(ab);
         }
     }
     Ok(out)
 }
 
-/// The axioms of a monoidal category on the given objects: the unitors and
-/// associators are inverse pairs between the right objects; the triangle
-/// `α_{a,1,b} ; (id_a ⊗ λ_b) = ρ_a ⊗ id_b` and the pentagon `(α_{a,b,c} ⊗
-/// id_d) ; α_{a,b⊗c,d} ; (id_a ⊗ α_{b,c,d}) = α_{a⊗b,c,d} ; α_{a,b,c⊗d}`
-/// hold for all pairs and quadruples of the objects; `⊗` is a bifunctor on
-/// the listed morphisms among them (ends, `id ⊗ id = id`, `(f ⊗ g) ; (f' ⊗
-/// g') = (f ; f') ⊗ (g ; g')`); and the associators and unitors are natural
-/// in them.
+/// `f ⊗ g` for every pair of listed morphisms, each a well-defined
+/// morphism `a ⊗ b → a' ⊗ b'` (`tensors` from [`tensors_of_objects`]).
+fn tensors_of_morphisms<C: FiniteHomSets + MonoidalCategory>(
+    c: &C,
+    listing: &Listing<'_, C>,
+    tensors: &[C::Object],
+) -> Result<PairTable<C::Morphism>> {
+    let n = listing.n;
+    listing.pair_table(|(i, i2), (j, j2), f, g| {
+        let fg = c.tensor_product_on_morphisms(f, g)?;
+        if !goes(c, &fg, &tensors[i * n + j], &tensors[i2 * n + j2]) {
+            return Err(Error::AxiomFails(
+                "f ⊗ g is not a well-defined morphism a ⊗ b → a' ⊗ b'",
+            ));
+        }
+        Ok(fg)
+    })
+}
+
+/// The axioms of a monoidal category on the given objects, over the listed
+/// morphisms among them, in this order:
+///
+/// 1. the unit and each `a ⊗ b` are well-defined objects;
+/// 2. `λ_a: 1 ⊗ a → a` and `ρ_a: a ⊗ 1 → a` and their inverses, and
+///    `α_{a,b,c}: (a ⊗ b) ⊗ c → a ⊗ (b ⊗ c)` and its inverse, are inverse
+///    pairs of well-defined morphisms between these objects;
+/// 3. the triangle `α_{a,1,b} ; (id_a ⊗ λ_b) = ρ_a ⊗ id_b` and the pentagon
+///    `(α_{a,b,c} ⊗ id_d) ; α_{a,b⊗c,d} ; (id_a ⊗ α_{b,c,d}) = α_{a⊗b,c,d}
+///    ; α_{a,b,c⊗d}`, for all pairs and quadruples of the objects;
+/// 4. `⊗` is a bifunctor: `f ⊗ g` is a well-defined morphism `a ⊗ b → a' ⊗
+///    b'` for all listed `f: a → a'` and `g: b → b'`, `id_a ⊗ id_b =
+///    id_{a⊗b}`, and `(f ⊗ g) ; (f' ⊗ g') = (f ; f') ⊗ (g ; g')` for all
+///    listed `f': a' → a''` and `g': b' → b''`;
+/// 5. `λ` and `ρ` are natural, `(id_1 ⊗ f) ; λ_{a'} = λ_a ; f` and `(f ⊗
+///    id_1) ; ρ_{a'} = ρ_a ; f`, and so is `α`, `((f ⊗ g) ⊗ h) ;
+///    α_{a',b',c'} = α_{a,b,c} ; (f ⊗ (g ⊗ h))`, for all listed `f`, `g` and
+///    `h`.
+///
+/// The unitors and associators among the objects are computed once, as
+/// is `f ⊗ g` for each pair of listed morphisms, and `(f ; f') ⊗ (g ; g')`
+/// is read at the listed morphisms equal to `f ; f'` and `g ; g'` (where
+/// they must be), so that an instance of the bifunctor law costs one
+/// composite (see the module documentation, "Axioms, by tables"; `⊗` takes
+/// equal morphisms to equal values).
 pub fn monoidal_axioms<C: FiniteHomSets + MonoidalCategory>(
     c: &C,
     objects: &[C::Object],
     limit: usize,
 ) -> Result<()> {
     let axiom = Error::AxiomFails;
-    let t = |a: &C::Object, b: &C::Object| c.tensor_product_on_objects(a, b);
     let tm = |f: &C::Morphism, g: &C::Morphism| c.tensor_product_on_morphisms(f, g);
+    let to = |a: &C::Object, b: &C::Object| c.tensor_product_on_objects(a, b);
     let id = |a: &C::Object| c.identity_morphism(a);
     let eq = |f: &C::Morphism, g: &C::Morphism| c.is_equal_for_morphisms(f, g);
+    let n = objects.len();
+    // 1.
     let unit = c.tensor_unit()?;
     if !c.is_well_defined_object(&unit) {
         return Err(axiom("the tensor unit is not a well-defined object"));
     }
+    let tensors = tensors_of_objects(c, objects)?;
+    let t = |i: usize, j: usize| &tensors[i * n + j];
+    // 2.
+    let (mut lambda, mut rho) = (Vec::with_capacity(n), Vec::with_capacity(n));
     for a in objects {
-        if !inverse_pair(
-            c,
-            &c.left_unitor(a)?,
-            &c.left_unitor_inverse(a)?,
-            &t(&unit, a)?,
-            a,
-        )? {
+        let left = c.left_unitor(a)?;
+        if !inverse_pair(c, &left, &c.left_unitor_inverse(a)?, &to(&unit, a)?, a)? {
             return Err(axiom(
                 "the left unitor λ: 1 ⊗ a → a and its inverse are not inverse",
             ));
         }
-        if !inverse_pair(
-            c,
-            &c.right_unitor(a)?,
-            &c.right_unitor_inverse(a)?,
-            &t(a, &unit)?,
-            a,
-        )? {
+        let right = c.right_unitor(a)?;
+        if !inverse_pair(c, &right, &c.right_unitor_inverse(a)?, &to(a, &unit)?, a)? {
             return Err(axiom(
                 "the right unitor ρ: a ⊗ 1 → a and its inverse are not inverse",
             ));
         }
-        for b in objects {
-            let triangle = c.pre_compose(
-                &c.associator_left_to_right(a, &unit, b)?,
-                &tm(&id(a), &c.left_unitor(b)?)?,
+        lambda.push(left);
+        rho.push(right);
+    }
+    let mut alphas = Vec::with_capacity(n * n * n);
+    for (i, j, k) in triples(n) {
+        let (a, b, x) = (&objects[i], &objects[j], &objects[k]);
+        let alpha = c.associator_left_to_right(a, b, x)?;
+        let (left, right) = (to(t(i, j), x)?, to(a, t(j, k))?);
+        if !inverse_pair(
+            c,
+            &alpha,
+            &c.associator_right_to_left(a, b, x)?,
+            &left,
+            &right,
+        )? {
+            return Err(axiom(
+                "the associator α: (a ⊗ b) ⊗ c → a ⊗ (b ⊗ c) and its inverse are not inverse",
+            ));
+        }
+        alphas.push(alpha);
+    }
+    let alpha = |i: usize, j: usize, k: usize| &alphas[(i * n + j) * n + k];
+    // 3.
+    for (i, j) in pairs(n) {
+        let (a, b) = (&objects[i], &objects[j]);
+        let triangle = c.pre_compose(
+            &c.associator_left_to_right(a, &unit, b)?,
+            &tm(&id(a), &lambda[j])?,
+        )?;
+        if !eq(&triangle, &tm(&rho[i], &id(b))?) {
+            return Err(axiom("triangle: α ; (id ⊗ λ) ≠ ρ ⊗ id"));
+        }
+    }
+    for (i, j, k) in triples(n) {
+        let (a, b, x) = (&objects[i], &objects[j], &objects[k]);
+        for (l, d) in objects.iter().enumerate() {
+            let one_way = c.pre_compose_list(&[
+                tm(alpha(i, j, k), &id(d))?,
+                c.associator_left_to_right(a, t(j, k), d)?,
+                tm(&id(a), alpha(j, k, l))?,
+            ])?;
+            let other_way = c.pre_compose(
+                &c.associator_left_to_right(t(i, j), x, d)?,
+                &c.associator_left_to_right(a, b, t(k, l))?,
             )?;
-            if !eq(&triangle, &tm(&c.right_unitor(a)?, &id(b))?) {
-                return Err(axiom("triangle: α ; (id ⊗ λ) ≠ ρ ⊗ id"));
+            if !eq(&one_way, &other_way) {
+                return Err(axiom("pentagon"));
             }
-            for x in objects {
-                let (left, right) = (t(&t(a, b)?, x)?, t(a, &t(b, x)?)?);
-                let alpha = c.associator_left_to_right(a, b, x)?;
-                if !inverse_pair(
-                    c,
-                    &alpha,
-                    &c.associator_right_to_left(a, b, x)?,
-                    &left,
-                    &right,
-                )? {
-                    return Err(axiom(
-                        "the associator α: (a ⊗ b) ⊗ c → a ⊗ (b ⊗ c) and its inverse are not inverse",
-                    ));
-                }
-                for d in objects {
-                    let one_way = c.pre_compose_list(&[
-                        tm(&alpha, &id(d))?,
-                        c.associator_left_to_right(a, &t(b, x)?, d)?,
-                        tm(&id(a), &c.associator_left_to_right(b, x, d)?)?,
-                    ])?;
-                    let other_way = c.pre_compose(
-                        &c.associator_left_to_right(&t(a, b)?, x, d)?,
-                        &c.associator_left_to_right(a, b, &t(x, d)?)?,
-                    )?;
-                    if !eq(&one_way, &other_way) {
-                        return Err(axiom("pentagon"));
+        }
+    }
+    // 4.
+    let listing = Listing::new(c, objects, limit)?;
+    let products = tensors_of_morphisms(c, &listing, &tensors)?;
+    for (i, j) in pairs(n) {
+        if !eq(&tm(&id(&objects[i]), &id(&objects[j]))?, &id(t(i, j))) {
+            return Err(axiom("id ⊗ id ≠ id"));
+        }
+    }
+    let tables = listing.all_composites(Find::Any, |_, _| Ok(()))?;
+    let composites = |i: usize, j: usize, k: usize| &tables[(i * n + j) * n + k];
+    let size = |i: usize, j: usize| listing.hom(i, j).len();
+    // `(f ⊗ g) ; (f' ⊗ g')` for `f: i → i2`, `f': i2 → i3`, `g: j → j2`,
+    // `g': j2 → j3`.
+    for (i, i2, i3) in triples(n) {
+        let fs = composites(i, i2, i3);
+        let (n_f, n_f2) = (size(i, i2), size(i2, i3));
+        for (j, j2, j3) in triples(n) {
+            let gs = composites(j, j2, j3);
+            let (n_g, n_g2, width) = (size(j, j2), size(j2, j3), size(j, j3));
+            let (first, second, whole) = (
+                products.cell((i, i2), (j, j2)),
+                products.cell((i2, i3), (j2, j3)),
+                products.cell((i, i3), (j, j3)),
+            );
+            for f in 0..n_f {
+                for g in 0..n_g {
+                    let fg = &first[f * n_g + g];
+                    for f2 in 0..n_f2 {
+                        let row = &whole[fs[f * n_f2 + f2] * width..];
+                        for g2 in 0..n_g2 {
+                            let left = c.pre_compose(fg, &second[f2 * n_g2 + g2])?;
+                            if !eq(&left, &row[gs[g * n_g2 + g2]]) {
+                                return Err(axiom("(f ⊗ g) ; (f' ⊗ g') ≠ (f ; f') ⊗ (g ; g')"));
+                            }
+                        }
                     }
                 }
             }
         }
     }
-    let listed = listed_among(c, objects, limit)?;
-    for (i, i2, f) in &listed {
-        let lambda = c.pre_compose(&tm(&id(&unit), f)?, &c.left_unitor(&objects[*i2])?)?;
-        if !eq(&lambda, &c.pre_compose(&c.left_unitor(&objects[*i])?, f)?) {
-            return Err(axiom("naturality of λ"));
-        }
-        let rho = c.pre_compose(&tm(f, &id(&unit))?, &c.right_unitor(&objects[*i2])?)?;
-        if !eq(&rho, &c.pre_compose(&c.right_unitor(&objects[*i])?, f)?) {
-            return Err(axiom("naturality of ρ"));
-        }
-        for (j, j2, g) in &listed {
-            let fg = tm(f, g)?;
-            let (a, a2, b, b2) = (&objects[*i], &objects[*i2], &objects[*j], &objects[*j2]);
-            if !goes(c, &fg, &t(a, b)?, &t(a2, b2)?) {
-                return Err(axiom(
-                    "f ⊗ g is not a well-defined morphism a ⊗ b → a' ⊗ b'",
-                ));
+    // 5.
+    let id_unit = id(&unit);
+    for (i, i2) in pairs(n) {
+        for f in listing.hom(i, i2) {
+            let left = c.pre_compose(&tm(&id_unit, f)?, &lambda[i2])?;
+            if !eq(&left, &c.pre_compose(&lambda[i], f)?) {
+                return Err(axiom("naturality of λ"));
             }
-            if !eq(&tm(&id(a), &id(b))?, &id(&t(a, b)?)) {
-                return Err(axiom("id ⊗ id ≠ id"));
+            let right = c.pre_compose(&tm(f, &id_unit)?, &rho[i2])?;
+            if !eq(&right, &c.pre_compose(&rho[i], f)?) {
+                return Err(axiom("naturality of ρ"));
             }
-            for (k, _, f2) in listed.iter().filter(|(k, _, _)| k == i2) {
-                debug_assert_eq!(k, i2);
-                for (_, _, g2) in listed.iter().filter(|(l, _, _)| l == j2) {
-                    let left = c.pre_compose(&fg, &tm(f2, g2)?)?;
-                    let right = tm(&c.pre_compose(f, f2)?, &c.pre_compose(g, g2)?)?;
-                    if !eq(&left, &right) {
-                        return Err(axiom("(f ⊗ g) ; (f' ⊗ g') ≠ (f ; f') ⊗ (g ; g')"));
+        }
+    }
+    for (i, i2, j, j2) in quadruples(n) {
+        let fgs = products.cell((i, i2), (j, j2));
+        let n_g = size(j, j2);
+        for (k, k2) in pairs(n) {
+            let (before, after) = (alpha(i, j, k), alpha(i2, j2, k2));
+            let (hs, ghs) = (listing.hom(k, k2), products.cell((j, j2), (k, k2)));
+            for (x, f) in listing.hom(i, i2).iter().enumerate() {
+                for y in 0..n_g {
+                    let fg = &fgs[x * n_g + y];
+                    for (z, h) in hs.iter().enumerate() {
+                        let left = c.pre_compose(&tm(fg, h)?, after)?;
+                        let right = c.pre_compose(before, &tm(f, &ghs[y * hs.len() + z])?)?;
+                        if !eq(&left, &right) {
+                            return Err(axiom("naturality of α"));
+                        }
                     }
-                }
-            }
-            for (l, l2, h) in &listed {
-                let (x, x2) = (&objects[*l], &objects[*l2]);
-                let left = c.pre_compose(&tm(&fg, h)?, &c.associator_left_to_right(a2, b2, x2)?)?;
-                let right =
-                    c.pre_compose(&c.associator_left_to_right(a, b, x)?, &tm(f, &tm(g, h)?)?)?;
-                if !eq(&left, &right) {
-                    return Err(axiom("naturality of α"));
                 }
             }
         }
@@ -1759,11 +1948,16 @@ pub fn monoidal_axioms<C: FiniteHomSets + MonoidalCategory>(
     Ok(())
 }
 
-/// The axioms of a braiding on the given objects: `σ_{a,b}: a ⊗ b → b ⊗ a`
-/// and its inverse are inverse; the hexagons `α ; σ_{a,b⊗c} ; α = (σ_{a,b} ⊗
-/// id) ; α ; (id ⊗ σ_{a,c})` and `α⁻¹ ; σ_{a⊗b,c} ; α⁻¹ = (id ⊗ σ_{b,c}) ; α⁻¹
-/// ; (σ_{a,c} ⊗ id)` hold; and `σ` is natural on the listed morphisms. With
-/// `symmetric`, also `σ_{a,b} ; σ_{b,a} = id`.
+/// The axioms of a braiding on the given objects, over the listed
+/// morphisms among them: `σ_{a,b}: a ⊗ b → b ⊗ a` and its inverse are an
+/// inverse pair of well-defined morphisms; with `symmetric`, `σ_{a,b} ;
+/// σ_{b,a} = id`; the hexagons `α ; σ_{a,b⊗c} ; α = (σ_{a,b} ⊗ id) ; α ;
+/// (id ⊗ σ_{a,c})` and `α⁻¹ ; σ_{a⊗b,c} ; α⁻¹ = (id ⊗ σ_{b,c}) ; α⁻¹ ;
+/// (σ_{a,c} ⊗ id)` hold for all triples; and `σ` is natural, `(f ⊗ g) ;
+/// σ_{a',b'} = σ_{a,b} ; (g ⊗ f)` for all listed `f: a → a'` and `g: b →
+/// b'` (each `f ⊗ g` a well-defined morphism `a ⊗ b → a' ⊗ b'`). The
+/// braidings and associators among the objects and each `f ⊗ g` are
+/// computed once.
 pub fn braided_axioms<C: FiniteHomSets + BraidedMonoidalCategory>(
     c: &C,
     objects: &[C::Object],
@@ -1771,80 +1965,109 @@ pub fn braided_axioms<C: FiniteHomSets + BraidedMonoidalCategory>(
     limit: usize,
 ) -> Result<()> {
     let axiom = Error::AxiomFails;
-    let t = |a: &C::Object, b: &C::Object| c.tensor_product_on_objects(a, b);
     let tm = |f: &C::Morphism, g: &C::Morphism| c.tensor_product_on_morphisms(f, g);
     let id = |a: &C::Object| c.identity_morphism(a);
     let eq = |f: &C::Morphism, g: &C::Morphism| c.is_equal_for_morphisms(f, g);
-    let (lr, rl) = (
-        |a: &C::Object, b: &C::Object, x: &C::Object| c.associator_left_to_right(a, b, x),
-        |a: &C::Object, b: &C::Object, x: &C::Object| c.associator_right_to_left(a, b, x),
-    );
-    for a in objects {
-        for b in objects {
-            let sigma = c.braiding(a, b)?;
-            if !inverse_pair(c, &sigma, &c.braiding_inverse(a, b)?, &t(a, b)?, &t(b, a)?)? {
-                return Err(axiom(
-                    "the braiding σ: a ⊗ b → b ⊗ a and its inverse are not inverse",
-                ));
-            }
-            if symmetric && !eq(&c.pre_compose(&sigma, &c.braiding(b, a)?)?, &id(&t(a, b)?)) {
+    let n = objects.len();
+    let tensors = tensors_of_objects(c, objects)?;
+    let t = |i: usize, j: usize| &tensors[i * n + j];
+    let mut sigmas = Vec::with_capacity(n * n);
+    for (i, j) in pairs(n) {
+        let (a, b) = (&objects[i], &objects[j]);
+        let sigma = c.braiding(a, b)?;
+        if !inverse_pair(c, &sigma, &c.braiding_inverse(a, b)?, t(i, j), t(j, i))? {
+            return Err(axiom(
+                "the braiding σ: a ⊗ b → b ⊗ a and its inverse are not inverse",
+            ));
+        }
+        sigmas.push(sigma);
+    }
+    let sigma = |i: usize, j: usize| &sigmas[i * n + j];
+    if symmetric {
+        for (i, j) in pairs(n) {
+            if !eq(&c.pre_compose(sigma(i, j), sigma(j, i))?, &id(t(i, j))) {
                 return Err(axiom("symmetry: σ_{a,b} ; σ_{b,a} ≠ id"));
-            }
-            for x in objects {
-                let one =
-                    c.pre_compose_list(&[lr(a, b, x)?, c.braiding(a, &t(b, x)?)?, lr(b, x, a)?])?;
-                let two = c.pre_compose_list(&[
-                    tm(&sigma, &id(x))?,
-                    lr(b, a, x)?,
-                    tm(&id(b), &c.braiding(a, x)?)?,
-                ])?;
-                if !eq(&one, &two) {
-                    return Err(axiom("first hexagon"));
-                }
-                let one =
-                    c.pre_compose_list(&[rl(a, b, x)?, c.braiding(&t(a, b)?, x)?, rl(x, a, b)?])?;
-                let two = c.pre_compose_list(&[
-                    tm(&id(a), &c.braiding(b, x)?)?,
-                    rl(a, x, b)?,
-                    tm(&c.braiding(a, x)?, &id(b))?,
-                ])?;
-                if !eq(&one, &two) {
-                    return Err(axiom("second hexagon"));
-                }
             }
         }
     }
-    let listed = listed_among(c, objects, limit)?;
-    for (i, i2, f) in &listed {
-        for (j, j2, g) in &listed {
-            let (a, a2, b, b2) = (&objects[*i], &objects[*i2], &objects[*j], &objects[*j2]);
-            let left = c.pre_compose(&tm(f, g)?, &c.braiding(a2, b2)?)?;
-            let right = c.pre_compose(&c.braiding(a, b)?, &tm(g, f)?)?;
-            if !eq(&left, &right) {
-                return Err(axiom("naturality of σ"));
+    let (mut lr, mut rl) = (Vec::with_capacity(n * n * n), Vec::with_capacity(n * n * n));
+    for (i, j, k) in triples(n) {
+        let (a, b, x) = (&objects[i], &objects[j], &objects[k]);
+        lr.push(c.associator_left_to_right(a, b, x)?);
+        rl.push(c.associator_right_to_left(a, b, x)?);
+    }
+    let lr = |i: usize, j: usize, k: usize| lr[(i * n + j) * n + k].clone();
+    let rl = |i: usize, j: usize, k: usize| rl[(i * n + j) * n + k].clone();
+    for (i, j, k) in triples(n) {
+        let (a, b, x) = (&objects[i], &objects[j], &objects[k]);
+        let one = c.pre_compose_list(&[lr(i, j, k), c.braiding(a, t(j, k))?, lr(j, k, i)])?;
+        let two = c.pre_compose_list(&[
+            tm(sigma(i, j), &id(x))?,
+            lr(j, i, k),
+            tm(&id(b), sigma(i, k))?,
+        ])?;
+        if !eq(&one, &two) {
+            return Err(axiom("first hexagon"));
+        }
+        let one = c.pre_compose_list(&[rl(i, j, k), c.braiding(t(i, j), x)?, rl(k, i, j)])?;
+        let two = c.pre_compose_list(&[
+            tm(&id(a), sigma(j, k))?,
+            rl(i, k, j),
+            tm(sigma(i, k), &id(b))?,
+        ])?;
+        if !eq(&one, &two) {
+            return Err(axiom("second hexagon"));
+        }
+    }
+    let listing = Listing::new(c, objects, limit)?;
+    let products = tensors_of_morphisms(c, &listing, &tensors)?;
+    for (i, i2, j, j2) in quadruples(n) {
+        let (fgs, gfs) = (
+            products.cell((i, i2), (j, j2)),
+            products.cell((j, j2), (i, i2)),
+        );
+        let (n_f, n_g) = (listing.hom(i, i2).len(), listing.hom(j, j2).len());
+        let (before, after) = (sigma(i, j), sigma(i2, j2));
+        for f in 0..n_f {
+            for g in 0..n_g {
+                let left = c.pre_compose(&fgs[f * n_g + g], after)?;
+                let right = c.pre_compose(before, &gfs[g * n_f + f])?;
+                if !eq(&left, &right) {
+                    return Err(axiom("naturality of σ"));
+                }
             }
         }
     }
     Ok(())
 }
 
-/// The tensor–hom adjunction on the given objects: `ev: [a, b] ⊗ a → b` is
-/// well defined, and the transpose and its inverse are inverse bijections
-/// `Hom(x ⊗ a, b) ≅ Hom(x, [a, b])` on the listed morphisms, for all `x`,
-/// `a`, `b` among the objects.
+/// The tensor–hom adjunction on the given objects, by the universal
+/// property of the evaluation: for all `x`, `a`, `b` among the objects,
+/// `ev: [a, b] ⊗ a → b` is a well-defined morphism, and `g ↦ (g ⊗ id_a) ;
+/// ev` is a bijection from the listed `Hom(x, [a, b])` to the listed
+/// `Hom(x ⊗ a, b)` (each image a well-defined morphism `x ⊗ a → b`) with
+/// inverse the transpose (each transpose of an `f: x ⊗ a → b` a
+/// well-defined morphism `x → [a, b]`, with `(λf ⊗ id_a) ; ev = f`, and
+/// `λ((g ⊗ id_a) ; ev) = g`); and
+/// `internal_hom_to_tensor_product_adjunction(g)` is `(g ⊗ id_a) ; ev`.
 pub fn closed_monoidal_axioms<C: FiniteHomSets + ClosedMonoidalCategory>(
     c: &C,
     objects: &[C::Object],
     limit: usize,
 ) -> Result<()> {
     let axiom = Error::AxiomFails;
+    let eq = |f: &C::Morphism, g: &C::Morphism| c.is_equal_for_morphisms(f, g);
     for a in objects {
+        let id_a = c.identity_morphism(a);
         for b in objects {
             let hom = c.internal_hom_on_objects(a, b)?;
             let ev = c.closed_monoidal_evaluation(a, b)?;
             if !goes(c, &ev, &c.tensor_product_on_objects(&hom, a)?, b) {
                 return Err(axiom("ev is not a well-defined morphism [a, b] ⊗ a → b"));
             }
+            // `(g ⊗ id_a) ; ev`.
+            let uncurry =
+                |g: &C::Morphism| c.pre_compose(&c.tensor_product_on_morphisms(g, &id_a)?, &ev);
             for x in objects {
                 let xa = c.tensor_product_on_objects(x, a)?;
                 for f in c.morphisms(&xa, b, limit)? {
@@ -1854,15 +2077,24 @@ pub fn closed_monoidal_axioms<C: FiniteHomSets + ClosedMonoidalCategory>(
                             "the transpose of f: x ⊗ a → b is not a morphism x → [a, b]",
                         ));
                     }
-                    let back = c.internal_hom_to_tensor_product_adjunction(a, b, &g)?;
-                    if !c.is_equal_for_morphisms(&back, &f) {
+                    if !eq(&uncurry(&g)?, &f) {
                         return Err(axiom("(λf ⊗ id) ; ev ≠ f"));
                     }
                 }
                 for g in c.morphisms(x, &hom, limit)? {
-                    let f = c.internal_hom_to_tensor_product_adjunction(a, b, &g)?;
+                    let f = uncurry(&g)?;
+                    if !goes(c, &f, &xa, b) {
+                        return Err(axiom(
+                            "(g ⊗ id) ; ev is not a well-defined morphism x ⊗ a → b",
+                        ));
+                    }
+                    if !eq(&c.internal_hom_to_tensor_product_adjunction(a, b, &g)?, &f) {
+                        return Err(axiom(
+                            "internal_hom_to_tensor_product_adjunction(g) ≠ (g ⊗ id) ; ev",
+                        ));
+                    }
                     let again = c.tensor_product_to_internal_hom_adjunction(x, a, b, &f)?;
-                    if !c.is_equal_for_morphisms(&again, &g) {
+                    if !eq(&again, &g) {
                         return Err(axiom("λ((g ⊗ id) ; ev) ≠ g"));
                     }
                 }
@@ -1872,15 +2104,29 @@ pub fn closed_monoidal_axioms<C: FiniteHomSets + ClosedMonoidalCategory>(
     Ok(())
 }
 
-/// The subobject classifier by definition, on the given objects: `true: 1
-/// → Ω` is well defined; for every listed `χ: a → Ω`, its subobject `m: S →
-/// a` makes `m ; χ = ! ; true` a pullback (checked as a limit against
-/// `tests`, see [`limit_cone`]; a pullback of the monomorphism `true` is a
-/// monomorphism) and is classified by `χ` again (so `χ ↦ m` is injective);
-/// and every listed monomorphism `m: s → a` among the objects (a morphism
-/// whose kernel pair is trivial, by [`limit_cone`] of `(s, [id, id])`) is
-/// the pullback of `true` along its classifying morphism (so `χ ↦ m` is
-/// onto the listed subobjects).
+/// The subobject classifier by definition, on the given objects, in this
+/// order:
+///
+/// 1. `true: 1 → Ω` is a well-defined morphism;
+/// 2. for every listed `χ: a → Ω`, its subobject `m_χ: S → a` makes `m_χ ;
+///    χ = ! ; true` a pullback (checked as a limit against `tests`, see
+///    [`limit_cone`]; as a pullback of the monomorphism `true`, `m_χ` is a
+///    monomorphism), and `χ` classifies `m_χ` again;
+/// 3. no two listed `χ ≠ χ'` have isomorphic subobjects: `m_χ ; χ' = ! ;
+///    true` (`m_χ` factors through the pullback `m_χ'`) and `m_χ' ; χ = ! ;
+///    true` never both hold. So a monomorphism is the pullback of `true`
+///    along at most one `χ` (two would give isomorphic `m_χ` and `m_χ'`),
+///    and `χ ↦ m_χ` is injective on the subobjects (monomorphisms up to
+///    isomorphism), not only on the morphisms;
+/// 4. every listed monomorphism `m: s → a` among the objects (a morphism
+///    whose kernel pair is trivial, by [`limit_cone`] of `(s, [id, id])`)
+///    has a classifying morphism `a → Ω` along which it is the pullback of
+///    `true`; with 3, the only one.
+///
+/// With every object of the category in `objects`, and test objects that
+/// make [`limit_cone`] conclusive, this is the definition: each
+/// monomorphism into an object is the pullback of `true` along exactly one
+/// morphism to `Ω`.
 pub fn subobject_classifier<C>(
     c: &C,
     objects: &[C::Object],
@@ -1898,6 +2144,11 @@ where
             "true is not a well-defined morphism 1 → Ω",
         ));
     }
+    // `! ; true` on the source of `m`.
+    let constant = |m: &C::Morphism| -> Result<C::Morphism> {
+        let into_one = c.universal_morphism_into_terminal_object(&one, &c.source(m))?;
+        c.pre_compose(&into_one, &truth)
+    };
     let pullback = |m: &C::Morphism, chi: &C::Morphism| -> Result<bool> {
         let s = c.source(m);
         let cone = Cone {
@@ -1914,17 +2165,33 @@ where
         limit_cone(c, &cone, &condition, tests, limit)
     };
     for a in objects {
-        for chi in c.morphisms(a, &omega, limit)? {
-            let m = c.subobject(&chi)?;
-            if c.range(&m) != *a || !pullback(&m, &chi)? {
+        let chis = c.morphisms(a, &omega, limit)?;
+        let mut subobjects = Vec::with_capacity(chis.len());
+        for chi in &chis {
+            let m = c.subobject(chi)?;
+            if c.range(&m) != *a || !pullback(&m, chi)? {
                 return Err(Error::AxiomFails(
                     "the subobject of χ is not the pullback of true along χ",
                 ));
             }
-            if !c.is_equal_for_morphisms(&c.classifying_morphism(&m)?, &chi) {
+            if !c.is_equal_for_morphisms(&c.classifying_morphism(&m)?, chi) {
                 return Err(Error::AxiomFails(
                     "the subobject of χ is not classified by χ",
                 ));
+            }
+            let true_on_m = constant(&m)?;
+            subobjects.push((m, true_on_m));
+        }
+        for (x, (chi, (m, true_on_m))) in chis.iter().zip(&subobjects).enumerate() {
+            for (other, (n, true_on_n)) in chis[..x].iter().zip(&subobjects) {
+                if !c.is_equal_for_morphisms(chi, other)
+                    && c.is_equal_for_morphisms(&c.pre_compose(m, other)?, true_on_m)
+                    && c.is_equal_for_morphisms(&c.pre_compose(n, chi)?, true_on_n)
+                {
+                    return Err(Error::AxiomFails(
+                        "two classifying morphisms have isomorphic subobjects",
+                    ));
+                }
             }
         }
         for s in objects {
@@ -1950,13 +2217,24 @@ where
 }
 
 /// The Heyting algebra of subobjects by definition, against `subobjects`
-/// (monomorphisms into one object `a`, say all of them): `m ≤ n` is that
-/// some listed `u` has `u ; n = m`, and `is_subobject_contained` must agree
-/// with it on every pair (also of the results below). Then, for all `m`,
-/// `n`, `k` of the list: `k ≤ ⊤` and `⊥ ≤ k`; `m ∧ n` is below `m` and `n`
-/// and above every `k` below both; `m ∨ n` dually; `k ≤ (m ⇒ n)` iff `k ∧
-/// m ≤ n`; and `k ≤ ¬m` iff `k ∧ m ≤ ⊥`. With every subobject in the list,
-/// these determine each operation up to isomorphism.
+/// (monomorphisms into one object `a`, say all of them;
+/// [`Error::NotADiagram`] if their ranges differ). `m ≤ n` is that some
+/// listed `u` has `u ; n = m`, and `is_subobject_contained` must agree with
+/// it on every pair compared below. The results of the operations must be
+/// well-defined morphisms into `a`; that they are monomorphisms is not
+/// checked (that needs test objects, as in [`subobject_classifier`]).
+/// Then, for all `m`, `n`, `k` of the list: `k ≤ ⊤` and `⊥ ≤ k`; `m ∧ n` is
+/// below `m` and `n` and above every `k` below both; `m ∨ n` dually; `k ≤
+/// (m ⇒ n)` iff `k ∧ m ≤ n`; and `k ≤ ¬m` iff `k ∧ m ≤ ⊥`. With every
+/// subobject in the list, these determine each operation up to
+/// isomorphism.
+///
+/// Each operation is applied once to each element or pair of the list,
+/// and the morphisms compared (the list and the results) are told apart up
+/// to equality; `m ≤ n` is then found by listing once for each pair of
+/// them compared, and remembered (the operations and the equality of the
+/// category agree, as for "Axioms, by tables" in the module
+/// documentation).
 pub fn subobject_lattice<C>(c: &C, subobjects: &[C::Morphism], limit: usize) -> Result<()>
 where
     C: FiniteHomSets + HasSubobjectLattice,
@@ -1968,9 +2246,127 @@ where
     if subobjects.iter().any(|m| c.range(m) != a) {
         return Err(Error::NotADiagram);
     }
-    let below = |m: &C::Morphism, n: &C::Morphism| -> Result<bool> {
+    let axiom = Error::AxiomFails;
+    let count = subobjects.len();
+    let mut known = Distinct::new(c);
+    let given: Vec<usize> = subobjects.iter().map(|m| known.add(m.clone())).collect();
+    let mut result = |m: C::Morphism| -> Result<usize> {
+        if !c.is_well_defined_morphism(&m) || c.range(&m) != a {
+            return Err(axiom(
+                "an operation gives no well-defined morphism into the object",
+            ));
+        }
+        Ok(known.add(m))
+    };
+    let top = result(c.top_subobject(&a)?)?;
+    let bottom = result(c.bottom_subobject(&a)?)?;
+    let mut negation = Vec::with_capacity(count);
+    for m in subobjects {
+        negation.push(result(c.pseudo_complement_subobject(m)?)?);
+    }
+    // `meet[x · count + y]` for `subobjects[x] ∧ subobjects[y]`, and so on.
+    let (mut meet, mut join, mut implication) = (Vec::new(), Vec::new(), Vec::new());
+    for m in subobjects {
+        for n in subobjects {
+            meet.push(result(c.intersection_subobject(m, n)?)?);
+            join.push(result(c.union_subobject(m, n)?)?);
+            implication.push(result(c.implication_subobject(m, n)?)?);
+        }
+    }
+    let mut order = known.order(limit);
+    let mut below = |x: usize, y: usize| order.below(x, y);
+    for &k in &given {
+        if !below(k, top)? || !below(bottom, k)? {
+            return Err(axiom("⊥ ≤ k ≤ ⊤ fails"));
+        }
+    }
+    for (x, &m) in given.iter().enumerate() {
+        for (y, &n) in given.iter().enumerate() {
+            let (both, either, arrow) = (
+                meet[x * count + y],
+                join[x * count + y],
+                implication[x * count + y],
+            );
+            if !below(both, m)? || !below(both, n)? || !below(m, either)? || !below(n, either)? {
+                return Err(axiom("m ∧ n ≤ m, n ≤ m ∨ n fails"));
+            }
+            for (z, &k) in given.iter().enumerate() {
+                if below(k, m)? && below(k, n)? && !below(k, both)? {
+                    return Err(axiom("m ∧ n is not the greatest lower bound"));
+                }
+                if below(m, k)? && below(n, k)? && !below(either, k)? {
+                    return Err(axiom("m ∨ n is not the least upper bound"));
+                }
+                let k_and_m = meet[z * count + x];
+                if below(k, arrow)? != below(k_and_m, n)? {
+                    return Err(axiom("k ≤ (m ⇒ n) iff k ∧ m ≤ n fails"));
+                }
+                if below(k, negation[x])? != below(k_and_m, bottom)? {
+                    return Err(axiom("k ≤ ¬m iff k ∧ m ≤ ⊥ fails"));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Morphisms up to equality: each one added gets the number of the first
+/// one equal to it.
+struct Distinct<'a, C: Category> {
+    c: &'a C,
+    morphisms: Vec<C::Morphism>,
+}
+
+impl<'a, C: FiniteHomSets + HasSubobjectLattice> Distinct<'a, C> {
+    fn new(c: &'a C) -> Self {
+        Self {
+            c,
+            morphisms: Vec::new(),
+        }
+    }
+    fn add(&mut self, m: C::Morphism) -> usize {
+        match self
+            .morphisms
+            .iter()
+            .position(|x| self.c.is_equal_for_morphisms(x, &m))
+        {
+            Some(x) => x,
+            None => {
+                self.morphisms.push(m);
+                self.morphisms.len() - 1
+            }
+        }
+    }
+    /// The containment of subobjects among them.
+    fn order(self, limit: usize) -> Containment<'a, C> {
+        let k = self.morphisms.len();
+        Containment {
+            c: self.c,
+            limit,
+            below: vec![None; k * k],
+            morphisms: self.morphisms,
+        }
+    }
+}
+
+/// `m ≤ n` among distinct morphisms, by listing, found once for each pair
+/// and checked against `is_subobject_contained` then.
+struct Containment<'a, C: Category> {
+    c: &'a C,
+    limit: usize,
+    morphisms: Vec<C::Morphism>,
+    below: Vec<Option<bool>>,
+}
+
+impl<C: FiniteHomSets + HasSubobjectLattice> Containment<'_, C> {
+    fn below(&mut self, x: usize, y: usize) -> Result<bool> {
+        let at = x * self.morphisms.len() + y;
+        if let Some(known) = self.below[at] {
+            return Ok(known);
+        }
+        let (c, m, n) = (self.c, &self.morphisms[x], &self.morphisms[y]);
         let defined = c
-            .morphisms(&c.source(m), &c.source(n), limit)?
+            .morphisms(&c.source(m), &c.source(n), self.limit)?
             .iter()
             .any(|u| {
                 c.pre_compose(u, n)
@@ -1981,39 +2377,7 @@ where
                 "is_subobject_contained disagrees with factoring through",
             ));
         }
+        self.below[at] = Some(defined);
         Ok(defined)
-    };
-    let axiom = Error::AxiomFails;
-    let (top, bottom) = (c.top_subobject(&a)?, c.bottom_subobject(&a)?);
-    for k in subobjects {
-        if !below(k, &top)? || !below(&bottom, k)? {
-            return Err(axiom("⊥ ≤ k ≤ ⊤ fails"));
-        }
     }
-    for m in subobjects {
-        let negation = c.pseudo_complement_subobject(m)?;
-        for n in subobjects {
-            let (meet, join) = (c.intersection_subobject(m, n)?, c.union_subobject(m, n)?);
-            let implication = c.implication_subobject(m, n)?;
-            if !below(&meet, m)? || !below(&meet, n)? || !below(m, &join)? || !below(n, &join)? {
-                return Err(axiom("m ∧ n ≤ m, n ≤ m ∨ n fails"));
-            }
-            for k in subobjects {
-                if below(k, m)? && below(k, n)? && !below(k, &meet)? {
-                    return Err(axiom("m ∧ n is not the greatest lower bound"));
-                }
-                if below(m, k)? && below(n, k)? && !below(&join, k)? {
-                    return Err(axiom("m ∨ n is not the least upper bound"));
-                }
-                let k_and_m = c.intersection_subobject(k, m)?;
-                if below(k, &implication)? != below(&k_and_m, n)? {
-                    return Err(axiom("k ≤ (m ⇒ n) iff k ∧ m ≤ n fails"));
-                }
-                if below(k, &negation)? != below(&k_and_m, &bottom)? {
-                    return Err(axiom("k ≤ ¬m iff k ∧ m ≤ ⊥ fails"));
-                }
-            }
-        }
-    }
-    Ok(())
 }
