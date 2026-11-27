@@ -42,9 +42,12 @@ fn cyclic_group(n: usize, factor: usize) -> Result<(Cyclotomic, FusionRules)> {
 /// Z/n`, `a ⊗ b = a + b`, and `F^{abc} = ω_k(a, b, c) = ζ_n^{k a [b + c ≥
 /// n]}` for representatives `0 ≤ a, b, c < n` (the standard 3-cocycles,
 /// `exp(2πi k a (b + c − [b + c]) / n²)`), with the pivotal structure of
-/// dimensions `1`. Not braided (see [`cyclic_anyons`]).
+/// dimensions `1`. Not braided (see [`cyclic_anyons`]). Only `k mod n`
+/// matters.
 pub fn pointed(n: usize, k: i64) -> Result<FusionCategory<Cyclotomic>> {
     let (field, rules) = cyclic_group(n, 1)?;
+    // Reduced first, so that `k a` cannot overflow.
+    let k = k.rem_euclid(i64::from(field.order()));
     let c = FusionCategory::new(field.clone(), rules, |[a, b, c, ..]| {
         let carry = i64::from(b + c >= n);
         field.zeta(k * a as i64 * carry)
@@ -57,7 +60,7 @@ pub fn pointed(n: usize, k: i64) -> Result<FusionCategory<Cyclotomic>> {
 /// `Z/n`, `F^{abc} = (−1)^{p a [b + c ≥ n]}` and `R^{ab} = ζ_{2n}^{p a b} =
 /// e^{πi p a b / n}` for representatives `0 ≤ a, b < n`, with dimensions
 /// `1`; the twists are `θ_a = e^{πi p a² / n}`. For `n = 2`, `p = 1` this is
-/// the semion, `p = 3` the anti-semion.
+/// the semion, `p = 3` the anti-semion. Only `p mod 2n` matters.
 ///
 /// **Hexagons.** Write `F^{abc} = x^{a (b + c − [b + c])}` and `R^{ab} =
 /// y^{ab}`, with `b + c − [b + c] = n [b + c ≥ n]`. On the representatives
@@ -72,6 +75,9 @@ pub fn pointed(n: usize, k: i64) -> Result<FusionCategory<Cyclotomic>> {
 /// all three.
 pub fn cyclic_anyons(n: usize, p: i64) -> Result<FusionCategory<Cyclotomic>> {
     let (field, rules) = cyclic_group(n, 2)?;
+    // Reduced first, so that `p a b` cannot overflow (`2n` is even, so the
+    // parity of `p` is kept).
+    let p = p.rem_euclid(i64::from(field.order()));
     let c = FusionCategory::new(field.clone(), rules, |[a, b, c, ..]| {
         let carry = i64::from(b + c >= n);
         Ok(field.integer(if (p * a as i64 * carry).rem_euclid(2) == 1 {

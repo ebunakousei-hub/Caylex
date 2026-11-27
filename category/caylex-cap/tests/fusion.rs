@@ -117,6 +117,28 @@ fn constructors_reject_wrong_data() {
     );
 }
 
+/// Only the exponents modulo the order of the roots of unity matter, also
+/// for exponents whose products with the simples overflow `i64` (in debug
+/// builds, `Z_3^{(p)}` with `p = i64::MAX − 5` panicked; in release builds,
+/// the wrapped products were rejected by the hexagons).
+#[test]
+fn exponents_of_the_cyclic_examples() {
+    // `i64::MAX − 5 = 2^63 − 6 ≡ 2 (mod 6)`.
+    assert_eq!(
+        examples::cyclic_anyons(3, i64::MAX - 5).unwrap(),
+        examples::cyclic_anyons(3, 2).unwrap()
+    );
+    assert_eq!(
+        examples::cyclic_anyons(2, -1).unwrap(),
+        examples::cyclic_anyons(2, 3).unwrap()
+    );
+    // `i64::MAX − 1 ≡ 0 (mod 3)`.
+    assert_eq!(
+        examples::pointed(3, i64::MAX - 1).unwrap(),
+        examples::pointed(3, 0).unwrap()
+    );
+}
+
 /// The mirror braiding `σ⁻¹_{b,a}` has the R-symbols `(R^{ba}_c)⁻¹`: the
 /// constructor accepts the inverses of Fibonacci's, and the central charge
 /// changes sign, `−14/5 ≡ 6/5 (mod 4)`.
