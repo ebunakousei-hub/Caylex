@@ -3,15 +3,10 @@
 //! compatibility of a dagger with duals, rigidity, pivotal and spherical
 //! structures, and ribbon twists.
 //!
-//! As for [`super::monoidal_coherence`] and [`super::monoidal_axioms`], a
-//! structure has a coherence check on objects alone (`…_coherence`, no
-//! hom-set listed, so it applies over infinite fields) and a full check
-//! (`…_axioms`) that runs it and adds the conditions quantified over listed
-//! morphisms (functoriality and naturality). Where one part is empty, only
-//! the other exists: the dagger axioms are all about morphisms
-//! ([`dagger_axioms`]), while the unitarity of a braiding and the
-//! compatibility of a dagger with duals involve the structure morphisms
-//! alone ([`dagger_braided_coherence`], [`dagger_duality_coherence`]).
+//! As for the monoidal structures, a coherence part on objects alone and a
+//! full check over listed morphisms ("Coherence and axioms" in the
+//! documentation of [`crate::check`], which re-exports these checks, says
+//! which structures have only one of them).
 use super::{goes, pairs, triples};
 use crate::category::FiniteHomSets;
 use crate::duality::{self, DaggerCategory, PivotalCategory, RigidMonoidalCategory};

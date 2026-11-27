@@ -88,6 +88,18 @@
 //! subobjects is checked likewise: each operation once per element or
 //! pair, the containment `m ≤ n` (by listing) once per pair of distinct
 //! morphisms compared.
+//!
+//! **Coherence and axioms.** The monoidal, braided, rigid, pivotal,
+//! spherical, ribbon and dagger monoidal structures have two checks. The
+//! coherence part (`monoidal_coherence`, `pivotal_coherence`, …) computes
+//! the structure morphisms on the given objects and lists no hom-set, so it
+//! applies to categories whose hom-sets are infinite (the fusion categories
+//! over `Q(ζ_n)` of [`crate::fusion`]). The full check (`monoidal_axioms`,
+//! `pivotal_axioms`, …) runs it and adds the conditions quantified over
+//! listed morphisms: functoriality and naturality. Where one part is empty
+//! only the other exists: [`dagger_axioms`] is about morphisms alone, and
+//! [`dagger_braided_coherence`] and [`dagger_duality_coherence`] about the
+//! structure morphisms alone.
 mod duality;
 pub use duality::*;
 

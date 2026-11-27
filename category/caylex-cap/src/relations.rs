@@ -1,34 +1,5 @@
-//! The category of finite sets and relations, `FinRel` (Catlab's and the
-//! categorical-quantum-mechanics `Rel`, restricted to finite sets): the
-//! object `n` is the set `0..n`, a morphism `n → m` is a relation `R ⊆ n ×
-//! m`, and `R ; S = {(x, z) : ∃ y, x R y and y S z}`. It is the basic
-//! example of a dagger compact category that is not a category of vector
-//! spaces.
-//!
-//! - **Dagger.** The converse `R† = {(y, x) : x R y}`: `(R ; S)† = S† ;
-//!   R†`, `R†† = R`, `id† = id`.
-//! - **Monoidal.** `n ⊗ m = n × m`, the pairs `(x, y)` numbered `x m + y`
-//!   as the products of [`crate::FinSets`], with `(R ⊗ S)` relating `(x,
-//!   y)` to `(x', y')` iff `x R x'` and `y S y'`. Both bracketings number
-//!   `((x, y), z)` and `(x, (y, z))` alike, and `(0, x)`, `(x, 0)` are `x`,
-//!   so the associators and unitors are identities (strict). The symmetry
-//!   is the graph of `(x, y) ↦ (y, x)`. It is not the categorical product:
-//!   that is the disjoint union, which is also the coproduct (below).
-//! - **Compact.** `n* = n`, `ev_n = {((x, x), 0)}`, `coev_n = {(0, (x,
-//!   x))}`; the snakes `x ↦ {(y, y, x)} ↦ {y : y = x}` are identities. The
-//!   right duality data are the same relations (fixed by the symmetry), so
-//!   this is the pivotal structure of the symmetry, and it is dagger
-//!   compact: `coev = ev† ; σ`. The trace of `R: n → n` is the relation `1 →
-//!   1` that holds iff some `x R x`, and the dimension of `n` is `[n > 0]`:
-//!   `End(1) = {∅, id}` is the Boolean semiring.
-//! - **Biproducts.** The disjoint union `n_1 + … + n_k` (summands in
-//!   order, as the coproducts of finite sets) with the injections and their
-//!   converses is both a product and a coproduct: `Hom(T, Σ n_i) = P(T ×
-//!   Σ n_i) = Π P(T × n_i)`. The empty set is a zero object.
-//!
-//! **Storage.** A relation is stored row by row as bit sets of `⌈m / 64⌉`
-//! words (bits past `m` are zero), so composition is an OR of rows of `S`
-//! for each `x R y`, in `O(n · |R row| · m / 64)` words.
+//! The category of finite sets and relations, [`FinRel`] (its documentation
+//! describes the structure and the storage).
 use crate::category::{Category, FiniteHomSets};
 use crate::duality::{
     DaggerCategory, DaggerMonoidalCategory, DaggerSymmetricMonoidalCategory, PivotalCategory,
@@ -40,8 +11,37 @@ use crate::limits::{
 };
 use crate::monoidal::{BraidedMonoidalCategory, MonoidalCategory, SymmetricMonoidalCategory};
 
-/// The category of finite sets and relations (see the module
-/// documentation).
+/// The category of finite sets and relations, `FinRel` (Catlab's and the
+/// categorical-quantum-mechanics `Rel`, restricted to finite sets): the
+/// object `n` is the set `0..n`, a morphism `n → m` is a relation `R ⊆ n ×
+/// m`, and `R ; S = {(x, z) : ∃ y, x R y and y S z}`. It is the basic
+/// example of a dagger compact category that is not a category of vector
+/// spaces.
+///
+/// - **Dagger.** The converse `R† = {(y, x) : x R y}`: `(R ; S)† = S† ;
+///   R†`, `R†† = R`, `id† = id`.
+/// - **Monoidal.** `n ⊗ m = n × m`, the pairs `(x, y)` numbered `x m + y`
+///   as the products of [`crate::FinSets`], with `(R ⊗ S)` relating `(x,
+///   y)` to `(x', y')` iff `x R x'` and `y S y'`. Both bracketings number
+///   `((x, y), z)` and `(x, (y, z))` alike, and `(0, x)`, `(x, 0)` are `x`,
+///   so the associators and unitors are identities (strict). The symmetry
+///   is the graph of `(x, y) ↦ (y, x)`. It is not the categorical product:
+///   that is the disjoint union, which is also the coproduct (below).
+/// - **Compact.** `n* = n`, `ev_n = {((x, x), 0)}`, `coev_n = {(0, (x,
+///   x))}`; the snakes `x ↦ {(y, y, x)} ↦ {y : y = x}` are identities. The
+///   right duality data are the same relations (fixed by the symmetry), so
+///   this is the pivotal structure of the symmetry, and it is dagger
+///   compact: `coev = ev† ; σ`. The trace of `R: n → n` is the relation `1 →
+///   1` that holds iff some `x R x`, and the dimension of `n` is `[n > 0]`:
+///   `End(1) = {∅, id}` is the Boolean semiring.
+/// - **Biproducts.** The disjoint union `n_1 + … + n_k` (summands in
+///   order, as the coproducts of finite sets) with the injections and their
+///   converses is both a product and a coproduct: `Hom(T, Σ n_i) = P(T ×
+///   Σ n_i) = Π P(T × n_i)`. The empty set is a zero object.
+///
+/// **Storage.** A relation is stored row by row as bit sets of `⌈m / 64⌉`
+/// words (bits past `m` are zero), so composition is an OR of rows of `S`
+/// for each `x R y`, in `O(n · |R row| · m / 64)` words.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub struct FinRel;
 
@@ -378,8 +378,7 @@ impl RigidMonoidalCategory for FinRel {
     }
 }
 
-/// The right duality data are the left ones (see the module
-/// documentation).
+/// The right duality data are the left ones (see [`FinRel`]).
 impl PivotalCategory for FinRel {
     fn right_evaluation_for_dual(&self, a: &usize) -> Result<Relation> {
         self.evaluation_for_dual(a)
