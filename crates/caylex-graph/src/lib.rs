@@ -5,8 +5,8 @@ mod ternary;
 pub use colored::{ColoredDigraph, ColoredDigraphTransporter};
 pub use structural::{STRUCTURAL_CANONICAL_CODE_VERSION, StructuralGraphResult, StructureStats};
 pub use ternary::{
-    Operation, SNAPSHOT_BUDGET_BYTES, TERNARY_CODE_VERSION, TargetCell, TernaryRefiner,
-    TernaryStructure,
+    BijectiveRows, Operation, SNAPSHOT_BUDGET_BYTES, TERNARY_CODE_VERSION, TargetCell,
+    TernaryRefiner, TernaryStructure, TripleSource,
 };
 /// Version of the codes of [`Graph::analyze`] and
 /// [`ColoredDigraph::analyze`]: equal codes under one version mean

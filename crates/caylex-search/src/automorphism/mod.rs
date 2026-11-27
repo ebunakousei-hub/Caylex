@@ -23,22 +23,26 @@
 //! and by (1) and induction on all of `Y`; its image contains
 //! `π(Y_G) = Y_H`, which generates `H`, and `|G| = |H|`.
 //!
-//! **Two searches**, chosen by the size of `Y`:
-//! - `|Y| ≤ max_points`: partition backtrack on `Y` with the engine's
+//! **Two searches**, chosen by the size of `Y` and commutativity:
+//! - non-abelian `G` with `|Y| ≤ max_points`: partition backtrack on `Y` with the engine's
 //!   ternary refiner for the colour `κ`, the arc `y → y⁻¹`, conjugation
 //!   `(x, y) ↦ y^x` and the product where it lies in `Y` (all preserved by
-//!   automorphisms), and the exact test at the leaves. Orbit pruning makes
-//!   it efficient however large `Out(G)` is (`GL(k, 2)` for `C2^k`). It
-//!   stores `2|Y|²` products.
-//! - larger `Y`: the generating-tuple search of [`tuples`], with memory
-//!   linear in `|Y|`, whose cost grows with `|Out(G)|`; this is the usual
-//!   method for almost simple groups (`M24`, `A16`, `PSL(2, 61)`).
+//!   automorphisms), and the exact test at the leaves. It stores `2|Y|²`
+//!   products.
+//! - otherwise: the generating-tuple search of [`tuples`], with memory
+//!   linear in `|Y|`: Hulpke's search modulo inner automorphisms for
+//!   isomorphisms, and Sims's method (one automorphism per basic orbit
+//!   point, pruned by the group found so far) for `Aut(G)`.
 //!
-//! **Conjugacy classes** come from random elements and their powers
-//! ([`conjugacy_classes`]); the list is complete exactly when the class
-//! sizes add up to `|G|`. Groups with very many classes (large abelian
-//! groups) exceed the sample budget and are reported as errors, never
-//! answered approximately.
+//!
+//! [`AutomorphismMethod`] can force either search (both are exact).
+//!
+//! **Conjugacy classes** ([`conjugacy_classes`]) are the orbits of the
+//! enumerated group when `|G| ≤ max_class_enumeration`, and otherwise come
+//! from random elements and their powers; the list is complete exactly when
+//! the class sizes add up to `|G|`. Larger groups with very many classes
+//! exceed the sample budget and are reported as errors, never answered
+//! approximately.
 mod classes;
 mod frame;
 mod tuples;
@@ -53,6 +57,21 @@ use caylex_graph::{TargetCell, TernaryRefiner};
 use caylex_permutation::Permutation;
 use frame::{Enumeration, Frame};
 
+/// Which search [`automorphism_group`] and [`isomorphism`] use (see the
+/// module documentation).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum AutomorphismMethod {
+    /// Partition backtrack for non-abelian groups with `|Y| ≤ max_points`,
+    /// the tuple search otherwise.
+    #[default]
+    Automatic,
+    /// The partition backtrack on `Y × Y`, whatever the size of `Y`.
+    PartitionBacktrack,
+    /// The generating-tuple search.
+    TupleSearch,
+}
+
 /// Limits for [`conjugacy_classes`], [`automorphism_group`] and
 /// [`isomorphism`].
 #[derive(Clone, Copy, Debug)]
@@ -60,6 +79,7 @@ use frame::{Enumeration, Frame};
 pub struct AutomorphismOptions {
     /// Limits of every backtrack search (conjugacy, centralizers, `Aut`).
     pub search: SearchConfig,
+    pub method: AutomorphismMethod,
     /// Up to this `|Y|`, the partition backtrack on `Y` (which stores
     /// `2|Y|²` products) is used; beyond it, the tuple search.
     pub max_points: usize,
@@ -67,6 +87,9 @@ pub struct AutomorphismOptions {
     pub max_enumerated: usize,
     /// Random elements drawn before the class list is declared incomplete.
     pub max_samples: usize,
+    /// Up to this group order, classes are computed by enumerating the
+    /// group (exact) instead of by random search.
+    pub max_class_enumeration: usize,
     /// Candidate tuples the tuple search may test.
     pub max_leaves: usize,
     /// Seed of the random elements (results do not depend on it).
@@ -76,9 +99,11 @@ impl Default for AutomorphismOptions {
     fn default() -> Self {
         Self {
             search: SearchConfig::default(),
+            method: AutomorphismMethod::Automatic,
             max_points: 2048,
             max_enumerated: 1 << 20,
             max_samples: 50_000,
+            max_class_enumeration: 1 << 16,
             max_leaves: 100_000,
             seed: 0x0A07_6A0B_5EED_0001,
         }
@@ -89,12 +114,20 @@ impl AutomorphismOptions {
         self.search = search;
         self
     }
+    pub fn with_method(mut self, method: AutomorphismMethod) -> Self {
+        self.method = method;
+        self
+    }
     pub fn with_max_points(mut self, points: usize) -> Self {
         self.max_points = points;
         self
     }
     pub fn with_max_samples(mut self, samples: usize) -> Self {
         self.max_samples = samples;
+        self
+    }
+    pub fn with_max_class_enumeration(mut self, order: usize) -> Self {
+        self.max_class_enumeration = order;
         self
     }
 }
@@ -223,7 +256,22 @@ fn prepare(
     options: &AutomorphismOptions,
 ) -> Result<(Frame, Enumeration, bool)> {
     let frame = Frame::new(g, options, options.max_enumerated)?;
-    let partition = frame.size() <= options.max_points;
+    // An abelian group has trivial conjugation, so the structure on `Y × Y`
+    // refines poorly while its usually large `Out(G)` suits Sims's method
+    // (measured: `C2^10` 4.95 s against 0.33 s); otherwise the partition
+    // backtrack is the robust choice up to `max_points` (`A16` 1.8 s against
+    // 262 s). See docs/autgroup-2026-11-27.md.
+    let generators: Vec<&Permutation> = g.generators().collect();
+    let abelian = generators.iter().all(|a| {
+        generators
+            .iter()
+            .all(|b| a.compose(b).ok() == b.compose(a).ok())
+    });
+    let partition = match options.method {
+        AutomorphismMethod::PartitionBacktrack => true,
+        AutomorphismMethod::TupleSearch => false,
+        _ => !abelian && frame.size() <= options.max_points,
+    };
     let tuple = if partition {
         frame.tuple_with_roots()?
     } else {
@@ -258,27 +306,7 @@ pub fn automorphism_group(
             .subgroup(options.search)?
             .group
     } else {
-        // One automorphism per coset of Inn(G); with Inn(G) they generate.
-        let mut generators: Vec<Permutation> = inner.generators().cloned().collect();
-        let mut cosets = 0usize;
-        tuples::search(&frame, &enumeration, &frame, options, &mut |images| {
-            cosets += 1;
-            let map = frame
-                .map_on_points(&enumeration, &frame, &images)?
-                .ok_or_else(|| Error::Verification("an automorphism leaves Y".into()))?;
-            generators.push(Permutation::new(map)?);
-            Ok(true)
-        })?;
-        let group = PermutationGroup::new(size, generators)?;
-        let mut expected = inner.order();
-        expected.multiply_u128(cosets as u128);
-        if group.order() != expected {
-            return Err(Error::Verification(format!(
-                "Aut(G) has order {}, but {cosets} cosets of Inn(G) were found",
-                group.order()
-            )));
-        }
-        group
+        tuples::TupleSearch::new(&frame, &enumeration, &frame, options)?.automorphisms(&inner)?
     };
     for generator in inner.generators() {
         if !group.contains(generator)? {
@@ -373,12 +401,7 @@ pub fn isomorphism(
                 .collect::<Vec<_>>()
         })
     } else {
-        let mut found = None;
-        tuples::search(&left, &enumeration, &right, options, &mut |images| {
-            found = Some(images);
-            Ok(false)
-        })?;
-        found
+        tuples::TupleSearch::new(&left, &enumeration, &right, options)?.isomorphism()?
     };
     Ok(images.map(|images| GroupIsomorphism {
         enumeration,

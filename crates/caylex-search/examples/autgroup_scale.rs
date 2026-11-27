@@ -2,7 +2,9 @@
 //! `cargo run --release -p caylex-search --example autgroup_scale -- <name>`
 use caylex_bsgs::PermutationGroup;
 use caylex_permutation::Permutation;
-use caylex_search::{AutomorphismOptions, automorphism_group, conjugacy_classes, isomorphism};
+use caylex_search::{
+    AutomorphismMethod, AutomorphismOptions, automorphism_group, conjugacy_classes, isomorphism,
+};
 use std::time::Instant;
 
 fn perm(images: Vec<u32>) -> Permutation {
@@ -108,11 +110,29 @@ fn main() {
         "M12" => mathieu12(),
         "M24" => mathieu24(),
         s if s.starts_with("PSL2_") => psl2(s[5..].parse().unwrap()),
+        s if s.starts_with("E") => {
+            // C2^k on 2k points.
+            let k: usize = s[1..].parse().unwrap();
+            let generators = (0..k)
+                .map(|i| {
+                    let mut p: Vec<u32> = (0..2 * k as u32).collect();
+                    p.swap(2 * i, 2 * i + 1);
+                    perm(p)
+                })
+                .collect();
+            PermutationGroup::new(2 * k, generators).unwrap()
+        }
         s if s.starts_with('S') => symmetric(s[1..].parse().unwrap()),
         s if s.starts_with('A') => alternating(s[1..].parse().unwrap()),
         _ => panic!("unknown group {name}"),
     };
-    let options = AutomorphismOptions::default();
+    // `METHOD=tuple` or `METHOD=partition` forces a search.
+    let method = match std::env::var("METHOD").as_deref() {
+        Ok("tuple") => AutomorphismMethod::TupleSearch,
+        Ok("partition") => AutomorphismMethod::PartitionBacktrack,
+        _ => AutomorphismMethod::Automatic,
+    };
+    let options = AutomorphismOptions::default().with_method(method);
     let t = Instant::now();
     let classes = conjugacy_classes(&g, &options).unwrap();
     let tc = t.elapsed().as_secs_f64();
