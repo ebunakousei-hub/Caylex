@@ -784,6 +784,27 @@ fn cyclic_anyons_against_closed_forms() {
     }
 }
 
+/// The documentation of `cyclic_anyons`: the pentagon holds iff `p n` is
+/// even. For odd `n`, every odd `p` tried is rejected by the pentagon and
+/// every even `p` accepted.
+#[test]
+fn cyclic_anyons_pentagon_iff_pn_even() {
+    for n in [3usize, 5, 7] {
+        for p in 1..=6i64 {
+            let c = examples::cyclic_anyons(n, p);
+            if p % 2 == 1 {
+                assert_eq!(
+                    c.unwrap_err(),
+                    Error::AxiomFails("pentagon (on simple objects)"),
+                    "Z_{n}^({p})"
+                );
+            } else {
+                assert!(c.is_ok(), "Z_{n}^({p})");
+            }
+        }
+    }
+}
+
 // ----- perturbed symbols -----
 
 /// Every F-symbol with no unit among `a, b, c`, changed alone (doubled, or
