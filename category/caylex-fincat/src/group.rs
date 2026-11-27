@@ -102,17 +102,23 @@ impl DeloopedGroup {
     }
 
     /// The image of the morphism `p` under the functor sending generator
-    /// `i` to `images[i]` (all of one degree), evaluated on a straight-line
-    /// program for `p`. The caller has checked that the images define a
-    /// functor; `Ok(None)` if `p` is not a morphism.
-    fn evaluate(&self, p: &Permutation, images: &[Permutation]) -> Result<Option<Permutation>> {
+    /// `i` to `images[i]` (permutations of `degree` points), evaluated on a
+    /// straight-line program for `p`. The caller has checked that the
+    /// images define a functor; `Ok(None)` if `p` is not a morphism. The
+    /// degree is passed, not read from `images`, so that a group given by
+    /// no generators still acts on the right number of points.
+    fn evaluate(
+        &self,
+        p: &Permutation,
+        images: &[Permutation],
+        degree: usize,
+    ) -> Result<Option<Permutation>> {
         if p.degree() != self.degree() {
             return Ok(None);
         }
         let Some(slp) = self.group.factorize_in_input_generators(p)? else {
             return Ok(None);
         };
-        let degree = images.first().map_or(0, Permutation::degree);
         Ok(Some(slp.evaluate_on(degree, images)?))
     }
 
@@ -190,10 +196,25 @@ impl DeloopedGroup {
             image,
         })
     }
-    /// `G` acting on `0..n` by its own permutations.
+    /// `G` acting on `0..n` by its own permutations. The identity is a
+    /// homomorphism and its image is `G`, so neither is recomputed.
     pub fn natural_action(&self) -> GSet<'_> {
-        self.action(self.degree(), self.generators.clone())
-            .expect("the identity homomorphism")
+        let data = CSetData {
+            sizes: vec![self.degree()],
+            maps: self
+                .generators
+                .iter()
+                .map(|x| x.images().to_vec())
+                .collect(),
+            attributes: vec![],
+        };
+        GSet {
+            group: self,
+            cset: ValidatedCSet::new(Arc::clone(&self.schema), data)
+                .expect("permutations of the degree are maps of the set"),
+            images: self.generators.clone(),
+            image: self.group.clone(),
+        }
     }
 
     /// `Aut(BG)`, which is `Aut(G)`: an automorphism of a one-object
@@ -247,10 +268,16 @@ impl DeloopedGroup {
             .collect();
         let unit = index[self.identity().images()];
         let m = elements.len();
-        let category = ValidatedFinCat::from_fn(1, vec![0; m], vec![0; m], vec![unit], |a, b| {
-            let product = elements[a as usize].compose(&elements[b as usize]).ok()?;
-            index.get(product.images()).copied()
-        })?;
+        // Composition of permutations is associative with the identity as
+        // unit, so only closure (the product is an element) needs checking.
+        let mut product = Vec::with_capacity(self.degree());
+        let category =
+            ValidatedFinCat::from_fn_proven(1, vec![0; m], vec![0; m], vec![unit], |a, b| {
+                elements[a as usize]
+                    .compose_into(&elements[b as usize], &mut product)
+                    .ok()?;
+                index.get(product.as_slice()).copied()
+            })?;
         Ok(Some((category, elements)))
     }
 }
@@ -271,7 +298,7 @@ impl GroupFunctor<'_> {
     }
     /// The image of a morphism of `BG`, or `None` if it is not one.
     pub fn apply(&self, p: &Permutation) -> Result<Option<Permutation>> {
-        self.source.evaluate(p, &self.images)
+        self.source.evaluate(p, &self.images, self.target.degree())
     }
     /// The image subgroup `F(G) ≤ H`.
     pub fn image(&self) -> &PermutationGroup {
@@ -315,7 +342,7 @@ impl GSet<'_> {
     /// The permutation of the set by which the morphism `p` acts, or `None`
     /// if `p` is not in `G`.
     pub fn act(&self, p: &Permutation) -> Result<Option<Permutation>> {
-        self.group.evaluate(p, &self.images)
+        self.group.evaluate(p, &self.images, self.size())
     }
     /// The image of `G` in `Sym(X)`.
     pub fn image(&self) -> &PermutationGroup {

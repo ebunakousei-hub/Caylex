@@ -465,7 +465,7 @@ fn relabelling_and_certified_isomorphisms() {
             .unwrap()
             .expect("isomorphic");
         assert!(map.is_isomorphism(&c, &copy));
-        for generator in c.automorphism_generators(&a.automorphisms) {
+        for generator in c.automorphism_generators(&a.automorphisms).unwrap() {
             assert!(generator.is_isomorphism(&c, &c));
         }
     }

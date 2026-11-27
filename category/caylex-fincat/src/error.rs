@@ -47,8 +47,13 @@ pub enum Error {
     FunctorIdentity { object: u32 },
     /// `F(first ; second) ≠ F first ; F second`.
     FunctorComposite { first: u32, second: u32 },
+    /// The component of a transformation at `object` is not a morphism
+    /// `F object → G object`.
+    ComponentEndpoints { object: u32 },
     /// The naturality square of `morphism` does not commute.
     NaturalityFails { morphism: u32 },
+    /// More than `limit` results (`what`) would be enumerated.
+    LimitExceeded { what: &'static str, limit: usize },
     /// The identity of `object` does not act as the identity.
     ActionIdentity { object: u32 },
     /// `X(first ; second) ≠ X(second) ∘ X(first)`.
@@ -104,6 +109,15 @@ impl fmt::Display for Error {
                     f,
                     "the image of morphism {morphism} has the wrong endpoints"
                 )
+            }
+            Self::ComponentEndpoints { object } => {
+                write!(
+                    f,
+                    "the component at object {object} has the wrong endpoints"
+                )
+            }
+            Self::LimitExceeded { what, limit } => {
+                write!(f, "more than {limit} {what}")
             }
             Self::FunctorIdentity { object } => {
                 write!(

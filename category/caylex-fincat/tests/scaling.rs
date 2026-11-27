@@ -409,7 +409,7 @@ fn relabelling_invariance_at_scale() {
     for c in categories {
         for keep in [None, Some(1)] {
             let a = c.analyze_keeping(&budget(), keep).unwrap();
-            for generator in c.automorphism_generators(&a.automorphisms) {
+            for generator in c.automorphism_generators(&a.automorphisms).unwrap() {
                 assert!(generator.is_isomorphism(&c, &c));
             }
             for _ in 0..2 {

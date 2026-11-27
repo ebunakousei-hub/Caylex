@@ -34,8 +34,27 @@ pub(crate) enum Word {
 impl ValidatedFinCat {
     /// For every morphism, a word in `generators` (or `None` if they do not
     /// reach it), and the morphisms in an order where prefixes come first.
+    /// The generators are bucketed by domain, so each reached morphism meets
+    /// only the generators it composes with: `O(o + m + |S| + Σ_e |S ∩
+    /// out(cod e)|)`. The generators must be morphisms of this category
+    /// (see [`Self::check_generators`]).
     pub(crate) fn words(&self, generators: &[u32]) -> (Vec<Option<Word>>, Vec<u32>) {
         let m = self.morphism_count();
+        // (index, generator) by domain, increasing index within a domain.
+        let mut starts = vec![0usize; self.object_count() + 1];
+        for &s in generators {
+            starts[self.dom(s) as usize + 1] += 1;
+        }
+        for c in 0..self.object_count() {
+            starts[c + 1] += starts[c];
+        }
+        let mut cursor = starts.clone();
+        let mut bucket = vec![(0usize, 0u32); generators.len()];
+        for (i, &s) in generators.iter().enumerate() {
+            let c = self.dom(s) as usize;
+            bucket[cursor[c]] = (i, s);
+            cursor[c] += 1;
+        }
         let mut word = vec![None; m];
         let mut order = Vec::with_capacity(m);
         for c in 0..self.object_count() as u32 {
@@ -55,22 +74,31 @@ impl ValidatedFinCat {
         while head < queue.len() {
             let e = queue[head];
             head += 1;
-            for (i, &s) in generators.iter().enumerate() {
-                if self.dom(s) == self.cod(e) {
-                    let x = self.compose(e, s);
-                    if word[x as usize].is_none() {
-                        word[x as usize] = Some(Word::Product(e, i));
-                        order.push(x);
-                        queue.push(x);
-                    }
+            let b = self.cod(e) as usize;
+            for &(i, s) in &bucket[starts[b]..starts[b + 1]] {
+                let x = self.compose(e, s);
+                if word[x as usize].is_none() {
+                    word[x as usize] = Some(Word::Product(e, i));
+                    order.push(x);
+                    queue.push(x);
                 }
             }
         }
         (word, order)
     }
+    /// Every entry of `generators` is a morphism of this category.
+    pub(crate) fn check_generators(&self, generators: &[u32]) -> Result<()> {
+        check_map(
+            "generators",
+            generators,
+            generators.len(),
+            self.morphism_count(),
+        )
+    }
 }
 
-fn same(a: &Arc<ValidatedFinCat>, b: &Arc<ValidatedFinCat>) -> bool {
+/// Whether two categories are the same (the same allocation, or equal).
+pub(crate) fn same(a: &Arc<ValidatedFinCat>, b: &Arc<ValidatedFinCat>) -> bool {
     Arc::ptr_eq(a, b) || a == b
 }
 
@@ -167,6 +195,7 @@ impl FinFunctor {
             images.len(),
             target.morphism_count(),
         )?;
+        source.check_generators(generators)?;
         let (words, order) = source.words(generators);
         let mut morphisms = vec![u32::MAX; source.morphism_count()];
         for f in order {
@@ -186,6 +215,25 @@ impl FinFunctor {
             return Err(Error::NotGenerated { morphism: f as u32 });
         }
         Self::new(source, target, objects, morphisms)
+    }
+
+    /// A functor that is one by proof (the caller states why). Debug
+    /// builds check it with [`Self::new`]; release builds trust it.
+    pub(crate) fn proven(
+        source: Arc<ValidatedFinCat>,
+        target: Arc<ValidatedFinCat>,
+        objects: Vec<u32>,
+        morphisms: Vec<u32>,
+    ) -> Self {
+        if cfg!(debug_assertions) {
+            return Self::new(source, target, objects, morphisms).expect("proven: a functor");
+        }
+        Self {
+            source,
+            target,
+            objects,
+            morphisms,
+        }
     }
 
     pub fn identity(category: Arc<ValidatedFinCat>) -> Self {
@@ -239,14 +287,25 @@ impl FinFunctor {
 
     /// `(faithful, full)`: for every pair of objects `(a, b)` of the source,
     /// whether `C(a, b) → D(Fa, Fb)` is injective, and whether it is onto.
-    /// The pairs `(b, F f)` for `f` leaving `a` are sorted, so that equal
-    /// images within one hom-set are adjacent; `O(m log m + o · m_D)`.
+    ///
+    /// For each `a`, the pairs `(b, F f)` for `f` leaving `a` are sorted, so
+    /// that equal images within one hom-set are adjacent (faithfulness).
+    /// The distinct pairs are a subset of `{(b, h) : h ∈ D(Fa, Fb)}`, whose
+    /// size is `Σ_b |D(Fa, Fb)| = Σ_{h ∈ out(Fa)} |F⁻¹(cod h)|`; so every
+    /// hom-set map out of `a` is onto iff the number of distinct pairs
+    /// equals that sum (a subset of a finite set with as many elements is
+    /// the whole set). The sum depends only on `Fa` and is computed once
+    /// per object of `D`. Cost `O(m log m + o + o_D + m_D)`, with no pass
+    /// over all pairs of objects.
     fn hom_images(&self) -> (bool, bool) {
         let (c, d) = (&*self.source, &*self.target);
+        let mut preimages = vec![0usize; d.object_count()];
+        for &e in &self.objects {
+            preimages[e as usize] += 1;
+        }
+        let mut available: Vec<Option<usize>> = vec![None; d.object_count()];
         let (mut faithful, mut full) = (true, true);
         let mut pairs: Vec<(u32, u32)> = Vec::new();
-        let mut distinct = vec![0usize; c.object_count()];
-        let mut target_count = vec![0usize; d.object_count()];
         for a in 0..c.object_count() as u32 {
             pairs.clear();
             pairs.extend(
@@ -255,20 +314,21 @@ impl FinFunctor {
                     .map(|&f| (c.cod(f), self.morphisms[f as usize])),
             );
             pairs.sort_unstable();
-            distinct.fill(0);
-            for (i, &(b, _)) in pairs.iter().enumerate() {
-                if i > 0 && pairs[i - 1] == pairs[i] {
-                    faithful = false;
-                } else {
-                    distinct[b as usize] += 1;
-                }
+            let all = pairs.len();
+            pairs.dedup();
+            faithful &= pairs.len() == all;
+            if full {
+                let fa = self.objects[a as usize] as usize;
+                let count = *available[fa].get_or_insert_with(|| {
+                    d.leaving(fa as u32)
+                        .iter()
+                        .map(|&h| preimages[d.cod(h) as usize])
+                        .sum()
+                });
+                full = pairs.len() == count;
             }
-            target_count.fill(0);
-            for &g in d.leaving(self.objects[a as usize]) {
-                target_count[d.cod(g) as usize] += 1;
-            }
-            if (0..c.object_count()).any(|b| distinct[b] < target_count[self.objects[b] as usize]) {
-                full = false;
+            if !faithful && !full {
+                break;
             }
         }
         (faithful, full)
@@ -281,14 +341,15 @@ impl FinFunctor {
     pub fn is_full(&self) -> bool {
         self.hom_images().1
     }
-    /// Every object of the target is isomorphic to some `F a`.
+    /// Every object of the target is isomorphic to some `F a` (by the
+    /// isomorphism classes of the target, `O(P_D)`; no skeleton is built).
     pub fn is_essentially_surjective(&self) -> Result<bool> {
-        let classes = self.target.skeleton()?.class_of;
+        let classes = self.target.isomorphism_classes();
         let mut hit = vec![false; self.target.object_count()];
         for &b in &self.objects {
             hit[classes[b as usize] as usize] = true;
         }
-        Ok((0..self.target.object_count()).all(|b| hit[classes[b] as usize]))
+        Ok(classes.iter().all(|&root| hit[root as usize]))
     }
     /// An equivalence of categories: full, faithful and essentially
     /// surjective (equivalent conditions for finite categories, with the
@@ -356,7 +417,7 @@ impl FinTransformation {
         for a in 0..c.object_count() as u32 {
             let alpha = components[a as usize];
             if d.dom(alpha) != source.object(a) || d.cod(alpha) != target.object(a) {
-                return Err(Error::FunctorEndpoints { morphism: alpha });
+                return Err(Error::ComponentEndpoints { object: a });
             }
         }
         for &s in c.generating_set() {
@@ -440,9 +501,24 @@ impl FinTransformation {
     /// The horizontal composite `α * β: F ; H ⇒ G ; K` of `α: F ⇒ G`
     /// (`C → D`) and `β: H ⇒ K` (`D → E`): `(α * β)_a = H(α_a) ; β_{G a}`.
     pub fn horizontal(&self, next: &FinTransformation) -> Result<FinTransformation> {
-        let first = self.whisker_after(&next.source)?;
-        let second = next.whisker_before(&self.target)?;
-        first.then(&second)
+        let (h, k) = (&next.source, &next.target);
+        let e = &*h.target;
+        let source = self.source.then(h)?;
+        let target = self.target.then(k)?;
+        let components = (0..self.components.len())
+            .map(|a| {
+                let ga = self.target.objects[a] as usize;
+                e.compose(
+                    h.morphisms[self.components[a] as usize],
+                    next.components[ga],
+                )
+            })
+            .collect();
+        Ok(FinTransformation {
+            source,
+            target,
+            components,
+        })
     }
     /// Every component is an isomorphism.
     pub fn is_isomorphism(&self) -> bool {

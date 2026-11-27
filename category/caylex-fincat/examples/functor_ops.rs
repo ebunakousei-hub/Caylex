@@ -132,11 +132,11 @@ fn main() {
             let (homs, th) = time(|| x.homomorphisms(&x, 1 << 20).unwrap().len());
             let (el, te) = time(|| x.elements().unwrap().objects.len());
             let (col, tc) = time(|| x.colimit().size);
-            let (lim, tl) = time(|| x.limit().len());
+            let (lim, tl) = time(|| x.limit(1 << 20).unwrap().len());
             let ((pi, _), tp) = time(|| {
                 x.pullback(&inclusion)
                     .unwrap()
-                    .right_kan(&inclusion)
+                    .right_kan(&inclusion, 1 << 20)
                     .unwrap()
             });
             println!(

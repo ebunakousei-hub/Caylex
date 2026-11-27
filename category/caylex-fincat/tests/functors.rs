@@ -338,7 +338,7 @@ fn kan_extensions_are_adjoint() {
             };
             let y = random_on(f.target(), &mut rng);
             let (sigma, unit) = x.left_kan(f).unwrap();
-            let (pi, counit) = x.right_kan(f).unwrap();
+            let (pi, counit) = x.right_kan(f, 1 << 20).unwrap();
             let delta_y = y.pullback(f).unwrap();
             assert_eq!(count(&sigma, &y), count(&x, &delta_y), "Σ ⊣ Δ");
             assert_eq!(count(&delta_y, &x), count(&y, &pi), "Δ ⊣ Π");
@@ -357,13 +357,16 @@ fn kan_extensions_are_adjoint() {
         let x = graph(&pp, &mut rng, 4, 5);
         let to_one = to_terminal(&pp);
         assert_eq!(x.colimit().size, x.left_kan(&to_one).unwrap().0.size(0));
-        assert_eq!(x.limit().len(), x.right_kan(&to_one).unwrap().0.size(0));
+        assert_eq!(
+            x.limit(1 << 20).unwrap().len(),
+            x.right_kan(&to_one, 1 << 20).unwrap().0.size(0)
+        );
         // For graphs: the colimit is the set of connected components; the
         // limit is the set of loops.
         let loops = (0..x.size(0))
             .filter(|&e| x.map(2)[e] == x.map(3)[e])
             .count();
-        assert_eq!(x.limit().len(), loops);
+        assert_eq!(x.limit(1 << 20).unwrap().len(), loops);
     }
 }
 
@@ -397,7 +400,10 @@ fn induction_and_coinduction() {
         )
         .unwrap();
         assert_eq!(x.left_kan(&inclusion).unwrap().0.size(0), 3 * size);
-        assert_eq!(x.right_kan(&inclusion).unwrap().0.size(0), size.pow(3));
+        assert_eq!(
+            x.right_kan(&inclusion, 1 << 20).unwrap().0.size(0),
+            size.pow(3)
+        );
     }
     let point = FinFunctor::new(terminal(), Arc::clone(&g), vec![0], vec![0]).unwrap();
     let one = Copresheaf::terminal(terminal());
