@@ -1778,7 +1778,8 @@ pub fn monoidal_coherence<C: MonoidalCategory>(c: &C, objects: &[C::Object]) -> 
     monoidal_structure(c, objects).map(|_| ())
 }
 
-/// What the coherence part computes, kept for the naturality part.
+/// What the coherence part of the monoidal axioms computes, kept for the
+/// naturality part.
 struct MonoidalStructure<C: Category> {
     unit: C::Object,
     tensors: Vec<C::Object>,
@@ -2014,8 +2015,13 @@ pub fn braided_coherence<C: BraidedMonoidalCategory>(
     braided_structure(c, objects, symmetric).map(|_| ())
 }
 
-/// The tensor products of the objects and the braidings among them.
-type BraidedStructure<C> = (Vec<<C as Category>::Object>, Vec<<C as Category>::Morphism>);
+/// What the coherence part of the braided axioms computes, kept for the
+/// naturality part: the tensor products of the objects and the braidings
+/// among them (both at `i · n + j`).
+struct BraidedStructure<C: Category> {
+    tensors: Vec<C::Object>,
+    sigmas: Vec<C::Morphism>,
+}
 
 /// Everything [`braided_axioms`] checks before the naturality of `σ`.
 fn braided_structure<C: BraidedMonoidalCategory>(
@@ -2078,7 +2084,7 @@ fn braided_structure<C: BraidedMonoidalCategory>(
             return Err(axiom("second hexagon"));
         }
     }
-    Ok((tensors, sigmas))
+    Ok(BraidedStructure { tensors, sigmas })
 }
 
 /// The axioms of a braiding on the given objects, over the listed
@@ -2100,7 +2106,7 @@ pub fn braided_axioms<C: FiniteHomSets + BraidedMonoidalCategory>(
     let axiom = Error::AxiomFails;
     let eq = |f: &C::Morphism, g: &C::Morphism| c.is_equal_for_morphisms(f, g);
     let n = objects.len();
-    let (tensors, sigmas) = braided_structure(c, objects, symmetric)?;
+    let BraidedStructure { tensors, sigmas } = braided_structure(c, objects, symmetric)?;
     let sigma = |i: usize, j: usize| &sigmas[i * n + j];
     let listing = Listing::new(c, objects, limit)?;
     let products = tensors_of_morphisms(c, &listing, &tensors)?;

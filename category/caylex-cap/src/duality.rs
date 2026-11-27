@@ -68,11 +68,11 @@
 //! (σ_{a,a} ⊗ id) ; (id ⊗ ev'_a)` (with the associators and unitors that
 //! make it a morphism `a → a`, [`twist`]); [`crate::check::ribbon_axioms`]
 //! checks that it is a ribbon twist (balanced, and compatible with duals).
-use crate::category::{Category, FiniteHomSets};
+use crate::category::Category;
 use crate::error::{Error, Result};
 use crate::monoidal::{
     BraidedMonoidalCategory, ClosedMonoidalCategory, MonoidalCategory, SymmetricMonoidalCategory,
-    delegate_monoidal, wrapper,
+    delegate_category, delegate_monoidal,
 };
 
 /// A dagger category: `f ↦ f†`, `Hom(a, b) → Hom(b, a)`, with `f†† = f`,
@@ -126,11 +126,6 @@ pub trait PivotalCategory: RigidMonoidalCategory {
 /// agree on every endomorphism ([`crate::check::spherical_axioms`]).
 pub trait SphericalCategory: PivotalCategory {}
 
-/// `f_1 ; f_2 ; …`, the composite of a non-empty list.
-fn chain<C: Category + ?Sized>(c: &C, morphisms: &[C::Morphism]) -> Result<C::Morphism> {
-    c.pre_compose_list(morphisms)
-}
-
 /// `f* = (ev_b ⊗ id_{a*}) ∘ (id_{b*} ⊗ f ⊗ id_{a*}) ∘ (id_{b*} ⊗ coev_a)`,
 /// the left mate of `f: a → b`: `b* → b* ⊗ 1 → b* ⊗ (a ⊗ a*) → (b* ⊗ a) ⊗
 /// a* → (b* ⊗ b) ⊗ a* → 1 ⊗ a* → a*`.
@@ -141,17 +136,14 @@ pub fn left_dual_on_morphisms<C: RigidMonoidalCategory + ?Sized>(
     let (a, b) = (c.source(f), c.range(f));
     let (da, db) = (c.dual_on_objects(&a)?, c.dual_on_objects(&b)?);
     let (id_da, id_db) = (c.identity_morphism(&da), c.identity_morphism(&db));
-    chain(
-        c,
-        &[
-            c.right_unitor_inverse(&db)?,
-            c.tensor_product_on_morphisms(&id_db, &c.coevaluation_for_dual(&a)?)?,
-            c.associator_right_to_left(&db, &a, &da)?,
-            c.tensor_product_on_morphisms(&c.tensor_product_on_morphisms(&id_db, f)?, &id_da)?,
-            c.tensor_product_on_morphisms(&c.evaluation_for_dual(&b)?, &id_da)?,
-            c.left_unitor(&da)?,
-        ],
-    )
+    c.pre_compose_list(&[
+        c.right_unitor_inverse(&db)?,
+        c.tensor_product_on_morphisms(&id_db, &c.coevaluation_for_dual(&a)?)?,
+        c.associator_right_to_left(&db, &a, &da)?,
+        c.tensor_product_on_morphisms(&c.tensor_product_on_morphisms(&id_db, f)?, &id_da)?,
+        c.tensor_product_on_morphisms(&c.evaluation_for_dual(&b)?, &id_da)?,
+        c.left_unitor(&da)?,
+    ])
 }
 
 /// The right mate of `f: a → b` in a pivotal category: `b* → 1 ⊗ b* → (a*
@@ -164,17 +156,35 @@ pub fn right_dual_on_morphisms<C: PivotalCategory + ?Sized>(
     let (a, b) = (c.source(f), c.range(f));
     let (da, db) = (c.dual_on_objects(&a)?, c.dual_on_objects(&b)?);
     let (id_da, id_db) = (c.identity_morphism(&da), c.identity_morphism(&db));
-    chain(
-        c,
-        &[
-            c.left_unitor_inverse(&db)?,
-            c.tensor_product_on_morphisms(&c.right_coevaluation_for_dual(&a)?, &id_db)?,
-            c.associator_left_to_right(&da, &a, &db)?,
-            c.tensor_product_on_morphisms(&id_da, &c.tensor_product_on_morphisms(f, &id_db)?)?,
-            c.tensor_product_on_morphisms(&id_da, &c.right_evaluation_for_dual(&b)?)?,
-            c.right_unitor(&da)?,
-        ],
-    )
+    c.pre_compose_list(&[
+        c.left_unitor_inverse(&db)?,
+        c.tensor_product_on_morphisms(&c.right_coevaluation_for_dual(&a)?, &id_db)?,
+        c.associator_left_to_right(&da, &a, &db)?,
+        c.tensor_product_on_morphisms(&id_da, &c.tensor_product_on_morphisms(f, &id_db)?)?,
+        c.tensor_product_on_morphisms(&id_da, &c.right_evaluation_for_dual(&b)?)?,
+        c.right_unitor(&da)?,
+    ])
+}
+
+/// The comparison `d_1 → d_2` of two left duals of `x`, from `ev_1: d_1 ⊗
+/// x → 1` and `coev_2: 1 → x ⊗ d_2`: `d_1 → d_1 ⊗ 1 → d_1 ⊗ (x ⊗ d_2) →
+/// (d_1 ⊗ x) ⊗ d_2 → 1 ⊗ d_2 → d_2`. When both are left duality data
+/// (their snakes hold), it is the unique morphism `φ` with `(φ ⊗ id_x) ;
+/// ev_2 = ev_1`, an isomorphism. [`morphism_to_bidual`] and
+/// [`dual_of_tensor_product`] are such comparisons.
+fn compare_left_duals<C: MonoidalCategory + ?Sized>(
+    c: &C,
+    x: &C::Object,
+    (d1, ev1): (&C::Object, &C::Morphism),
+    (d2, coev2): (&C::Object, &C::Morphism),
+) -> Result<C::Morphism> {
+    c.pre_compose_list(&[
+        c.right_unitor_inverse(d1)?,
+        c.tensor_product_on_morphisms(&c.identity_morphism(d1), coev2)?,
+        c.associator_right_to_left(d1, x, d2)?,
+        c.tensor_product_on_morphisms(ev1, &c.identity_morphism(d2))?,
+        c.left_unitor(d2)?,
+    ])
 }
 
 /// `δ_a: a → a**` of a pivotal category, the comparison of the two left
@@ -187,57 +197,46 @@ pub fn morphism_to_bidual<C: PivotalCategory + ?Sized>(
 ) -> Result<C::Morphism> {
     let da = c.dual_on_objects(a)?;
     let dda = c.dual_on_objects(&da)?;
-    chain(
+    compare_left_duals(
         c,
-        &[
-            c.right_unitor_inverse(a)?,
-            c.tensor_product_on_morphisms(&c.identity_morphism(a), &c.coevaluation_for_dual(&da)?)?,
-            c.associator_right_to_left(a, &da, &dda)?,
-            c.tensor_product_on_morphisms(
-                &c.right_evaluation_for_dual(a)?,
-                &c.identity_morphism(&dda),
-            )?,
-            c.left_unitor(&dda)?,
-        ],
+        &da,
+        (a, &c.right_evaluation_for_dual(a)?),
+        (&dda, &c.coevaluation_for_dual(&da)?),
     )
 }
 
-/// The source of an endomorphism ([`Error::NotParallel`] if its source and
-/// range differ).
+/// The object of an endomorphism ([`Error::NotParallel`] unless its source
+/// and range agree, that is unless it is parallel to the identity of its
+/// source).
 fn endomorphism_object<C: Category + ?Sized>(c: &C, f: &C::Morphism) -> Result<C::Object> {
-    let a = c.source(f);
-    if c.range(f) != a {
+    if !c.is_endomorphism(f) {
         return Err(Error::NotParallel);
     }
-    Ok(a)
+    Ok(c.source(f))
 }
 
-/// The left trace `coev_a ; (f ⊗ id_{a*}) ; ev'_a: 1 → 1` of `f: a → a`.
+/// The left trace `coev_a ; (f ⊗ id_{a*}) ; ev'_a: 1 → 1` of `f: a → a`
+/// ([`Error::NotParallel`] unless `f` is an endomorphism).
 pub fn left_trace<C: PivotalCategory + ?Sized>(c: &C, f: &C::Morphism) -> Result<C::Morphism> {
     let a = endomorphism_object(c, f)?;
     let da = c.dual_on_objects(&a)?;
-    chain(
-        c,
-        &[
-            c.coevaluation_for_dual(&a)?,
-            c.tensor_product_on_morphisms(f, &c.identity_morphism(&da))?,
-            c.right_evaluation_for_dual(&a)?,
-        ],
-    )
+    c.pre_compose_list(&[
+        c.coevaluation_for_dual(&a)?,
+        c.tensor_product_on_morphisms(f, &c.identity_morphism(&da))?,
+        c.right_evaluation_for_dual(&a)?,
+    ])
 }
 
-/// The right trace `coev'_a ; (id_{a*} ⊗ f) ; ev_a: 1 → 1` of `f: a → a`.
+/// The right trace `coev'_a ; (id_{a*} ⊗ f) ; ev_a: 1 → 1` of `f: a → a`
+/// ([`Error::NotParallel`] unless `f` is an endomorphism).
 pub fn right_trace<C: PivotalCategory + ?Sized>(c: &C, f: &C::Morphism) -> Result<C::Morphism> {
     let a = endomorphism_object(c, f)?;
     let da = c.dual_on_objects(&a)?;
-    chain(
-        c,
-        &[
-            c.right_coevaluation_for_dual(&a)?,
-            c.tensor_product_on_morphisms(&c.identity_morphism(&da), f)?,
-            c.evaluation_for_dual(&a)?,
-        ],
-    )
+    c.pre_compose_list(&[
+        c.right_coevaluation_for_dual(&a)?,
+        c.tensor_product_on_morphisms(&c.identity_morphism(&da), f)?,
+        c.evaluation_for_dual(&a)?,
+    ])
 }
 
 /// The left dimension `tr_L(id_a)` (CAP's `RankMorphism` in the symmetric
@@ -269,50 +268,79 @@ pub fn twist<C: BraidedMonoidalCategory + PivotalCategory + ?Sized>(
 ) -> Result<C::Morphism> {
     let da = c.dual_on_objects(a)?;
     let (id_a, id_da) = (c.identity_morphism(a), c.identity_morphism(&da));
-    chain(
-        c,
-        &[
-            c.right_unitor_inverse(a)?,
-            c.tensor_product_on_morphisms(&id_a, &c.coevaluation_for_dual(a)?)?,
-            c.associator_right_to_left(a, a, &da)?,
-            c.tensor_product_on_morphisms(&c.braiding(a, a)?, &id_da)?,
-            c.associator_left_to_right(a, a, &da)?,
-            c.tensor_product_on_morphisms(&id_a, &c.right_evaluation_for_dual(a)?)?,
-            c.right_unitor(a)?,
-        ],
-    )
+    c.pre_compose_list(&[
+        c.right_unitor_inverse(a)?,
+        c.tensor_product_on_morphisms(&id_a, &c.coevaluation_for_dual(a)?)?,
+        c.associator_right_to_left(a, a, &da)?,
+        c.tensor_product_on_morphisms(&c.braiding(a, a)?, &id_da)?,
+        c.associator_left_to_right(a, a, &da)?,
+        c.tensor_product_on_morphisms(&id_a, &c.right_evaluation_for_dual(a)?)?,
+        c.right_unitor(a)?,
+    ])
+}
+
+/// The evaluation `(e ⊗ d) ⊗ (x ⊗ y) → 1` that makes `e ⊗ d` a left dual
+/// of `x ⊗ y`, from evaluations `ev_x: d ⊗ x → 1` and `ev_y: e ⊗ y → 1`:
+/// `α`, `id ⊗ α⁻¹`, `id ⊗ (ev_x ⊗ id)`, `id ⊗ λ`, `ev_y`.
+fn tensor_evaluation<C: MonoidalCategory + ?Sized>(
+    c: &C,
+    (x, d, ev_x): (&C::Object, &C::Object, &C::Morphism),
+    (y, e, ev_y): (&C::Object, &C::Object, &C::Morphism),
+) -> Result<C::Morphism> {
+    let xy = c.tensor_product_on_objects(x, y)?;
+    let id_e = c.identity_morphism(e);
+    c.pre_compose_list(&[
+        c.associator_left_to_right(e, d, &xy)?,
+        c.tensor_product_on_morphisms(&id_e, &c.associator_right_to_left(d, x, y)?)?,
+        c.tensor_product_on_morphisms(
+            &id_e,
+            &c.tensor_product_on_morphisms(ev_x, &c.identity_morphism(y))?,
+        )?,
+        c.tensor_product_on_morphisms(&id_e, &c.left_unitor(y)?)?,
+        ev_y.clone(),
+    ])
+}
+
+/// The coevaluation `1 → (x ⊗ y) ⊗ (e ⊗ d)` of the same dual, from
+/// coevaluations `coev_x: 1 → x ⊗ d` and `coev_y: 1 → y ⊗ e`: `coev_x`,
+/// `ρ⁻¹ ⊗ id`, `(id ⊗ coev_y) ⊗ id`, `α⁻¹ ⊗ id`, `α`.
+fn tensor_coevaluation<C: MonoidalCategory + ?Sized>(
+    c: &C,
+    (x, d, coev_x): (&C::Object, &C::Object, &C::Morphism),
+    (y, e, coev_y): (&C::Object, &C::Object, &C::Morphism),
+) -> Result<C::Morphism> {
+    let xy = c.tensor_product_on_objects(x, y)?;
+    let id_d = c.identity_morphism(d);
+    c.pre_compose_list(&[
+        coev_x.clone(),
+        c.tensor_product_on_morphisms(&c.right_unitor_inverse(x)?, &id_d)?,
+        c.tensor_product_on_morphisms(
+            &c.tensor_product_on_morphisms(&c.identity_morphism(x), coev_y)?,
+            &id_d,
+        )?,
+        c.tensor_product_on_morphisms(&c.associator_right_to_left(x, y, e)?, &id_d)?,
+        c.associator_left_to_right(&xy, e, d)?,
+    ])
 }
 
 /// The composite evaluation `(b* ⊗ a*) ⊗ (a ⊗ b) → 1` that makes `b* ⊗ a*`
-/// a left dual of `a ⊗ b`: `α`, `id ⊗ α⁻¹`, `id ⊗ (ev_a ⊗ id)`, `id ⊗ λ`,
-/// `ev_b`.
-fn composite_evaluation<C: RigidMonoidalCategory + ?Sized>(
+/// a left dual of `a ⊗ b` ([`tensor_evaluation`] of `ev_a` and `ev_b`):
+/// `α`, `id ⊗ α⁻¹`, `id ⊗ (ev_a ⊗ id)`, `id ⊗ λ`, `ev_b`.
+pub(crate) fn composite_evaluation<C: RigidMonoidalCategory + ?Sized>(
     c: &C,
     a: &C::Object,
     b: &C::Object,
 ) -> Result<C::Morphism> {
     let (da, db) = (c.dual_on_objects(a)?, c.dual_on_objects(b)?);
-    let ab = c.tensor_product_on_objects(a, b)?;
-    let id_db = c.identity_morphism(&db);
-    chain(
+    tensor_evaluation(
         c,
-        &[
-            c.associator_left_to_right(&db, &da, &ab)?,
-            c.tensor_product_on_morphisms(&id_db, &c.associator_right_to_left(&da, a, b)?)?,
-            c.tensor_product_on_morphisms(
-                &id_db,
-                &c.tensor_product_on_morphisms(
-                    &c.evaluation_for_dual(a)?,
-                    &c.identity_morphism(b),
-                )?,
-            )?,
-            c.tensor_product_on_morphisms(&id_db, &c.left_unitor(b)?)?,
-            c.evaluation_for_dual(b)?,
-        ],
+        (a, &da, &c.evaluation_for_dual(a)?),
+        (b, &db, &c.evaluation_for_dual(b)?),
     )
 }
 
-/// The composite coevaluation `1 → (a ⊗ b) ⊗ (b* ⊗ a*)`: `coev_a`, `ρ⁻¹ ⊗
+/// The composite coevaluation `1 → (a ⊗ b) ⊗ (b* ⊗ a*)`
+/// ([`tensor_coevaluation`] of `coev_a` and `coev_b`): `coev_a`, `ρ⁻¹ ⊗
 /// id`, `(id ⊗ coev_b) ⊗ id`, `α⁻¹ ⊗ id`, `α`.
 fn composite_coevaluation<C: RigidMonoidalCategory + ?Sized>(
     c: &C,
@@ -320,87 +348,54 @@ fn composite_coevaluation<C: RigidMonoidalCategory + ?Sized>(
     b: &C::Object,
 ) -> Result<C::Morphism> {
     let (da, db) = (c.dual_on_objects(a)?, c.dual_on_objects(b)?);
-    let ab = c.tensor_product_on_objects(a, b)?;
-    let id_da = c.identity_morphism(&da);
-    chain(
+    tensor_coevaluation(
         c,
-        &[
-            c.coevaluation_for_dual(a)?,
-            c.tensor_product_on_morphisms(&c.right_unitor_inverse(a)?, &id_da)?,
-            c.tensor_product_on_morphisms(
-                &c.tensor_product_on_morphisms(
-                    &c.identity_morphism(a),
-                    &c.coevaluation_for_dual(b)?,
-                )?,
-                &id_da,
-            )?,
-            c.tensor_product_on_morphisms(&c.associator_right_to_left(a, b, &db)?, &id_da)?,
-            c.associator_left_to_right(&ab, &db, &da)?,
-        ],
+        (a, &da, &c.coevaluation_for_dual(a)?),
+        (b, &db, &c.coevaluation_for_dual(b)?),
     )
 }
 
-/// The composite right evaluation `(a ⊗ b) ⊗ (b* ⊗ a*) → 1`: `α`, `id ⊗
-/// α⁻¹`, `id ⊗ (ev'_b ⊗ id)`, `id ⊗ λ`, `ev'_a`.
-fn composite_right_evaluation<C: PivotalCategory + ?Sized>(
+/// The composite right evaluation `(a ⊗ b) ⊗ (b* ⊗ a*) → 1`. The right
+/// data of `a` make `a` a left dual of `a*`, so this is the
+/// [`tensor_evaluation`] of `ev'_b` and `ev'_a` that makes `a ⊗ b` a left
+/// dual of `b* ⊗ a*`: `α`, `id ⊗ α⁻¹`, `id ⊗ (ev'_b ⊗ id)`, `id ⊗ λ`,
+/// `ev'_a`.
+pub(crate) fn composite_right_evaluation<C: PivotalCategory + ?Sized>(
     c: &C,
     a: &C::Object,
     b: &C::Object,
 ) -> Result<C::Morphism> {
     let (da, db) = (c.dual_on_objects(a)?, c.dual_on_objects(b)?);
-    let dbda = c.tensor_product_on_objects(&db, &da)?;
-    let id_a = c.identity_morphism(a);
-    chain(
+    tensor_evaluation(
         c,
-        &[
-            c.associator_left_to_right(a, b, &dbda)?,
-            c.tensor_product_on_morphisms(&id_a, &c.associator_right_to_left(b, &db, &da)?)?,
-            c.tensor_product_on_morphisms(
-                &id_a,
-                &c.tensor_product_on_morphisms(
-                    &c.right_evaluation_for_dual(b)?,
-                    &c.identity_morphism(&da),
-                )?,
-            )?,
-            c.tensor_product_on_morphisms(&id_a, &c.left_unitor(&da)?)?,
-            c.right_evaluation_for_dual(a)?,
-        ],
+        (&db, b, &c.right_evaluation_for_dual(b)?),
+        (&da, a, &c.right_evaluation_for_dual(a)?),
     )
 }
 
-/// The composite right coevaluation `1 → (b* ⊗ a*) ⊗ (a ⊗ b)`: `coev'_b`,
-/// `ρ⁻¹ ⊗ id`, `(id ⊗ coev'_a) ⊗ id`, `α⁻¹ ⊗ id`, `α`.
+/// The composite right coevaluation `1 → (b* ⊗ a*) ⊗ (a ⊗ b)`, the
+/// [`tensor_coevaluation`] of `coev'_b` and `coev'_a` (see
+/// [`composite_right_evaluation`]): `coev'_b`, `ρ⁻¹ ⊗ id`, `(id ⊗ coev'_a)
+/// ⊗ id`, `α⁻¹ ⊗ id`, `α`.
 fn composite_right_coevaluation<C: PivotalCategory + ?Sized>(
     c: &C,
     a: &C::Object,
     b: &C::Object,
 ) -> Result<C::Morphism> {
     let (da, db) = (c.dual_on_objects(a)?, c.dual_on_objects(b)?);
-    let dbda = c.tensor_product_on_objects(&db, &da)?;
-    let id_b = c.identity_morphism(b);
-    chain(
+    tensor_coevaluation(
         c,
-        &[
-            c.right_coevaluation_for_dual(b)?,
-            c.tensor_product_on_morphisms(&c.right_unitor_inverse(&db)?, &id_b)?,
-            c.tensor_product_on_morphisms(
-                &c.tensor_product_on_morphisms(
-                    &c.identity_morphism(&db),
-                    &c.right_coevaluation_for_dual(a)?,
-                )?,
-                &id_b,
-            )?,
-            c.tensor_product_on_morphisms(&c.associator_right_to_left(&db, &da, a)?, &id_b)?,
-            c.associator_left_to_right(&dbda, a, b)?,
-        ],
+        (&db, b, &c.right_coevaluation_for_dual(b)?),
+        (&da, a, &c.right_coevaluation_for_dual(a)?),
     )
 }
 
-/// `φ^L: (a ⊗ b)* → b* ⊗ a*`, the comparison of the chosen left dual of `a
-/// ⊗ b` with the composite one: `D → D ⊗ 1 → D ⊗ ((a ⊗ b) ⊗ (b* ⊗ a*)) →
-/// (D ⊗ (a ⊗ b)) ⊗ (b* ⊗ a*) → 1 ⊗ (b* ⊗ a*) → b* ⊗ a*` with the composite
-/// coevaluation and `ev_{a⊗b}`. It is the unique morphism with `(φ^L ⊗ id)
-/// ; ev^{comp} = ev_{a⊗b}`, an isomorphism.
+/// `φ^L: (a ⊗ b)* → b* ⊗ a*`, the comparison of the chosen left dual `D`
+/// of `a ⊗ b` with the composite one (as for [`morphism_to_bidual`]): `D →
+/// D ⊗ 1 → D ⊗ ((a ⊗ b) ⊗ (b* ⊗ a*)) → (D ⊗ (a ⊗ b)) ⊗ (b* ⊗ a*) → 1 ⊗
+/// (b* ⊗ a*) → b* ⊗ a*` with the composite coevaluation and `ev_{a⊗b}`. It
+/// is the unique morphism with `(φ^L ⊗ id) ; ev^{comp} = ev_{a⊗b}`, an
+/// isomorphism.
 pub fn dual_of_tensor_product<C: RigidMonoidalCategory + ?Sized>(
     c: &C,
     a: &C::Object,
@@ -410,29 +405,20 @@ pub fn dual_of_tensor_product<C: RigidMonoidalCategory + ?Sized>(
     let d = c.dual_on_objects(&ab)?;
     let (da, db) = (c.dual_on_objects(a)?, c.dual_on_objects(b)?);
     let dbda = c.tensor_product_on_objects(&db, &da)?;
-    chain(
+    compare_left_duals(
         c,
-        &[
-            c.right_unitor_inverse(&d)?,
-            c.tensor_product_on_morphisms(
-                &c.identity_morphism(&d),
-                &composite_coevaluation(c, a, b)?,
-            )?,
-            c.associator_right_to_left(&d, &ab, &dbda)?,
-            c.tensor_product_on_morphisms(
-                &c.evaluation_for_dual(&ab)?,
-                &c.identity_morphism(&dbda),
-            )?,
-            c.left_unitor(&dbda)?,
-        ],
+        &ab,
+        (&d, &c.evaluation_for_dual(&ab)?),
+        (&dbda, &composite_coevaluation(c, a, b)?),
     )
 }
 
-/// `φ^R: (a ⊗ b)* → b* ⊗ a*`, the comparison of the chosen right dual of
-/// `a ⊗ b` with the composite one: `D → 1 ⊗ D → ((b* ⊗ a*) ⊗ (a ⊗ b)) ⊗ D →
-/// (b* ⊗ a*) ⊗ ((a ⊗ b) ⊗ D) → (b* ⊗ a*) ⊗ 1 → b* ⊗ a*` with the composite
-/// right coevaluation and `ev'_{a⊗b}`. It is the unique morphism with `(id ⊗
-/// φ^R) ; ev'^{comp} = ev'_{a⊗b}`.
+/// `φ^R: (a ⊗ b)* → b* ⊗ a*`, the comparison of the chosen right dual `D`
+/// of `a ⊗ b` with the composite one: `D → 1 ⊗ D → ((b* ⊗ a*) ⊗ (a ⊗ b)) ⊗
+/// D → (b* ⊗ a*) ⊗ ((a ⊗ b) ⊗ D) → (b* ⊗ a*) ⊗ 1 → b* ⊗ a*` with the
+/// composite right coevaluation and `ev'_{a⊗b}` (the mirror image of
+/// [`dual_of_tensor_product`]). It is the unique morphism with `(id ⊗ φ^R)
+/// ; ev'^{comp} = ev'_{a⊗b}`.
 pub fn right_dual_of_tensor_product<C: PivotalCategory + ?Sized>(
     c: &C,
     a: &C::Object,
@@ -442,38 +428,22 @@ pub fn right_dual_of_tensor_product<C: PivotalCategory + ?Sized>(
     let d = c.dual_on_objects(&ab)?;
     let (da, db) = (c.dual_on_objects(a)?, c.dual_on_objects(b)?);
     let dbda = c.tensor_product_on_objects(&db, &da)?;
-    chain(
-        c,
-        &[
-            c.left_unitor_inverse(&d)?,
-            c.tensor_product_on_morphisms(
-                &composite_right_coevaluation(c, a, b)?,
-                &c.identity_morphism(&d),
-            )?,
-            c.associator_left_to_right(&dbda, &ab, &d)?,
-            c.tensor_product_on_morphisms(
-                &c.identity_morphism(&dbda),
-                &c.right_evaluation_for_dual(&ab)?,
-            )?,
-            c.right_unitor(&dbda)?,
-        ],
-    )
+    c.pre_compose_list(&[
+        c.left_unitor_inverse(&d)?,
+        c.tensor_product_on_morphisms(
+            &composite_right_coevaluation(c, a, b)?,
+            &c.identity_morphism(&d),
+        )?,
+        c.associator_left_to_right(&dbda, &ab, &d)?,
+        c.tensor_product_on_morphisms(
+            &c.identity_morphism(&dbda),
+            &c.right_evaluation_for_dual(&ab)?,
+        )?,
+        c.right_unitor(&dbda)?,
+    ])
 }
 
-/// The composite (left) evaluation of `b* ⊗ a*` as a dual of `a ⊗ b`, and
-/// the composite right evaluation (for the checks).
-pub(crate) fn composite_evaluations<C: PivotalCategory + ?Sized>(
-    c: &C,
-    a: &C::Object,
-    b: &C::Object,
-) -> Result<(C::Morphism, C::Morphism)> {
-    Ok((
-        composite_evaluation(c, a, b)?,
-        composite_right_evaluation(c, a, b)?,
-    ))
-}
-
-/// Whether `f†; f = id` and `f ; f† = id` (`f` is unitary).
+/// Whether `f ; f† = id` and `f† ; f = id` (`f` is unitary).
 pub fn is_unitary<C: DaggerCategory + ?Sized>(c: &C, f: &C::Morphism) -> Result<bool> {
     let d = c.dagger(f)?;
     Ok(
@@ -493,6 +463,29 @@ pub fn is_self_adjoint<C: DaggerCategory + ?Sized>(c: &C, f: &C::Morphism) -> Re
     Ok(c.is_equal_for_morphisms(f, &c.dagger(f)?))
 }
 
+/// Delegates [`RigidMonoidalCategory`] to the wrapped category (see
+/// `delegate_category!` in [`crate::monoidal`]).
+macro_rules! delegate_rigid {
+    ($name:ident) => {
+        impl<C: $crate::duality::RigidMonoidalCategory> $crate::duality::RigidMonoidalCategory
+            for $name<C>
+        {
+            fn dual_on_objects(&self, a: &C::Object) -> $crate::Result<C::Object> {
+                self.0.dual_on_objects(a)
+            }
+            fn evaluation_for_dual(&self, a: &C::Object) -> $crate::Result<C::Morphism> {
+                self.0.evaluation_for_dual(a)
+            }
+            fn coevaluation_for_dual(&self, a: &C::Object) -> $crate::Result<C::Morphism> {
+                self.0.coevaluation_for_dual(a)
+            }
+            fn dual_on_morphisms(&self, f: &C::Morphism) -> $crate::Result<C::Morphism> {
+                self.0.dual_on_morphisms(f)
+            }
+        }
+    };
+}
+
 /// The closed structure of a rigid monoidal category, `[a, b] = b ⊗ a*`,
 /// with `ev: (b ⊗ a*) ⊗ a → b ⊗ (a* ⊗ a) → b ⊗ 1 → b` and the transpose of
 /// `f: x ⊗ a → b` the composite `x → x ⊗ 1 → x ⊗ (a ⊗ a*) → (x ⊗ a) ⊗ a* →
@@ -501,8 +494,9 @@ pub fn is_self_adjoint<C: DaggerCategory + ?Sized>(c: &C, f: &C::Morphism) -> Re
 /// verifies it on instances.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RigidClosed<C>(pub C);
-wrapper!(RigidClosed);
+delegate_category!(RigidClosed);
 delegate_monoidal!(RigidClosed);
+delegate_rigid!(RigidClosed);
 
 impl<C: RigidMonoidalCategory> ClosedMonoidalCategory for RigidClosed<C> {
     fn internal_hom_on_objects(&self, a: &C::Object, b: &C::Object) -> Result<C::Object> {
@@ -512,14 +506,11 @@ impl<C: RigidMonoidalCategory> ClosedMonoidalCategory for RigidClosed<C> {
     fn closed_monoidal_evaluation(&self, a: &C::Object, b: &C::Object) -> Result<C::Morphism> {
         let c = &self.0;
         let da = c.dual_on_objects(a)?;
-        chain(
-            c,
-            &[
-                c.associator_left_to_right(b, &da, a)?,
-                c.tensor_product_on_morphisms(&c.identity_morphism(b), &c.evaluation_for_dual(a)?)?,
-                c.right_unitor(b)?,
-            ],
-        )
+        c.pre_compose_list(&[
+            c.associator_left_to_right(b, &da, a)?,
+            c.tensor_product_on_morphisms(&c.identity_morphism(b), &c.evaluation_for_dual(a)?)?,
+            c.right_unitor(b)?,
+        ])
     }
     /// [`Error::NotADiagram`] unless `f: x ⊗ a → b`.
     fn tensor_product_to_internal_hom_adjunction(
@@ -534,41 +525,14 @@ impl<C: RigidMonoidalCategory> ClosedMonoidalCategory for RigidClosed<C> {
             return Err(Error::NotADiagram);
         }
         let da = c.dual_on_objects(a)?;
-        chain(
-            c,
-            &[
-                c.right_unitor_inverse(x)?,
-                c.tensor_product_on_morphisms(
-                    &c.identity_morphism(x),
-                    &c.coevaluation_for_dual(a)?,
-                )?,
-                c.associator_right_to_left(x, a, &da)?,
-                c.tensor_product_on_morphisms(f, &c.identity_morphism(&da))?,
-            ],
-        )
+        c.pre_compose_list(&[
+            c.right_unitor_inverse(x)?,
+            c.tensor_product_on_morphisms(&c.identity_morphism(x), &c.coevaluation_for_dual(a)?)?,
+            c.associator_right_to_left(x, a, &da)?,
+            c.tensor_product_on_morphisms(f, &c.identity_morphism(&da))?,
+        ])
     }
 }
-
-/// Delegates [`RigidMonoidalCategory`] to the wrapped category.
-macro_rules! delegate_rigid {
-    ($name:ident) => {
-        impl<C: RigidMonoidalCategory> RigidMonoidalCategory for $name<C> {
-            fn dual_on_objects(&self, a: &C::Object) -> Result<C::Object> {
-                self.0.dual_on_objects(a)
-            }
-            fn evaluation_for_dual(&self, a: &C::Object) -> Result<C::Morphism> {
-                self.0.evaluation_for_dual(a)
-            }
-            fn coevaluation_for_dual(&self, a: &C::Object) -> Result<C::Morphism> {
-                self.0.coevaluation_for_dual(a)
-            }
-            fn dual_on_morphisms(&self, f: &C::Morphism) -> Result<C::Morphism> {
-                self.0.dual_on_morphisms(f)
-            }
-        }
-    };
-}
-delegate_rigid!(RigidClosed);
 
 /// The pivotal structure of a symmetric rigid category given by its
 /// symmetry: `ev'_a = σ_{a,a*} ; ev_a` and `coev'_a = coev_a ; σ_{a,a*}`.
@@ -583,7 +547,7 @@ delegate_rigid!(RigidClosed);
 /// duals, but `δ` need not be monoidal.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CanonicalPivotal<C>(pub C);
-wrapper!(CanonicalPivotal);
+delegate_category!(CanonicalPivotal);
 delegate_monoidal!(CanonicalPivotal);
 delegate_rigid!(CanonicalPivotal);
 

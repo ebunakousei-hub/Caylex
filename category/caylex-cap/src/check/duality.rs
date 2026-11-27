@@ -3,12 +3,16 @@
 //! compatibility of a dagger with duals, rigidity, pivotal and spherical
 //! structures, and ribbon twists.
 //!
-//! As for [`super::monoidal_coherence`], each structure has a coherence
-//! check on objects alone (`…_coherence`, no hom-set listed, so it applies
-//! over infinite fields) and a full check (`…_axioms`) that adds the
-//! conditions quantified over listed morphisms (functoriality and
-//! naturality).
-use super::{goes, pairs};
+//! As for [`super::monoidal_coherence`] and [`super::monoidal_axioms`], a
+//! structure has a coherence check on objects alone (`…_coherence`, no
+//! hom-set listed, so it applies over infinite fields) and a full check
+//! (`…_axioms`) that runs it and adds the conditions quantified over listed
+//! morphisms (functoriality and naturality). Where one part is empty, only
+//! the other exists: the dagger axioms are all about morphisms
+//! ([`dagger_axioms`]), while the unitarity of a braiding and the
+//! compatibility of a dagger with duals involve the structure morphisms
+//! alone ([`dagger_braided_coherence`], [`dagger_duality_coherence`]).
+use super::{goes, pairs, triples};
 use crate::category::FiniteHomSets;
 use crate::duality::{self, DaggerCategory, PivotalCategory, RigidMonoidalCategory};
 use crate::error::{Error, Result};
@@ -16,8 +20,8 @@ use crate::monoidal::{BraidedMonoidalCategory, MonoidalCategory};
 
 const AXIOM: fn(&'static str) -> Error = Error::AxiomFails;
 
-/// Every listed morphism between the given objects, with the indices of
-/// its ends.
+/// The listed hom-sets among the given objects: `[i][j]` lists
+/// `objects[i] → objects[j]`.
 fn listed<C: FiniteHomSets>(
     c: &C,
     objects: &[C::Object],
@@ -59,7 +63,7 @@ pub fn dagger_axioms<C: FiniteHomSets + DaggerCategory>(
             }
         }
     }
-    for (i, j, k) in super::triples(n) {
+    for (i, j, k) in triples(n) {
         for (x, f) in homs[i][j].iter().enumerate() {
             for (y, g) in homs[j][k].iter().enumerate() {
                 let left = c.dagger(&c.pre_compose(f, g)?)?;
@@ -303,7 +307,8 @@ pub fn pivotal_coherence<C: PivotalCategory>(c: &C, objects: &[C::Object]) -> Re
         pivotal_snakes(c, &ab)?;
         let left = duality::dual_of_tensor_product(c, a, b)?;
         let right = duality::right_dual_of_tensor_product(c, a, b)?;
-        let (ev, ev_right) = duality::composite_evaluations(c, a, b)?;
+        let ev = duality::composite_evaluation(c, a, b)?;
+        let ev_right = duality::composite_right_evaluation(c, a, b)?;
         let id_ab = c.identity_morphism(&ab);
         let lhs = c.pre_compose(&c.tensor_product_on_morphisms(&left, &id_ab)?, &ev)?;
         if !c.is_equal_for_morphisms(&lhs, &c.evaluation_for_dual(&ab)?) {
@@ -365,13 +370,14 @@ pub fn spherical_coherence<C: PivotalCategory>(c: &C, objects: &[C::Object]) -> 
     Ok(())
 }
 
-/// Sphericality on the given objects: `tr_L(f) = tr_R(f)` for every listed
-/// endomorphism `f` of each object.
+/// Sphericality on the given objects: [`spherical_coherence`], and `tr_L(f)
+/// = tr_R(f)` for every listed endomorphism `f` of each object.
 pub fn spherical_axioms<C: FiniteHomSets + PivotalCategory>(
     c: &C,
     objects: &[C::Object],
     limit: usize,
 ) -> Result<()> {
+    spherical_coherence(c, objects)?;
     for a in objects {
         for f in c.morphisms(a, a, limit)? {
             if !c
@@ -393,6 +399,15 @@ pub fn ribbon_coherence<C: BraidedMonoidalCategory + PivotalCategory>(
     c: &C,
     objects: &[C::Object],
 ) -> Result<()> {
+    ribbon_twists(c, objects).map(|_| ())
+}
+
+/// [`ribbon_coherence`], giving back the twists of the objects for the
+/// naturality part.
+fn ribbon_twists<C: BraidedMonoidalCategory + PivotalCategory>(
+    c: &C,
+    objects: &[C::Object],
+) -> Result<Vec<C::Morphism>> {
     let unit = c.tensor_unit()?;
     if !c.is_equal_for_morphisms(&duality::twist(c, &unit)?, &c.identity_morphism(&unit)) {
         return Err(AXIOM("θ_1 ≠ id"));
@@ -420,7 +435,7 @@ pub fn ribbon_coherence<C: BraidedMonoidalCategory + PivotalCategory>(
             return Err(AXIOM("θ is not balanced: θ_{a⊗b} ≠ σ ; σ ; (θ_a ⊗ θ_b)"));
         }
     }
-    Ok(())
+    Ok(thetas)
 }
 
 /// [`ribbon_coherence`], and the naturality of `θ`: `f ; θ_b = θ_a ; f`
@@ -431,11 +446,7 @@ pub fn ribbon_axioms<C: FiniteHomSets + BraidedMonoidalCategory + PivotalCategor
     objects: &[C::Object],
     limit: usize,
 ) -> Result<()> {
-    ribbon_coherence(c, objects)?;
-    let thetas = objects
-        .iter()
-        .map(|a| duality::twist(c, a))
-        .collect::<Result<Vec<_>>>()?;
+    let thetas = ribbon_twists(c, objects)?;
     for (i, a) in objects.iter().enumerate() {
         let id = c.identity_morphism(a);
         let mut invertible = false;
