@@ -47,7 +47,7 @@
 //! test outside the crate showed `(ST)³ = p_+ S²` failing exactly there and
 //! `(S T⁻¹)³ = p_- S²` holding everywhere, and the derivation above gives
 //! the form with `E`. The remembered form belongs to the convention with
-//! `s_{a* b}` in place of `s_{ab}`; with `C = I` the two agree.
+//! `s_{a* b}` in place of `s_{ab}` (a guess); with `E = I` the two agree.
 use super::FusionCategory;
 use crate::duality;
 use crate::error::{Error, Result};
@@ -122,6 +122,10 @@ impl<K: Field> FusionCategory<K> {
     pub fn t_matrix(&self) -> Result<DenseMatrix<K::Element>> {
         DenseMatrix::diagonal(self.field(), &self.twists()?)
     }
+    /// Whether an `S`-matrix of this category is invertible.
+    fn is_invertible_s(&self, s: &DenseMatrix<K::Element>) -> Result<bool> {
+        Ok(s.rank(self.field())? == self.rank())
+    }
     /// The charge conjugation `E_{ab} = δ_{a b*}`.
     pub fn charge_conjugation(&self) -> Result<DenseMatrix<K::Element>> {
         let k = self.field();
@@ -134,24 +138,17 @@ impl<K: Field> FusionCategory<K> {
     }
     /// The Gauss sums `(p_+, p_-) = (Σ_a θ_a d_a², Σ_a θ_a⁻¹ d_a²)`.
     pub fn gauss_sums(&self) -> Result<(K::Element, K::Element)> {
-        let k = self.field();
-        let (d, theta) = (self.dimensions()?, self.twists()?);
-        let (mut plus, mut minus) = (k.zero(), k.zero());
-        for (d, t) in d.iter().zip(&theta) {
-            let square = k.times(d, d)?;
-            plus = k.plus(&plus, &k.times(t, &square)?)?;
-            minus = k.plus(&minus, &k.divide(&square, t)?)?;
-        }
-        Ok((plus, minus))
+        gauss_sums(self.field(), &self.dimensions()?, &self.twists()?)
     }
     /// Whether the category is modular: braided, spherical, and with an
-    /// invertible `S`-matrix ([`Error::DoesNotExist`] without a braiding or
-    /// a pivotal structure).
+    /// invertible `S`-matrix. [`Error::DoesNotExist`] without a pivotal
+    /// structure; without a braiding, `false` if the pivotal structure is
+    /// not spherical and [`Error::DoesNotExist`] otherwise.
     pub fn is_modular(&self) -> Result<bool> {
         if !self.is_spherical()? {
             return Ok(false);
         }
-        Ok(self.s_matrix()?.rank(self.field())? == self.rank())
+        self.is_invertible_s(&self.s_matrix()?)
     }
     /// The Frobenius–Schur indicators `ν_2(c) = (1 / dim C) Σ_{a,b} N_{ab}^c
     /// d_a d_b (θ_a / θ_b)²`, Bantay's formula, valid for modular
@@ -184,16 +181,18 @@ impl<K: Field> FusionCategory<K> {
             })
             .collect()
     }
-    /// Everything above at once.
+    /// Everything above at once (each computed once).
     pub fn modular_data(&self) -> Result<ModularData<K::Element>> {
+        let k = self.field();
         let s = self.s_matrix()?;
-        let modular = self.is_spherical()? && s.rank(self.field())? == self.rank();
+        let modular = self.is_spherical()? && self.is_invertible_s(&s)?;
+        let (dimensions, twists) = (self.dimensions()?, self.twists()?);
         Ok(ModularData {
-            dimensions: self.dimensions()?,
             global_dimension: self.global_dimension()?,
-            twists: self.twists()?,
-            t: self.t_matrix()?,
-            gauss_sums: self.gauss_sums()?,
+            t: DenseMatrix::diagonal(k, &twists)?,
+            gauss_sums: gauss_sums(k, &dimensions, &twists)?,
+            dimensions,
+            twists,
             s,
             modular,
         })
@@ -206,13 +205,16 @@ impl<K: Field> FusionCategory<K> {
         let fail = Error::AxiomFails;
         let k = self.field();
         let r = self.rank();
-        if !self.is_modular()? {
-            return Err(Error::NotWellDefined(
-                "modular relations (not a modular category)",
-            ));
+        let not_modular = Error::NotWellDefined("modular relations (not a modular category)");
+        if !self.is_spherical()? {
+            return Err(not_modular);
         }
         let s = self.s_matrix()?;
-        let t = self.t_matrix()?;
+        if !self.is_invertible_s(&s)? {
+            return Err(not_modular);
+        }
+        let theta = self.twists()?;
+        let t = DenseMatrix::diagonal(k, &theta)?;
         let d = self.dimensions()?;
         let dim = self.global_dimension()?;
         if s.transpose() != s {
@@ -222,11 +224,11 @@ impl<K: Field> FusionCategory<K> {
             return Err(fail("s_{0a} ≠ d_a"));
         }
         let s2 = s.product(k, &s)?;
-        if s2 != self.charge_conjugation()?.scale(k, &dim)? {
+        let e = self.charge_conjugation()?;
+        if s2 != e.scale(k, &dim)? {
             return Err(fail("S² ≠ dim C · E"));
         }
-        let (theta, plus_minus) = (self.twists()?, self.gauss_sums()?);
-        let (plus, minus) = plus_minus;
+        let (plus, minus) = gauss_sums(k, &d, &theta)?;
         for a in 0..r {
             for b in 0..r {
                 let mut sum = k.zero();
@@ -241,7 +243,6 @@ impl<K: Field> FusionCategory<K> {
         }
         let cube = |m: &DenseMatrix<K::Element>| m.product(k, m)?.product(k, m);
         let st = s.product(k, &t)?;
-        let e = self.charge_conjugation()?;
         if cube(&st)? != e.product(k, &s2)?.scale(k, &plus)? {
             return Err(fail("(ST)³ ≠ p_+ E S²"));
         }
@@ -299,6 +300,21 @@ impl FusionCategory<Cyclotomic> {
         let g = gcd(n, d);
         Ok((n / g, d / g))
     }
+}
+
+/// `(Σ_a θ_a d_a², Σ_a θ_a⁻¹ d_a²)`.
+fn gauss_sums<K: Field>(
+    k: &K,
+    dimensions: &[K::Element],
+    twists: &[K::Element],
+) -> Result<(K::Element, K::Element)> {
+    let (mut plus, mut minus) = (k.zero(), k.zero());
+    for (d, t) in dimensions.iter().zip(twists) {
+        let square = k.times(d, d)?;
+        plus = k.plus(&plus, &k.times(t, &square)?)?;
+        minus = k.plus(&minus, &k.divide(&square, t)?)?;
+    }
+    Ok((plus, minus))
 }
 
 fn gcd(mut a: u64, mut b: u64) -> u64 {

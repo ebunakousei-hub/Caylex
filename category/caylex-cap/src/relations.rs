@@ -171,8 +171,8 @@ impl FinRel {
     fn product_size(a: usize, b: usize) -> Result<usize> {
         a.checked_mul(b).ok_or(Error::TooLarge)
     }
-    /// The relation `n → Σ objects` of the `i`-th injection `x ↦ offset_i +
-    /// x`, and the offsets.
+    /// The size `Σ objects` of the disjoint union, and the offset of each
+    /// summand in it.
     fn offsets(objects: &[usize]) -> Result<(usize, Vec<usize>)> {
         let mut offsets = Vec::with_capacity(objects.len());
         let mut total = 0usize;
@@ -182,6 +182,7 @@ impl FinRel {
         }
         Ok((total, offsets))
     }
+    /// The graph `n → total` of the injection `x ↦ offset + x`.
     fn injection(&self, n: usize, total: usize, offset: usize) -> Result<Relation> {
         let pairs: Vec<_> = (0..n).map(|x| (x, offset + x)).collect();
         self.relation(n, total, &pairs)

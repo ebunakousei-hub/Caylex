@@ -23,20 +23,28 @@ fn unit_dimensions(c: &FusionCategory<Cyclotomic>) -> Result<Vec<<Cyclotomic as 
         .collect()
 }
 
-/// The pointed fusion category `Vec_{Z/n}^{ω_k}` over `Q(ζ_n)`: simples `a ∈
-/// Z/n`, `a ⊗ b = a + b`, and `F^{abc} = ω_k(a, b, c) = ζ_n^{k a [b + c ≥
-/// n]}` for representatives `0 ≤ a, b, c < n` (the standard 3-cocycles,
-/// `exp(2πi k a (b + c − [b + c]) / n²)`), with the pivotal structure of
-/// dimensions `1`. Not braided (see [`cyclic_anyons`]).
-pub fn pointed(n: usize, k: i64) -> Result<FusionCategory<Cyclotomic>> {
+/// The fusion rules of `Z/n`, `a ⊗ b = a + b` ([`Error::OutOfRange`] for
+/// `n = 0`), and `Q(ζ_m)` for the order `m = n · factor` of the roots of
+/// unity the symbols need.
+fn cyclic_group(n: usize, factor: usize) -> Result<(Cyclotomic, FusionRules)> {
     if n == 0 {
         return Err(Error::OutOfRange {
             what: "order of a cyclic group",
             index: 0,
         });
     }
-    let field = Cyclotomic::new(u32::try_from(n).map_err(|_| Error::TooLarge)?)?;
-    let rules = FusionRules::from_fn(n, |a, b| vec![(a + b) % n])?;
+    let order = n.checked_mul(factor).ok_or(Error::TooLarge)?;
+    let field = Cyclotomic::new(u32::try_from(order).map_err(|_| Error::TooLarge)?)?;
+    Ok((field, FusionRules::from_fn(n, |a, b| vec![(a + b) % n])?))
+}
+
+/// The pointed fusion category `Vec_{Z/n}^{ω_k}` over `Q(ζ_n)`: simples `a ∈
+/// Z/n`, `a ⊗ b = a + b`, and `F^{abc} = ω_k(a, b, c) = ζ_n^{k a [b + c ≥
+/// n]}` for representatives `0 ≤ a, b, c < n` (the standard 3-cocycles,
+/// `exp(2πi k a (b + c − [b + c]) / n²)`), with the pivotal structure of
+/// dimensions `1`. Not braided (see [`cyclic_anyons`]).
+pub fn pointed(n: usize, k: i64) -> Result<FusionCategory<Cyclotomic>> {
+    let (field, rules) = cyclic_group(n, 1)?;
     let c = FusionCategory::new(field.clone(), rules, |[a, b, c, ..]| {
         let carry = i64::from(b + c >= n);
         field.zeta(k * a as i64 * carry)
@@ -63,15 +71,7 @@ pub fn pointed(n: usize, k: i64) -> Result<FusionCategory<Cyclotomic>> {
 /// ([`Error::AxiomFails`]), as in the literature. The constructors check
 /// all three.
 pub fn cyclic_anyons(n: usize, p: i64) -> Result<FusionCategory<Cyclotomic>> {
-    if n == 0 {
-        return Err(Error::OutOfRange {
-            what: "order of a cyclic group",
-            index: 0,
-        });
-    }
-    let order = n.checked_mul(2).ok_or(Error::TooLarge)?;
-    let field = Cyclotomic::new(u32::try_from(order).map_err(|_| Error::TooLarge)?)?;
-    let rules = FusionRules::from_fn(n, |a, b| vec![(a + b) % n])?;
+    let (field, rules) = cyclic_group(n, 2)?;
     let c = FusionCategory::new(field.clone(), rules, |[a, b, c, ..]| {
         let carry = i64::from(b + c >= n);
         Ok(field.integer(if (p * a as i64 * carry).rem_euclid(2) == 1 {

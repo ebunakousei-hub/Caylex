@@ -7,8 +7,8 @@
 //! dagger) hold by definition on non-simple objects.
 use caylex_cap::fusion::examples;
 use caylex_cap::{
-    Category, Cyclotomic, Error, Field, FusionCategory, FusionRules, MonoidalCategory, PrimeField,
-    check, duality,
+    Category, Cyclotomic, DaggerCategory, DenseMatrix, Error, Field, FusionCategory, FusionRules,
+    MonoidalCategory, PrimeField, check, duality,
 };
 
 const LIMIT: usize = 1 << 16;
@@ -182,6 +182,43 @@ fn pivotal_structures() {
         .with_pivotal(vec![ks.one(), ks.one()])
         .unwrap();
     assert_eq!(other.dimensions().unwrap()[1], ks.integer(-1));
+}
+
+/// A character of order 3 of the grading of `Vec_{Z/3}` gives a pivotal
+/// structure that is not spherical: `t = (1, ζ, ζ²)` has `d^L_1 = ζ` and
+/// `d^R_1 = ζ⁻¹`. Without a pivotal structure, the predicates are errors,
+/// not `false`.
+#[test]
+fn spherical_or_not() {
+    let pointed = examples::pointed(3, 0).unwrap();
+    let k = pointed.field().clone();
+    let t = (0..3).map(|a| k.zeta(a).unwrap()).collect();
+    let twisted = pointed.without_pivotal().with_pivotal(t).unwrap();
+    assert!(!twisted.is_spherical().unwrap());
+    // Not spherical, so not modular, before the missing braiding matters.
+    assert!(!twisted.is_modular().unwrap());
+    assert_eq!(
+        twisted.dimensions().unwrap()[1],
+        k.invert(&twisted.right_dimensions().unwrap()[1]).unwrap()
+    );
+    let simples = twisted.simples();
+    let failure = Err(Error::AxiomFails("the left and right dimensions differ"));
+    assert_eq!(check::spherical_coherence(&twisted, &simples), failure);
+    check::pivotal_coherence(&twisted, &simples).unwrap();
+    // Over `F_7` (`ζ_3 ↦ 2`), by listing: pivotal, not spherical.
+    let reduced = twisted.reduce(7, 2).unwrap();
+    let simples = reduced.simples();
+    check::pivotal_axioms(&reduced, &simples, LIMIT).unwrap();
+    assert_eq!(
+        check::spherical_axioms(&reduced, &simples, LIMIT),
+        Err(Error::AxiomFails("the left and right dimensions differ"))
+    );
+    // No pivotal structure.
+    let bare = examples::fibonacci().unwrap().without_pivotal();
+    let missing = Error::DoesNotExist("pivotal structure");
+    assert_eq!(bare.is_spherical(), Err(missing.clone()));
+    assert_eq!(bare.is_modular(), Err(missing.clone()));
+    assert_eq!(bare.dimensions(), Err(missing));
 }
 
 #[test]
@@ -448,8 +485,8 @@ fn morphisms_of_fusion_categories() {
             &x,
             &x,
             vec![
-                caylex_cap::DenseMatrix::new(1, 1, vec![two.clone()]).unwrap(),
-                caylex_cap::DenseMatrix::new(1, 1, vec![two.clone()]).unwrap(),
+                DenseMatrix::new(1, 1, vec![two.clone()]).unwrap(),
+                DenseMatrix::new(1, 1, vec![two.clone()]).unwrap(),
             ],
         )
         .unwrap();
@@ -469,12 +506,11 @@ fn morphisms_of_fusion_categories() {
             &[0, 2],
             &[0, 1],
             vec![
-                caylex_cap::DenseMatrix::new(0, 0, vec![]).unwrap(),
-                caylex_cap::DenseMatrix::new(2, 1, vec![k.zeta(1).unwrap(), k.one()]).unwrap(),
+                DenseMatrix::new(0, 0, vec![]).unwrap(),
+                DenseMatrix::new(2, 1, vec![k.zeta(1).unwrap(), k.one()]).unwrap(),
             ],
         )
         .unwrap();
-    use caylex_cap::DaggerCategory;
     let zd = fib.dagger(&z).unwrap();
     assert_eq!(zd.block(1).entries(), &[k.zeta(4).unwrap(), k.one()]);
     // Wrong shapes are refused.

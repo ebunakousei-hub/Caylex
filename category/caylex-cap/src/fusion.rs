@@ -776,9 +776,14 @@ impl<K: Field> FusionCategory<K> {
 
     /// Whether the pivotal structure is spherical: `d^L_a = d^R_a` for
     /// every simple `a` (see the module documentation;
-    /// [`Error::DoesNotExist`] without a pivotal structure).
+    /// [`Error::DoesNotExist`] without a pivotal structure, and the errors
+    /// of the arithmetic, rather than `false`).
     pub fn is_spherical(&self) -> Result<bool> {
-        Ok(check::spherical_coherence(self, &self.simples()).is_ok())
+        match check::spherical_coherence(self, &self.simples()) {
+            Ok(()) => Ok(true),
+            Err(Error::AxiomFails(_)) => Ok(false),
+            Err(e) => Err(e),
+        }
     }
 
     /// The same structure over another field, through a ring homomorphism

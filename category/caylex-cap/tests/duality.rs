@@ -71,6 +71,9 @@ fn matrix_traces_and_dimensions() {
     let embed = m.matrix(1, 2, vec![1, 0]).unwrap();
     assert!(is_isometry(&m, &embed).unwrap());
     assert!(!is_unitary(&m, &embed).unwrap());
+    // Traces are of endomorphisms only.
+    assert_eq!(duality::left_trace(&m, &b), Err(Error::NotParallel));
+    assert_eq!(duality::right_trace(&m, &b), Err(Error::NotParallel));
 }
 
 fn rel(n: usize, m: usize, pairs: &[(usize, usize)]) -> Relation {
@@ -203,42 +206,44 @@ struct Scaled {
     right: u32,
 }
 
-macro_rules! delegate {
-    () => {
-        type Object = usize;
-        type Morphism = Matrix;
-        fn source(&self, f: &Matrix) -> usize {
-            self.m.source(f)
+/// [`Category`] and [`FiniteHomSets`] for `$name`, delegated to its
+/// [`MatrixCategory`] member `$m`.
+macro_rules! matrices {
+    ($name:ident, $m:tt) => {
+        impl Category for $name {
+            type Object = usize;
+            type Morphism = Matrix;
+            fn source(&self, f: &Matrix) -> usize {
+                self.$m.source(f)
+            }
+            fn range(&self, f: &Matrix) -> usize {
+                self.$m.range(f)
+            }
+            fn identity_morphism(&self, a: &usize) -> Matrix {
+                self.$m.identity_morphism(a)
+            }
+            fn pre_compose(&self, f: &Matrix, g: &Matrix) -> Result<Matrix> {
+                self.$m.pre_compose(f, g)
+            }
+            fn is_equal_for_morphisms(&self, f: &Matrix, g: &Matrix) -> bool {
+                f == g
+            }
+            fn is_well_defined_object(&self, _: &usize) -> bool {
+                true
+            }
+            fn is_well_defined_morphism(&self, f: &Matrix) -> bool {
+                self.$m.is_well_defined_morphism(f)
+            }
         }
-        fn range(&self, f: &Matrix) -> usize {
-            self.m.range(f)
-        }
-        fn identity_morphism(&self, a: &usize) -> Matrix {
-            self.m.identity_morphism(a)
-        }
-        fn pre_compose(&self, f: &Matrix, g: &Matrix) -> Result<Matrix> {
-            self.m.pre_compose(f, g)
-        }
-        fn is_equal_for_morphisms(&self, f: &Matrix, g: &Matrix) -> bool {
-            f == g
-        }
-        fn is_well_defined_object(&self, _: &usize) -> bool {
-            true
-        }
-        fn is_well_defined_morphism(&self, f: &Matrix) -> bool {
-            self.m.is_well_defined_morphism(f)
+        impl FiniteHomSets for $name {
+            fn morphisms(&self, a: &usize, b: &usize, limit: usize) -> Result<Vec<Matrix>> {
+                self.$m.morphisms(a, b, limit)
+            }
         }
     };
 }
 
-impl Category for Scaled {
-    delegate!();
-}
-impl FiniteHomSets for Scaled {
-    fn morphisms(&self, a: &usize, b: &usize, limit: usize) -> Result<Vec<Matrix>> {
-        self.m.morphisms(a, b, limit)
-    }
-}
+matrices!(Scaled, m);
 impl MonoidalCategory for Scaled {
     fn tensor_unit(&self) -> Result<usize> {
         Ok(1)
@@ -296,7 +301,7 @@ impl PivotalCategory for Scaled {
     fn right_coevaluation_for_dual(&self, a: &usize) -> Result<Matrix> {
         let p = self.m.field().characteristic();
         let x = if *a == self.at { self.right } else { 1 };
-        // `x⁻¹` mod `p` by Fermat.
+        // `x⁻¹` mod `p`, by search.
         let inv = (0..p)
             .find(|&y| (x as u64 * y as u64) % p as u64 == 1)
             .unwrap();
@@ -358,43 +363,14 @@ fn broken_duals_are_rejected() {
             "the pivotal structure is not natural: left and right mates differ"
         ))
     );
-    // A non-symmetric "dagger": the identity on morphisms is not even
-    // well typed on non-square matrices.
+    // The transpose doubled is not a dagger: it is involutive over `F_3`
+    // (`2 · 2 = 1`), but it moves the identities (`id† = 2 id`) and turns
+    // composites around only up to the factor 2.
     #[derive(Clone, Debug, PartialEq)]
     struct NoDagger(MatrixCategory);
-    impl Category for NoDagger {
-        type Object = usize;
-        type Morphism = Matrix;
-        fn source(&self, f: &Matrix) -> usize {
-            self.0.source(f)
-        }
-        fn range(&self, f: &Matrix) -> usize {
-            self.0.range(f)
-        }
-        fn identity_morphism(&self, a: &usize) -> Matrix {
-            self.0.identity_morphism(a)
-        }
-        fn pre_compose(&self, f: &Matrix, g: &Matrix) -> Result<Matrix> {
-            self.0.pre_compose(f, g)
-        }
-        fn is_equal_for_morphisms(&self, f: &Matrix, g: &Matrix) -> bool {
-            f == g
-        }
-        fn is_well_defined_object(&self, _: &usize) -> bool {
-            true
-        }
-        fn is_well_defined_morphism(&self, f: &Matrix) -> bool {
-            self.0.is_well_defined_morphism(f)
-        }
-    }
-    impl FiniteHomSets for NoDagger {
-        fn morphisms(&self, a: &usize, b: &usize, limit: usize) -> Result<Vec<Matrix>> {
-            self.0.morphisms(a, b, limit)
-        }
-    }
+    matrices!(NoDagger, 0);
     impl DaggerCategory for NoDagger {
         fn dagger(&self, f: &Matrix) -> Result<Matrix> {
-            // The transpose followed by doubling: not involutive over F_3.
             Ok(scale(&self.0, &f.transpose(), 2))
         }
     }
