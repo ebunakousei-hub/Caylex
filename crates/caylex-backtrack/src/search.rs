@@ -85,6 +85,19 @@ pub trait Refiner: Send + Sync {
     fn certified_equivariant(&self) -> bool {
         false
     }
+    /// The cell to branch on at a node whose partition is not discrete, or
+    /// `None` to leave the choice to the engine (the smallest non-singleton
+    /// cell, the first of equal sizes). The first refiner, in order, that
+    /// answers decides. The answer must be the start of a non-singleton
+    /// cell and, like refinement, equivariant: a function of the cells and
+    /// of the structure this refiner describes, so that corresponding
+    /// partitions (left and right, or two relabellings) get corresponding
+    /// cells. A cell that is not a non-singleton cell is an error. The
+    /// choice changes the search tree, so canonical labels and codes depend
+    /// on it; the engine's own refiners never answer.
+    fn target_cell(&self, _partition: &Partition, _side: Side) -> Option<usize> {
+        None
+    }
 }
 pub struct BranchContext<'a> {
     pub left_prefix: &'a [u32],
@@ -855,6 +868,29 @@ impl<'a> Search<'a> {
         }
         Ok(self.tracer.emit(TraceEvent::EndRefine))
     }
+    /// The cell to branch on (see [`Refiner::target_cell`]), or `None` for a
+    /// discrete partition.
+    fn target_cell(&self, side: Side) -> Result<Option<usize>> {
+        if self.partition.is_discrete() {
+            return Ok(None);
+        }
+        for r in self.refiners {
+            if let Some(cell) = r.target_cell(&self.partition, side) {
+                let points = if cell < self.degree {
+                    self.partition.cell(cell)
+                } else {
+                    &[]
+                };
+                if points.len() < 2 || self.partition.cell_of(points[0]) != cell {
+                    return Err(Error::InvalidConstraint(format!(
+                        "refiner chose {cell}, which is not a non-singleton cell"
+                    )));
+                }
+                return Ok(Some(cell));
+            }
+        }
+        Ok(self.partition.branching_cell())
+    }
     fn limit(&mut self, depth: usize) -> Result<()> {
         self.check_resource_limits()?;
         if self.stats.nodes >= self.config.node_limit {
@@ -881,7 +917,7 @@ impl<'a> Search<'a> {
             }
             self.reference_partitions
                 .push(self.partition.cell_assignment());
-            let Some(cell) = self.partition.branching_cell() else {
+            let Some(cell) = self.target_cell(Side::Left)? else {
                 break;
             };
             let vertex = *self.partition.cell(cell).iter().min().unwrap();
@@ -975,7 +1011,12 @@ impl<'a> Search<'a> {
             self.stats.trace_pruned += 1;
             return Ok(Some(false));
         }
-        let Some(cell) = self.partition.branching_cell() else {
+        let side = if self.canonical {
+            Side::Left
+        } else {
+            Side::Right
+        };
+        let Some(cell) = self.target_cell(side)? else {
             return self.leaf().map(Some);
         };
         if self.frames.len() <= depth {

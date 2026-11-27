@@ -11,7 +11,12 @@ use caylex_core::{Error, Result, validate_degree};
 use caylex_graph::ColoredDigraph;
 use caylex_permutation::Permutation;
 
+mod automorphism;
 mod extra;
+pub use automorphism::{
+    AutomorphismGroup, AutomorphismOptions, ConjugacyClass, GroupIsomorphism, automorphism_group,
+    conjugacy_classes, conjugating_element, isomorphism,
+};
 pub use extra::{ExtraVertexRefiner, Structure};
 
 fn validate_points(n: usize, points: &[u32]) -> Result<()> {

@@ -423,7 +423,7 @@ fn relabelling_and_certified_isomorphisms() {
     categories.push(groupoid(3, &s3));
     categories.push(ValidatedFinCat::monoid(&s3, 0).unwrap());
     for c in categories {
-        let d = c.data();
+        let d = c.to_data();
         let (o, m) = (d.objects, d.dom.len());
         let (sigma, tau) = (shuffle(o, &mut below), shuffle(m, &mut below));
         let mut inverse = vec![0u32; m];
@@ -581,7 +581,7 @@ fn all_categories(objects: usize, extra: usize) -> Vec<ValidatedFinCat> {
 /// The least relabelling of a category over all bijections of objects and
 /// of morphisms (a complete invariant by definition).
 fn least_relabelling(c: &ValidatedFinCat) -> FinCatData {
-    let d = c.data();
+    let d = c.to_data();
     let (o, m) = (d.objects, d.dom.len());
     let mut least: Option<FinCatData> = None;
     for sigma in permutations(o) {
@@ -644,7 +644,7 @@ fn all_small_categories_match_the_brute_force() {
                 analysis.automorphisms.order().to_u128(),
                 Some(brute_force_automorphisms(c)),
                 "{:?}",
-                c.data()
+                c.to_data()
             );
             forms.insert(analysis.canonical_form);
             least.insert(least_relabelling(c));

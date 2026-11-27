@@ -1,19 +1,28 @@
 //! `Aut(C)`, canonical forms, certified isomorphisms, and skeletons (for
-//! equivalence), computed by the engine's structural analysis of the
-//! encoding ([`crate::encode`]).
-use crate::category::{FinCatData, ValidatedFinCat};
-use crate::encode::encode;
+//! equivalence), computed by the engine's canonical search on the category
+//! encoded as a ternary structure ([`crate::refine`]).
+use crate::category::ValidatedFinCat;
 use crate::error::{Error, Result};
-use caylex_bsgs::PermutationGroup;
+use crate::refine::encode;
+use caylex_backtrack::{Refiner, canonical_search};
+use caylex_bsgs::{OrderCertificate, PermutationGroup};
 use caylex_core::{GroupOrder, ResourceScope};
 use caylex_cset::Budget;
-use caylex_graph::STRUCTURAL_CANONICAL_CODE_VERSION;
+use caylex_graph::{TERNARY_CODE_VERSION, TargetCell, TernaryRefiner};
 use caylex_permutation::Permutation;
 
 /// Version of [`FinCatCanonicalForm`]: equal forms (of the same version)
-/// mean isomorphic categories. Raise it whenever the encoding changes;
-/// forms also record the engine's `STRUCTURAL_CANONICAL_CODE_VERSION`.
-pub const FINCAT_CANONICAL_CODE_VERSION: u32 = 1;
+/// mean isomorphic categories. Raise it whenever the encoding or the search
+/// settings change; forms also record the engine's `TERNARY_CODE_VERSION`.
+///
+/// Version 3 (2026-11-27) encodes the category for the engine's
+/// `TernaryStructure` and branches on the largest cell; version 2 used a
+/// refiner of its own with the same refinement, version 1 a digraph with a
+/// vertex per composable pair.
+pub const FINCAT_CANONICAL_CODE_VERSION: u32 = 3;
+/// The engine's branching rule used for categories (see
+/// `docs/autgroup-2026-11-27.md` for the measurements).
+const TARGET: TargetCell = TargetCell::Largest;
 
 /// A pair of maps on objects and on morphisms.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -49,13 +58,13 @@ impl FunctorMap {
         }) && (0..o as u32)
             .all(|c| tau[from.identity(c) as usize] == to.identity(sigma[c as usize]))
             && (0..m as u32).all(|f| {
-                from.leaving(from.cod(f)).iter().all(|&g| {
-                    let h = from.then(f, g).expect("composable");
+                let row = from.leaving(from.cod(f)).iter().zip(from.row_of(f));
+                row.into_iter().all(|(&g, &h)| {
                     to.then(tau[f as usize], tau[g as usize]) == Some(tau[h as usize])
                 })
             })
     }
-    fn from_vertices(category: &ValidatedFinCat, images: &[u32]) -> Self {
+    pub(crate) fn from_vertices(category: &ValidatedFinCat, images: &[u32]) -> Self {
         let o = category.object_count();
         Self {
             objects: images[..o].to_vec(),
@@ -66,9 +75,8 @@ impl FunctorMap {
     }
 }
 
-/// `Aut(C)`. Internally a permutation group on the vertices of the
-/// encoding (objects, morphisms and composition triples), which it acts on
-/// faithfully; exposed through its order, generators and orbits.
+/// `Aut(C)`, as a permutation group on the `o + m` points of the search:
+/// object `c` is point `c` and morphism `f` is point `o + f`.
 #[derive(Clone, Debug)]
 pub struct FinCatAutomorphisms {
     group: PermutationGroup,
@@ -78,6 +86,10 @@ pub struct FinCatAutomorphisms {
 impl FinCatAutomorphisms {
     pub fn order(&self) -> GroupOrder {
         self.group.order()
+    }
+    /// The group on objects and morphisms (see the type documentation).
+    pub fn group(&self) -> &PermutationGroup {
+        &self.group
     }
     /// The orbits on objects, each sorted, ordered by their least object.
     pub fn object_orbits(&self) -> Vec<Vec<u32>> {
@@ -112,7 +124,8 @@ impl FinCatAutomorphisms {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct FinCatCanonicalForm {
     pub version: u32,
-    pub structural_version: u32,
+    /// The engine's `TERNARY_CODE_VERSION`.
+    pub engine_version: u32,
     pub objects: usize,
     pub morphisms: usize,
     pub code: Vec<u64>,
@@ -123,7 +136,7 @@ pub struct FinCatCanonicalForm {
 pub struct FinCatAnalysis {
     pub automorphisms: FinCatAutomorphisms,
     pub canonical_form: FinCatCanonicalForm,
-    /// Vertex of the encoding -> its position in the canonical form.
+    /// Point (object or morphism) -> its position in the canonical form.
     canonical_label: Permutation,
 }
 
@@ -142,29 +155,62 @@ pub struct Skeleton {
 
 impl ValidatedFinCat {
     /// `Aut(C)` (exact automorphisms, category/docs/architecture.md §7-1)
-    /// and the canonical form, by the structural analysis of the encoding.
+    /// and the canonical form, by one canonical search on objects and
+    /// morphisms. Generators are checked as automorphisms at the leaves;
+    /// the order counted by the search certifies the chain, which is
+    /// sampled ([`OrderCertificate::Untrusted`]) because the refiner is not
+    /// one of the engine's audited ones.
     pub fn analyze(&self, budget: &Budget) -> Result<FinCatAnalysis> {
+        self.analyze_keeping(budget, None)
+    }
+    /// [`Self::analyze`], keeping at most `max_depth` parent states on the
+    /// search path (`None`: as many as the memory budget allows). Forms are
+    /// comparable only under the same setting; tests use it to exercise the
+    /// refinement from scratch below the kept depth.
+    #[doc(hidden)]
+    pub fn analyze_keeping(
+        &self,
+        budget: &Budget,
+        max_depth: Option<usize>,
+    ) -> Result<FinCatAnalysis> {
         let config = budget.search_config();
         let _scope = ResourceScope::enter(config.resource_limits())?;
-        let result = encode(self)?.analyze_structural(config)?;
+        let structure = encode(self)?;
+        let mut refiner = TernaryRefiner::new(&structure).with_target(TARGET);
+        if let Some(depth) = max_depth {
+            refiner = refiner.keep_depth(depth);
+        }
+        let degree = refiner.degree();
+        let raw = canonical_search(degree, &[&refiner], config)?;
+        let group = PermutationGroup::with_base_and_exact_order_from(
+            degree,
+            raw.generators,
+            &raw.rbase.points,
+            raw.order.as_ref(),
+            OrderCertificate::Untrusted,
+        )?;
+        let mut images = vec![0; degree];
+        for (i, &v) in raw.canonical_order.iter().enumerate() {
+            images[v as usize] = i as u32;
+        }
         Ok(FinCatAnalysis {
             automorphisms: FinCatAutomorphisms {
-                group: result.automorphisms,
+                group,
                 objects: self.object_count(),
                 morphisms: self.morphism_count(),
             },
             canonical_form: FinCatCanonicalForm {
                 version: FINCAT_CANONICAL_CODE_VERSION,
-                structural_version: STRUCTURAL_CANONICAL_CODE_VERSION,
+                engine_version: TERNARY_CODE_VERSION,
                 objects: self.object_count(),
                 morphisms: self.morphism_count(),
-                code: result.canonical_code,
+                code: raw.canonical_code,
             },
-            canonical_label: result.canonical_label,
+            canonical_label: Permutation::new(images)?,
         })
     }
-    /// The generators of `Aut(C)`, as functor maps (each checked by the
-    /// engine as an automorphism of the encoding).
+    /// The generators of `Aut(C)`, as functor maps (each checked as an
+    /// automorphism by the search).
     pub fn automorphism_generators(&self, automorphisms: &FinCatAutomorphisms) -> Vec<FunctorMap> {
         automorphisms
             .group
@@ -233,29 +279,25 @@ impl ValidatedFinCat {
         for (i, &f) in morphisms.iter().enumerate() {
             index[f as usize] = i as u32;
         }
-        let k = morphisms.len();
-        let mut compose = vec![None; k * k];
-        for (i, &f) in morphisms.iter().enumerate() {
-            for (j, &g) in morphisms.iter().enumerate() {
-                compose[i * k + j] = self.then(f, g).map(|h| index[h as usize]);
-            }
-        }
-        let category = Self::new(FinCatData {
-            objects: representatives.len(),
-            dom: morphisms
+        let category = Self::from_fn(
+            representatives.len(),
+            morphisms
                 .iter()
                 .map(|&f| position[self.dom(f) as usize])
                 .collect(),
-            cod: morphisms
+            morphisms
                 .iter()
                 .map(|&f| position[self.cod(f) as usize])
                 .collect(),
-            identity: representatives
+            representatives
                 .iter()
                 .map(|&c| index[self.identity(c) as usize])
                 .collect(),
-            compose,
-        })?;
+            |i, j| {
+                self.then(morphisms[i as usize], morphisms[j as usize])
+                    .map(|h| index[h as usize])
+            },
+        )?;
         Ok(Skeleton {
             category,
             representatives,

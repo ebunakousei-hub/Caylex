@@ -107,6 +107,13 @@ impl InputGeneratorSlp {
     /// Evaluate with the constructor inputs followed by adjoined inputs, in
     /// their original order. Rebased groups and stabilizers keep that lineage.
     pub fn evaluate(&self, inputs: &[Permutation]) -> Result<Permutation> {
+        self.evaluate_on(self.degree, inputs)
+    }
+    /// Evaluate on permutations of `degree` points instead, for example the
+    /// images of the inputs under a homomorphism `φ`: the result is then
+    /// `φ` of the element the program describes. `inputs` stand for the
+    /// inputs in the order of [`Self::evaluate`].
+    pub fn evaluate_on(&self, degree: usize, inputs: &[Permutation]) -> Result<Permutation> {
         caylex_core::resources::checkpoint()?;
         if inputs.len() != self.input_count {
             return Err(Error::InvalidConstraint("SLP input count mismatch".into()));
@@ -115,9 +122,9 @@ impl InputGeneratorSlp {
             if i % 256 == 0 {
                 caylex_core::resources::checkpoint()?;
             }
-            if p.degree() != self.degree {
+            if p.degree() != degree {
                 return Err(Error::DegreeMismatch {
-                    expected: self.degree,
+                    expected: degree,
                     actual: p.degree(),
                 });
             }
@@ -141,7 +148,7 @@ impl InputGeneratorSlp {
         for node in &self.instructions {
             caylex_core::resources::checkpoint()?;
             let value = match *node {
-                SlpInstruction::Identity => Permutation::identity(self.degree)?,
+                SlpInstruction::Identity => Permutation::identity(degree)?,
                 SlpInstruction::Input(i) => inputs[i].clone(),
                 SlpInstruction::Compose(a, b) => values[a]
                     .as_ref()
