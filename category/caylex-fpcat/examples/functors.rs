@@ -89,6 +89,70 @@ fn main() {
             );
         }
     }
+    // Larger Coxeter groups: completion and counting against Todd–Coxeter
+    // enumeration of the representable.
+    let coxeter = |rank: usize, m: &dyn Fn(usize, usize) -> usize| {
+        let mut b = Schema::builder();
+        let x = b.object("x");
+        let s: Vec<_> = (0..rank)
+            .map(|i| b.morphism(format!("s{i}"), x, x))
+            .collect();
+        for i in 0..rank {
+            b.equation(Path::new(x, [s[i], s[i]]), Path::identity(x));
+            for j in i + 1..rank {
+                let braid = |p: usize, q: usize| {
+                    Path::new(
+                        x,
+                        (0..m(i, j)).map(|k| if k % 2 == 0 { s[p] } else { s[q] }),
+                    )
+                };
+                b.equation(braid(i, j), braid(j, i));
+            }
+        }
+        Arc::new(Presentation::new(Arc::new(b.build().unwrap())).unwrap())
+    };
+    let path = |last: usize, rank: usize| {
+        move |i: usize, j: usize| match j - i {
+            1 if j == rank - 1 => last,
+            1 => 3,
+            _ => 2,
+        }
+    };
+    // E_n: a path 0 - 1 - … - (n−2) with node n−1 attached to node 2.
+    let e = |rank: usize| {
+        move |i: usize, j: usize| {
+            let edge = (j == i + 1 && j < rank - 1) || (i == 2 && j == rank - 1);
+            if edge { 3 } else { 2 }
+        }
+    };
+    let groups: Vec<(String, Arc<Presentation>)> = vec![
+        ("B6".into(), coxeter(6, &path(4, 6))),
+        ("H4".into(), coxeter(4, &path(5, 4))),
+        ("E6".into(), coxeter(6, &e(6))),
+        ("E7".into(), coxeter(7, &e(7))),
+    ];
+    for (g, p) in groups {
+        let name = format!("Coxeter {g}");
+        if run(&name) {
+            let (r, t1) = time(|| Rewriting::complete(Arc::clone(&p), &limits).unwrap());
+            let (size, t2) = time(|| r.hom_size(0, 0));
+            let HomSize::Finite(size) = size else {
+                panic!()
+            };
+            println!(
+                "| {name} complete + count | {size} | {} | {:.4} |",
+                r.rules().len(),
+                t1 + t2
+            );
+            let (rep, t3) = time(|| {
+                caylex_fpcat::representable(&p, p.schema().object(0).unwrap(), &limits).unwrap()
+            });
+            println!(
+                "| {name} Todd–Coxeter representable | {} | | {t3:.4} |",
+                rep.0.data().sizes[0]
+            );
+        }
+    }
     // Σ along ⟨s_1⟩ → S_n of an involution on `points` points (induction:
     // [S_n : C2] · |X| elements).
     for (n, points) in [(5usize, 1000usize), (6, 1000), (7, 200)] {
