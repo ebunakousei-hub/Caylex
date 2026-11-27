@@ -94,7 +94,7 @@ use crate::category::{Category, FiniteHomSets};
 use crate::check;
 use crate::duality::{DaggerCategory, PivotalCategory, RigidMonoidalCategory};
 use crate::error::{Error, Result};
-use crate::field::{DenseMatrix, Field, FiniteField};
+use crate::field::{DenseMatrix, Field, FiniteField, try_map};
 use crate::monoidal::{BraidedMonoidalCategory, MonoidalCategory};
 use std::sync::Arc;
 
@@ -327,19 +327,36 @@ impl<E> FusionMorphism<E> {
 }
 
 /// The basis of `Hom(c, X ⊗ Y)` for each simple `c`: the offset `o_{ab}` of
-/// each pair with `N_{ab}^c = 1` and `x_a y_b > 0` (absent pairs are
-/// `usize::MAX`), and the sizes.
-struct Layout {
-    rank: usize,
-    /// `offsets[c][a r + b]`.
-    offsets: Vec<Vec<usize>>,
+/// each pair with `N_{ab}^c = 1` and `x_a y_b > 0`, and the sizes. The
+/// offsets of a present pair `(a, b)` are stored once per `c ∈ a ⊗ b`, in
+/// the order of [`FusionRules::products`], from `pairs[a r + b]`
+/// (`usize::MAX` for an absent pair).
+struct Layout<'a> {
+    rules: &'a FusionRules,
+    pairs: Vec<usize>,
+    offsets: Vec<usize>,
     sizes: Vec<usize>,
 }
 
-impl Layout {
+impl Layout<'_> {
+    /// The offset of `(a, b)` in the basis of `c`, if the pair is present
+    /// and `c ∈ a ⊗ b`.
     fn offset(&self, c: usize, a: usize, b: usize) -> Option<usize> {
-        let o = self.offsets[c][a * self.rank + b];
-        (o != usize::MAX).then_some(o)
+        let start = self.pairs[a * self.rules.rank + b];
+        if start == usize::MAX {
+            return None;
+        }
+        let at = self.rules.products(a, b).iter().position(|&x| x == c)?;
+        Some(self.offsets[start + at])
+    }
+    /// The offsets of a present pair `(a, b)`, one per `c ∈ a ⊗ b` in
+    /// increasing order (empty for an absent pair).
+    fn offsets_of(&self, a: usize, b: usize) -> &[usize] {
+        let start = self.pairs[a * self.rules.rank + b];
+        if start == usize::MAX {
+            return &[];
+        }
+        &self.offsets[start..start + self.rules.products(a, b).len()]
     }
 }
 
@@ -878,9 +895,43 @@ impl<K: Field> FusionCategory<K> {
     /// The bases of `Hom(c, X ⊗ Y)` (see [`Layout`]).
     // The simples index several parallel arrays (multiplicities, layouts).
     #[allow(clippy::needless_range_loop)]
-    fn layout(&self, x: &[usize], y: &[usize]) -> Result<Layout> {
+    fn layout(&self, x: &[usize], y: &[usize]) -> Result<Layout<'_>> {
+        let rules = &*self.rules;
+        let r = rules.rank;
+        let mut pairs = vec![usize::MAX; r * r];
+        let mut offsets = Vec::new();
+        let mut sizes = vec![0usize; r];
+        for a in 0..r {
+            if x[a] == 0 {
+                continue;
+            }
+            for b in 0..r {
+                if y[b] == 0 {
+                    continue;
+                }
+                let size = x[a].checked_mul(y[b]).ok_or(Error::TooLarge)?;
+                pairs[a * r + b] = offsets.len();
+                for &c in rules.products(a, b) {
+                    offsets.push(sizes[c]);
+                    sizes[c] = sizes[c].checked_add(size).ok_or(Error::TooLarge)?;
+                }
+            }
+        }
+        // The pairs are visited in lexicographic order, so the offsets are
+        // increasing in `(a, b)` for each `c`.
+        Ok(Layout {
+            rules,
+            pairs,
+            offsets,
+            sizes,
+        })
+    }
+
+    /// The sizes of [`FusionCategory::layout`] alone, `X ⊗ Y`.
+    // The simples index several parallel arrays (multiplicities).
+    #[allow(clippy::needless_range_loop)]
+    fn tensor_sizes(&self, x: &[usize], y: &[usize]) -> Result<Vec<usize>> {
         let r = self.rules.rank;
-        let mut offsets = vec![vec![usize::MAX; r * r]; r];
         let mut sizes = vec![0usize; r];
         for a in 0..r {
             if x[a] == 0 {
@@ -892,25 +943,17 @@ impl<K: Field> FusionCategory<K> {
                 }
                 let size = x[a].checked_mul(y[b]).ok_or(Error::TooLarge)?;
                 for &c in self.rules.products(a, b) {
-                    offsets[c][a * r + b] = sizes[c];
                     sizes[c] = sizes[c].checked_add(size).ok_or(Error::TooLarge)?;
                 }
             }
         }
-        // The pairs are visited in lexicographic order, so the offsets are
-        // increasing in `(a, b)` for each `c`.
-        Ok(Layout {
-            rank: r,
-            offsets,
-            sizes,
-        })
+        Ok(sizes)
     }
 
     fn zero_blocks(&self, x: &[usize], y: &[usize]) -> Result<Vec<DenseMatrix<K::Element>>> {
-        x.iter()
-            .zip(y)
-            .map(|(&m, &n)| DenseMatrix::zero(&self.field, m, n))
-            .collect()
+        try_map(x.iter().zip(y), |(&m, &n)| {
+            DenseMatrix::zero(&self.field, m, n)
+        })
     }
 
     /// `X*`.
@@ -952,19 +995,17 @@ impl<K: Field> FusionCategory<K> {
             (&left, &right)
         };
         let mut blocks = self.zero_blocks(source, range)?;
-        for (d, block) in blocks.iter_mut().enumerate() {
-            for e in 0..r {
-                for c in 0..r {
-                    let Some(o2) = wz.offset(d, e, c) else {
-                        continue;
-                    };
-                    let symbol_e = |a: usize, b: usize| self.symbol(a, b, c, d);
-                    for a in 0..r {
-                        for b in 0..r {
-                            let Some(o1) = xy.offset(e, a, b) else {
-                                continue;
-                            };
-                            let fm = symbol_e(a, b);
+        // Every admissible `(a, b, e, c, d, f)` once: `e ∈ a ⊗ b`, `d ∈ e
+        // ⊗ c` and `f` a column of `F^{abc}_d`, with `x_a y_b z_c > 0` (the
+        // tuples at which the layouts have offsets).
+        let rules = &*self.rules;
+        for a in (0..r).filter(|&a| x[a] > 0) {
+            for b in (0..r).filter(|&b| y[b] > 0) {
+                for (&e, &o1) in rules.products(a, b).iter().zip(xy.offsets_of(a, b)) {
+                    for c in (0..r).filter(|&c| z[c] > 0) {
+                        for (&d, &o2) in rules.products(e, c).iter().zip(wz.offsets_of(e, c)) {
+                            let fm = self.symbol(a, b, c, d);
+                            let block = &mut blocks[d];
                             for &f in &fm.cols {
                                 let Some(o3) = yz.offset(f, b, c) else {
                                     continue;
@@ -1030,12 +1071,13 @@ impl<K: Field> FusionCategory<K> {
             (&xy.sizes, &yx.sizes)
         };
         let mut blocks = self.zero_blocks(source, range)?;
-        for (c, block) in blocks.iter_mut().enumerate() {
-            for a in 0..r {
-                for b in 0..r {
-                    let (Some(o), Some(o2)) = (xy.offset(c, a, b), yx.offset(c, b, a)) else {
+        for a in (0..r).filter(|&a| x[a] > 0) {
+            for b in (0..r).filter(|&b| y[b] > 0) {
+                for (&c, &o) in self.rules.products(a, b).iter().zip(xy.offsets_of(a, b)) {
+                    let Some(o2) = yx.offset(c, b, a) else {
                         continue;
                     };
+                    let block = &mut blocks[c];
                     let at = (a * r + b) * r + c;
                     let value = if inverse {
                         &braiding.inverse[at]
@@ -1138,17 +1180,29 @@ impl<K: Field> Category for FusionCategory<K> {
         if f.range != g.source || f.blocks.len() != g.blocks.len() {
             return Err(Error::NotComposable);
         }
-        let blocks = f
-            .blocks
-            .iter()
-            .zip(&g.blocks)
-            .map(|(x, y)| x.product(&self.field, y))
-            .collect::<Result<Vec<_>>>()?;
+        let blocks = try_map(f.blocks.iter().zip(&g.blocks), |(x, y)| {
+            x.product(&self.field, y)
+        })?;
         Ok(FusionMorphism {
             source: f.source.clone(),
             range: g.range.clone(),
             blocks,
         })
+    }
+    /// `((f_1 ; f_2) ; f_3) ; …`, as the default, without first cloning
+    /// `f_1`.
+    fn pre_compose_list(&self, morphisms: &[Self::Morphism]) -> Result<Self::Morphism> {
+        match morphisms {
+            [] => Err(Error::WrongLength {
+                what: "morphisms to compose",
+                expected: 1,
+                actual: 0,
+            }),
+            [f] => Ok(f.clone()),
+            [f, g, rest @ ..] => rest
+                .iter()
+                .try_fold(self.pre_compose(f, g)?, |acc, h| self.pre_compose(&acc, h)),
+        }
     }
     fn is_equal_for_morphisms(&self, f: &Self::Morphism, g: &Self::Morphism) -> bool {
         f == g
@@ -1245,12 +1299,9 @@ impl<K: Field> PreAdditive for FusionCategory<K> {
         if f.source != g.source || f.range != g.range {
             return Err(Error::NotParallel);
         }
-        let blocks = f
-            .blocks
-            .iter()
-            .zip(&g.blocks)
-            .map(|(x, y)| x.sum(&self.field, y))
-            .collect::<Result<Vec<_>>>()?;
+        let blocks = try_map(f.blocks.iter().zip(&g.blocks), |(x, y)| {
+            x.sum(&self.field, y)
+        })?;
         Ok(FusionMorphism {
             blocks,
             ..f.clone()
@@ -1258,11 +1309,7 @@ impl<K: Field> PreAdditive for FusionCategory<K> {
     }
     fn additive_inverse_for_morphisms(&self, f: &Self::Morphism) -> Result<Self::Morphism> {
         let minus_one = self.field.integer(-1);
-        let blocks = f
-            .blocks
-            .iter()
-            .map(|x| x.scale(&self.field, &minus_one))
-            .collect::<Result<Vec<_>>>()?;
+        let blocks = try_map(f.blocks.iter(), |x| x.scale(&self.field, &minus_one))?;
         Ok(FusionMorphism {
             blocks,
             ..f.clone()
@@ -1289,10 +1336,14 @@ impl<K: Field> MonoidalCategory for FusionCategory<K> {
     fn tensor_product_on_objects(&self, a: &Vec<usize>, b: &Vec<usize>) -> Result<Vec<usize>> {
         self.check_object(a)?;
         self.check_object(b)?;
-        Ok(self.layout(a, b)?.sizes)
+        self.tensor_sizes(a, b)
     }
     /// The Kronecker products `f_a ⊗ g_b` on the pieces `(a, b)` of each
-    /// simple `c`.
+    /// simple `c`: entry `(o_{ab} + i y_b + k, o'_{ab} + j y'_b + l)` of
+    /// the block of `c` is `(f_a)_{ij} (g_b)_{kl}` (`y_b`, `y'_b` the
+    /// multiplicities of `b` in the source and range of `g`). Each nonzero
+    /// product is computed once and written into every `c ∈ a ⊗ b`; the
+    /// other entries are the zeros of the blocks (`x · 0 = 0 · y = 0`).
     fn tensor_product_on_morphisms(
         &self,
         f: &Self::Morphism,
@@ -1302,20 +1353,54 @@ impl<K: Field> MonoidalCategory for FusionCategory<K> {
             return Err(Error::NotWellDefined("morphism of a fusion category"));
         }
         let r = self.rules.rank;
+        let k = &self.field;
         let source = self.layout(&f.source, &g.source)?;
         let range = self.layout(&f.range, &g.range)?;
         let mut blocks = self.zero_blocks(&source.sizes, &range.sizes)?;
-        for (c, block) in blocks.iter_mut().enumerate() {
-            for a in 0..r {
-                for b in 0..r {
-                    let (Some(o), Some(o2)) = (source.offset(c, a, b), range.offset(c, a, b))
-                    else {
-                        continue;
-                    };
-                    let kron = f.blocks[a].kronecker(&self.field, &g.blocks[b])?;
-                    for i in 0..kron.rows() {
-                        for j in 0..kron.cols() {
-                            *block.entry_mut(o + i, o2 + j) = kron.entry(i, j).clone();
+        // The nonzero entries `(k, l, y)` of the blocks of `g`, block `b`
+        // at `support[starts[b]..starts[b + 1]]`.
+        let mut starts = Vec::with_capacity(r + 1);
+        let mut support = Vec::new();
+        starts.push(0);
+        for m in &g.blocks {
+            for i in 0..m.rows() {
+                for (j, y) in m.row(i).iter().enumerate() {
+                    if !k.is_zero(y) {
+                        support.push((i, j, y));
+                    }
+                }
+            }
+            starts.push(support.len());
+        }
+        let nonzero_g: Vec<usize> = (0..r).filter(|&b| starts[b + 1] > starts[b]).collect();
+        let mut places = Vec::new();
+        for (a, fa) in f.blocks.iter().enumerate() {
+            if fa.rows() == 0 || fa.cols() == 0 {
+                continue;
+            }
+            for &b in &nonzero_g {
+                places.clear();
+                places.extend(
+                    self.rules.products(a, b).iter().filter_map(|&c| {
+                        Some((c, source.offset(c, a, b)?, range.offset(c, a, b)?))
+                    }),
+                );
+                let gb = &support[starts[b]..starts[b + 1]];
+                if places.is_empty() {
+                    continue;
+                }
+                let (rows_b, cols_b) = (g.source[b], g.range[b]);
+                for i in 0..fa.rows() {
+                    for (j, x) in fa.row(i).iter().enumerate() {
+                        if k.is_zero(x) {
+                            continue;
+                        }
+                        for &(kk, l, y) in gb {
+                            let value = k.times(x, y)?;
+                            let (row, col) = (i * rows_b + kk, j * cols_b + l);
+                            for &(c, o, o2) in &places {
+                                *blocks[c].entry_mut(o + row, o2 + col) = value.clone();
+                            }
                         }
                     }
                 }
@@ -1404,11 +1489,7 @@ impl<K: Field> PivotalCategory for FusionCategory<K> {
 /// ([`crate::check::dagger_monoidal_coherence`] tells on simples).
 impl<K: Field> DaggerCategory for FusionCategory<K> {
     fn dagger(&self, f: &Self::Morphism) -> Result<Self::Morphism> {
-        let blocks = f
-            .blocks
-            .iter()
-            .map(|m| m.adjoint(&self.field))
-            .collect::<Result<Vec<_>>>()?;
+        let blocks = try_map(f.blocks.iter(), |m| m.adjoint(&self.field))?;
         Ok(FusionMorphism {
             source: f.range.clone(),
             range: f.source.clone(),
