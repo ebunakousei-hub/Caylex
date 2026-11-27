@@ -231,6 +231,77 @@ fn cycle_type_count(n: usize, t: &[(usize, usize)]) -> GroupOrder {
     count.div_exact(&denominator).expect("a multinomial count")
 }
 
+/// The classes of `g` as orbits of its `elements` under conjugation by the
+/// generators, the identity first and the others in order of first
+/// element. Centralizers come from the engine's search, except in an
+/// abelian group, where every centralizer is the group.
+fn classes_by_enumeration(
+    g: &PermutationGroup,
+    elements: Vec<Permutation>,
+    options: &AutomorphismOptions,
+) -> Result<Vec<ConjugacyClass>> {
+    let n = g.degree();
+    let index: HashMap<&[u32], usize> = elements
+        .iter()
+        .enumerate()
+        .map(|(i, p)| (p.images(), i))
+        .collect();
+    let generators: Vec<Permutation> = g.generators().cloned().collect();
+    let abelian = generators.iter().all(|a| {
+        generators
+            .iter()
+            .all(|b| a.compose(b).ok() == b.compose(a).ok())
+    });
+    let identity = index[Permutation::identity(n)?.images()];
+    let mut seen = vec![false; elements.len()];
+    let mut starts = vec![identity];
+    starts.extend((0..elements.len()).filter(|&i| i != identity));
+    let mut classes = Vec::new();
+    let order = g.order();
+    for start in starts {
+        if seen[start] {
+            continue;
+        }
+        caylex_core::resources::checkpoint()?;
+        seen[start] = true;
+        let mut size = 1u128;
+        if !abelian {
+            let mut queue = vec![start];
+            while let Some(x) = queue.pop() {
+                for s in &generators {
+                    let y = index[conjugate(&elements[x], s)?.images()];
+                    if !std::mem::replace(&mut seen[y], true) {
+                        size += 1;
+                        queue.push(y);
+                    }
+                }
+            }
+        }
+        let representative = elements[start].clone();
+        let centralizer_group = if abelian || representative.is_identity() {
+            g.clone()
+        } else {
+            let cyclic = PermutationGroup::new(n, vec![representative.clone()])?;
+            centralizer(g, &cyclic, options.search)?.group
+        };
+        let size = GroupOrder::from_u128(size);
+        let mut check = size.clone();
+        check.multiply_order(&centralizer_group.order());
+        if check != order {
+            return Err(Error::Verification(
+                "|class| · |centralizer| differs from |G|".into(),
+            ));
+        }
+        classes.push(ConjugacyClass {
+            element_order: representative.order(),
+            representative,
+            centralizer: centralizer_group,
+            size,
+        });
+    }
+    Ok(classes)
+}
+
 /// Up to this many known classes of a cycle type, candidates of that type
 /// are identified by transporter tests; beyond it, by canonical codes.
 const TRANSPORTER_CLASSES: usize = 3;
@@ -274,11 +345,19 @@ fn cycle_digraph(p: &Permutation) -> Result<ColoredDigraph> {
 ///
 /// The list is returned only when the class sizes add up to `|G|`; after
 /// `max_samples` samples without that, it is an error.
+///
+/// **Small groups.** When `|G| ≤ max_class_enumeration`, the group is
+/// enumerated and the classes are its orbits under conjugation by the
+/// generators (exact, with no sampling): this covers abelian groups and
+/// `p`-groups, whose many small classes random search finds slowly.
 pub fn conjugacy_classes(
     g: &PermutationGroup,
     options: &AutomorphismOptions,
 ) -> Result<Vec<ConjugacyClass>> {
     let _scope = caylex_core::ResourceScope::enter(options.search.resource_limits())?;
+    if let Some(elements) = g.elements(options.max_class_enumeration)? {
+        return classes_by_enumeration(g, elements, options);
+    }
     let n = g.degree();
     let order = g.order();
     let mut classes = vec![ConjugacyClass {

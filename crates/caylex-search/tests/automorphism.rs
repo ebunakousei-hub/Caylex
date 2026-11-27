@@ -7,7 +7,8 @@ use caylex_bsgs::PermutationGroup;
 use caylex_core::GroupOrder;
 use caylex_permutation::Permutation;
 use caylex_search::{
-    AutomorphismOptions, automorphism_group, conjugacy_classes, conjugating_element, isomorphism,
+    AutomorphismMethod, AutomorphismOptions, automorphism_group, conjugacy_classes,
+    conjugating_element, isomorphism,
 };
 
 fn options() -> AutomorphismOptions {
@@ -384,4 +385,92 @@ fn non_isomorphic_groups_of_equal_order() {
         automorphism_group(&sl23, &options()).unwrap().order(),
         order(24)
     );
+}
+
+/// The tuple search against the partition backtrack on `Y × Y` (both
+/// forced): equal `|Aut|` and `|Out|` on every group, including
+/// those with large `Out` (`C2^k`, `Q8`), and the same isomorphism answers.
+#[test]
+fn tuple_search_agrees_with_partition_backtrack() {
+    let tuple = options().with_method(AutomorphismMethod::TupleSearch);
+    let partition = options().with_method(AutomorphismMethod::PartitionBacktrack);
+    let c2c8 = group(
+        10,
+        vec![
+            perm(vec![1, 0, 2, 3, 4, 5, 6, 7, 8, 9]),
+            perm(vec![0, 1, 3, 4, 5, 6, 7, 8, 9, 2]),
+        ],
+    );
+    let groups = [
+        symmetric(5),
+        symmetric(6),
+        alternating(6),
+        cyclic(30),
+        dihedral(6),
+        elementary_abelian(4),
+        elementary_abelian(6),
+        quaternion(),
+        mathieu11(),
+        gl32(),
+        c2c8,
+    ];
+    let mut rng = Rng(4);
+    for g in &groups {
+        let (a, b) = (
+            automorphism_group(g, &partition).unwrap(),
+            automorphism_group(g, &tuple).unwrap(),
+        );
+        assert_eq!(a.order(), b.order(), "|G| = {}", g.order());
+        assert_eq!(a.outer_order(), b.outer_order());
+        for generator in b.group().generators() {
+            let (x, y) = (rng.element(g), rng.element(g));
+            let fxy = b
+                .apply(generator, &x.compose(&y).unwrap())
+                .unwrap()
+                .unwrap();
+            let (fx, fy) = (
+                b.apply(generator, &x).unwrap().unwrap(),
+                b.apply(generator, &y).unwrap().unwrap(),
+            );
+            assert_eq!(fx.compose(&fy).unwrap(), fxy);
+        }
+    }
+    assert!(isomorphism(&psl27(), &gl32(), &tuple).unwrap().is_some());
+    assert!(
+        isomorphism(&dihedral(4), &quaternion(), &tuple)
+            .unwrap()
+            .is_none()
+    );
+    // C2^8: |GL(8, 2)| = 5348063769211699200, by the tuple search.
+    assert_eq!(
+        automorphism_group(&elementary_abelian(8), &tuple)
+            .unwrap()
+            .order()
+            .to_string(),
+        "5348063769211699200"
+    );
+}
+
+/// Classes by enumeration (small groups) agree with random search.
+#[test]
+fn enumerated_and_random_classes_agree() {
+    let random = options().with_max_class_enumeration(0);
+    for g in [
+        symmetric(6),
+        mathieu11(),
+        quaternion(),
+        elementary_abelian(5),
+        dihedral(10),
+    ] {
+        let (a, b) = (
+            conjugacy_classes(&g, &options()).unwrap(),
+            conjugacy_classes(&g, &random).unwrap(),
+        );
+        let key = |c: &caylex_search::ConjugacyClass| (c.element_order.clone(), c.size.clone());
+        let mut ka: Vec<_> = a.iter().map(key).collect();
+        let mut kb: Vec<_> = b.iter().map(key).collect();
+        ka.sort();
+        kb.sort();
+        assert_eq!(ka, kb);
+    }
 }
