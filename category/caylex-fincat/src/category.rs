@@ -137,16 +137,16 @@ impl Shape {
         }
         let mut row = Vec::with_capacity(m);
         let mut pairs = 0usize;
-        for f in 0..m {
+        for &b in &self.cod {
             row.push(pairs);
-            let b = self.cod[f] as usize;
+            let b = b as usize;
             pairs = pairs
                 .checked_add(starts[b + 1] - starts[b])
                 .ok_or(Error::TooLarge(usize::MAX))?;
         }
         let mut table = Vec::with_capacity(pairs);
-        for f in 0..m {
-            let b = self.cod[f] as usize;
+        for (f, &b) in self.cod.iter().enumerate() {
+            let b = b as usize;
             for &g in &lists[starts[b]..starts[b + 1]] {
                 let h = compose(f as u32, g)?;
                 if h as usize >= m {
