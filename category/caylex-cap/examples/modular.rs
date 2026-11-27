@@ -13,7 +13,11 @@ fn show(k: &Cyclotomic, x: &CyclotomicNumber) -> String {
         Some((a, b)) => format!("e^(2πi·{a}/{b})"),
         None => {
             let (re, im) = k.to_complex(x);
-            if im.abs() < 1e-12 { format!("{re:.4}") } else { format!("{re:.4}{im:+.4}i") }
+            if im.abs() < 1e-12 {
+                format!("{re:.4}")
+            } else {
+                format!("{re:.4}{im:+.4}i")
+            }
         }
     }
 }
@@ -33,7 +37,8 @@ fn time<T>(label: &str, mut f: impl FnMut() -> T) -> T {
 
 fn report(name: &str, c: &FusionCategory<Cyclotomic>) {
     let k = c.field();
-    let list = |v: Vec<CyclotomicNumber>| v.iter().map(|x| show(k, x)).collect::<Vec<_>>().join(", ");
+    let list =
+        |v: Vec<CyclotomicNumber>| v.iter().map(|x| show(k, x)).collect::<Vec<_>>().join(", ");
     println!("{name} (rank {}, over Q(ζ_{}))", c.rank(), k.order());
     println!("  dimensions   {}", list(c.dimensions().unwrap()));
     println!("  twists       {}", list(c.twists().unwrap()));
@@ -57,19 +62,32 @@ fn main() {
         report(name, c);
     }
     println!("times:");
-    time("Fibonacci: construct (pentagon, hexagons, pivotal)", || examples::fibonacci().unwrap());
+    time("Fibonacci: construct (pentagon, hexagons, pivotal)", || {
+        examples::fibonacci().unwrap()
+    });
     time("Ising: construct", || examples::ising().unwrap());
-    let ff = time("Fib ⊠ Fib: construct (rank 4)", || fib.deligne_product(&fib).unwrap());
-    let ii = time("Ising ⊠ Ising: construct (rank 9)", || ising.deligne_product(&ising).unwrap());
+    let ff = time("Fib ⊠ Fib: construct (rank 4)", || {
+        fib.deligne_product(&fib).unwrap()
+    });
+    let ii = time("Ising ⊠ Ising: construct (rank 9)", || {
+        ising.deligne_product(&ising).unwrap()
+    });
     time("Ising: modular data", || ising.modular_data().unwrap());
-    time("Ising: modular relations", || ising.check_modular_relations().unwrap());
-    time("Fib ⊠ Fib: modular relations", || ff.check_modular_relations().unwrap());
-    time("Ising ⊠ Ising: S-matrix (by traces)", || ii.s_matrix().unwrap());
+    time("Ising: modular relations", || {
+        ising.check_modular_relations().unwrap()
+    });
+    time("Fib ⊠ Fib: modular relations", || {
+        ff.check_modular_relations().unwrap()
+    });
+    time("Ising ⊠ Ising: S-matrix (by traces)", || {
+        ii.s_matrix().unwrap()
+    });
     let x = vec![1, 1];
     let xx = fib.tensor_product_on_objects(&x, &x).unwrap();
-    time("Fibonacci: α on (1+τ)^⊗2, (1+τ)^⊗2, (1+τ)^⊗2", || {
-        fib.associator_left_to_right(&xx, &xx, &xx).unwrap()
-    });
+    time(
+        "Fibonacci: α on (1+τ)^⊗2, (1+τ)^⊗2, (1+τ)^⊗2",
+        || fib.associator_left_to_right(&xx, &xx, &xx).unwrap(),
+    );
     time("Fibonacci: monoidal coherence on {1+τ, 2·1+3τ}", || {
         check::monoidal_coherence(&fib, &[x.clone(), xx.clone()]).unwrap()
     });
@@ -78,15 +96,23 @@ fn main() {
     time("toric code / F_3: monoidal axioms by listing", || {
         check::monoidal_axioms(&toric, &objects, 1 << 16).unwrap()
     });
-    let r = FinRel.relation_from_fn(400, 400, |x, y| (x * 7 + y * 3) % 11 == 0).unwrap();
-    time("FinRel: composite of two relations 400 → 400", || FinRel.pre_compose(&r, &r).unwrap());
-    let s = FinRel.relation_from_fn(40, 40, |x, y| (x + y) % 5 == 0).unwrap();
+    let r = FinRel
+        .relation_from_fn(400, 400, |x, y| (x * 7 + y * 3) % 11 == 0)
+        .unwrap();
+    time("FinRel: composite of two relations 400 → 400", || {
+        FinRel.pre_compose(&r, &r).unwrap()
+    });
+    let s = FinRel
+        .relation_from_fn(40, 40, |x, y| (x + y) % 5 == 0)
+        .unwrap();
     time("FinRel: tensor of two relations 40 → 40", || {
         FinRel.tensor_product_on_morphisms(&s, &s).unwrap()
     });
     let k = Cyclotomic::new(16).unwrap();
     let a = k.from_powers(&[1, 2, 0, -1, 3, 0, 1, 1], 3).unwrap();
     time("Q(ζ_16): 1000 inverses", || {
-        (0..1000).map(|_| k.invert(&a).unwrap()).count()
+        for _ in 0..1000 {
+            std::hint::black_box(k.invert(&a).unwrap());
+        }
     });
 }

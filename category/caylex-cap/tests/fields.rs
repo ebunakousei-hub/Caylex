@@ -4,13 +4,18 @@
 //! Galois action and conjugation are field automorphisms, roots of unity
 //! are recognized, embeddings and reductions modulo primes are ring
 //! homomorphisms, and dense matrices over a field invert.
-use caylex_cap::{Cyclotomic, CyclotomicNumber, DenseMatrix, Error, Field, FiniteField, PrimeField};
+use caylex_cap::{
+    Cyclotomic, CyclotomicNumber, DenseMatrix, Error, Field, FiniteField, PrimeField,
+};
 
 /// A deterministic sequence of small integers.
 struct Lcg(u64);
 impl Lcg {
     fn next(&mut self, m: i64) -> i64 {
-        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        self.0 = self
+            .0
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         ((self.0 >> 33) % (2 * m as u64 + 1)) as i64 - m
     }
 }
@@ -28,7 +33,18 @@ fn close(a: (f64, f64), b: (f64, f64)) -> bool {
 #[test]
 fn cyclotomic_polynomials() {
     // `deg Φ_n = φ(n)`, and known polynomials.
-    for (n, phi) in [(1, 1), (2, 1), (3, 2), (4, 2), (5, 4), (6, 2), (8, 4), (12, 4), (16, 8), (105, 48)] {
+    for (n, phi) in [
+        (1, 1),
+        (2, 1),
+        (3, 2),
+        (4, 2),
+        (5, 4),
+        (6, 2),
+        (8, 4),
+        (12, 4),
+        (16, 8),
+        (105, 48),
+    ] {
         assert_eq!(Cyclotomic::new(n).unwrap().degree(), phi, "n = {n}");
     }
     assert_eq!(Cyclotomic::new(6).unwrap().modulus(), &[1, -1, 1]);
@@ -54,7 +70,10 @@ fn arithmetic_agrees_with_complex_numbers() {
             let sum = k.to_complex(&k.plus(&a, &b).unwrap());
             assert!(close(sum, (za.0 + zb.0, za.1 + zb.1)));
             let product = k.to_complex(&k.times(&a, &b).unwrap());
-            assert!(close(product, (za.0 * zb.0 - za.1 * zb.1, za.0 * zb.1 + za.1 * zb.0)));
+            assert!(close(
+                product,
+                (za.0 * zb.0 - za.1 * zb.1, za.0 * zb.1 + za.1 * zb.0)
+            ));
             if !k.is_zero(&a) {
                 let inv = k.invert(&a).unwrap();
                 assert!(k.is_one(&k.times(&a, &inv).unwrap()));
@@ -62,7 +81,9 @@ fn arithmetic_agrees_with_complex_numbers() {
             let conj = k.to_complex(&k.conjugate(&a).unwrap());
             assert!(close(conj, (za.0, -za.1)));
             // `σ_k` is multiplicative.
-            let s = k.galois(&k.times(&a, &b).unwrap(), 2 * i64::from(n) - 1).unwrap();
+            let s = k
+                .galois(&k.times(&a, &b).unwrap(), 2 * i64::from(n) - 1)
+                .unwrap();
             let t = k
                 .times(&k.galois(&a, -1).unwrap(), &k.galois(&b, -1).unwrap())
                 .unwrap();
@@ -88,12 +109,17 @@ fn roots_of_unity_and_embeddings() {
     // `√2 = ζ_8 + ζ_8⁻¹` squares to 2, in Q(ζ_8) and after embedding into
     // Q(ζ_16).
     let k8 = Cyclotomic::new(8).unwrap();
-    let sqrt2 = k8.plus(&k8.zeta(1).unwrap(), &k8.zeta(-1).unwrap()).unwrap();
+    let sqrt2 = k8
+        .plus(&k8.zeta(1).unwrap(), &k8.zeta(-1).unwrap())
+        .unwrap();
     assert_eq!(k8.times(&sqrt2, &sqrt2).unwrap(), k8.integer(2));
     let up = k8.embed(&sqrt2, &k).unwrap();
     assert_eq!(k.times(&up, &up).unwrap(), k.integer(2));
     assert!(k.is_real(&up).unwrap());
-    assert!(matches!(k8.embed(&sqrt2, &Cyclotomic::new(12).unwrap()), Err(Error::NotWellDefined(_))));
+    assert!(matches!(
+        k8.embed(&sqrt2, &Cyclotomic::new(12).unwrap()),
+        Err(Error::NotWellDefined(_))
+    ));
 }
 
 /// `ζ_16 ↦ 3` over `F_17` (3 has order 16) is a ring homomorphism.
@@ -107,15 +133,27 @@ fn reductions_are_homomorphisms() {
     for _ in 0..50 {
         let (a, b) = (random(&k, &mut rng), random(&k, &mut rng));
         let (ra, rb) = (red.apply(&a).unwrap(), red.apply(&b).unwrap());
-        assert_eq!(red.apply(&k.plus(&a, &b).unwrap()).unwrap(), f.plus(&ra, &rb).unwrap());
-        assert_eq!(red.apply(&k.times(&a, &b).unwrap()).unwrap(), f.times(&ra, &rb).unwrap());
+        assert_eq!(
+            red.apply(&k.plus(&a, &b).unwrap()).unwrap(),
+            f.plus(&ra, &rb).unwrap()
+        );
+        assert_eq!(
+            red.apply(&k.times(&a, &b).unwrap()).unwrap(),
+            f.times(&ra, &rb).unwrap()
+        );
     }
     // 9 = 3² has order 8, not 16; 2 has order 8 mod 17 too.
     assert!(matches!(k.reduction(f, 9), Err(Error::NotWellDefined(_))));
-    assert!(matches!(k.reduction(f, 5), Ok(_)));
-    assert!(matches!(k.reduction(PrimeField::new(13).unwrap(), 2), Err(Error::NotWellDefined(_))));
+    assert!(k.reduction(f, 5).is_ok());
+    assert!(matches!(
+        k.reduction(PrimeField::new(13).unwrap(), 2),
+        Err(Error::NotWellDefined(_))
+    ));
     // `1/17` has no image mod 17.
-    assert_eq!(red.apply(&k.rational(1, 17).unwrap()), Err(Error::NotInvertible));
+    assert_eq!(
+        red.apply(&k.rational(1, 17).unwrap()),
+        Err(Error::NotInvertible)
+    );
 }
 
 #[test]
@@ -126,7 +164,10 @@ fn prime_fields_and_dense_matrices() {
     assert_eq!(f.invert(&0), Err(Error::NotInvertible));
     let a = DenseMatrix::new(3, 3, vec![2, 1, 0, 0, 3, 1, 1, 0, 4]).unwrap();
     let inv = a.inverse(&f).unwrap();
-    assert_eq!(a.product(&f, &inv).unwrap(), DenseMatrix::identity(&f, 3).unwrap());
+    assert_eq!(
+        a.product(&f, &inv).unwrap(),
+        DenseMatrix::identity(&f, 3).unwrap()
+    );
     let singular = DenseMatrix::new(2, 2, vec![1, 2, 2, 4]).unwrap();
     assert_eq!(singular.inverse(&f), Err(Error::NotInvertible));
     assert_eq!(singular.rank(&f).unwrap(), 1);
@@ -135,9 +176,19 @@ fn prime_fields_and_dense_matrices() {
     let z = |j| k.zeta(j).unwrap();
     let fourier = DenseMatrix::new(3, 3, (0..9).map(|t| z((t / 3) * (t % 3))).collect()).unwrap();
     let inv = fourier.inverse(&k).unwrap();
-    assert_eq!(fourier.product(&k, &inv).unwrap(), DenseMatrix::identity(&k, 3).unwrap());
+    assert_eq!(
+        fourier.product(&k, &inv).unwrap(),
+        DenseMatrix::identity(&k, 3).unwrap()
+    );
     // Its inverse is a third of its adjoint.
-    assert_eq!(inv, fourier.adjoint(&k).unwrap().scale(&k, &k.rational(1, 3).unwrap()).unwrap());
+    assert_eq!(
+        inv,
+        fourier
+            .adjoint(&k)
+            .unwrap()
+            .scale(&k, &k.rational(1, 3).unwrap())
+            .unwrap()
+    );
 }
 
 #[test]
