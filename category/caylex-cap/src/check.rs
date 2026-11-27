@@ -30,11 +30,13 @@
 //! hashed. Two families are equal iff their positions are, since equality
 //! of morphisms is an equivalence relation; a composite missing from the
 //! listed hom-set is reported, as the listing is then incomplete.
+use crate::additive::{HasCokernels, HasDirectSums, HasKernels, PreAdditive};
 use crate::category::{Category, FiniteHomSets, Opposite};
 use crate::error::{Error, Result};
+use crate::functor::{DomainOf, Functor, NaturalTransformation, ObjectOf, OppositeFunctor};
 use crate::limits::{
-    ConeOf, HasCoequalizers, HasCoproducts, HasDirectProducts, HasEqualizers, HasFiberProducts,
-    HasInitialObject, HasPushouts, HasTerminalObject,
+    Cone, ConeOf, HasCoequalizers, HasCoproducts, HasDirectProducts, HasEqualizers,
+    HasFiberProducts, HasInitialObject, HasPushouts, HasTerminalObject,
 };
 use crate::search::{ConeCondition, Families, same_family};
 use std::collections::HashSet;
@@ -61,6 +63,61 @@ pub fn universal_cone<C: FiniteHomSets>(
     tests: &[C::Object],
     limit: usize,
 ) -> Result<()> {
+    verify_cone(c, cone, ends, is_cone, Some(universal), tests, limit)?.map_err(fails)
+}
+
+/// Whether `cone`, a cone for `condition`, is a limit against every
+/// object of `tests`: whether steps 2 and 3 of the module documentation
+/// hold (uniqueness and existence; they need no universal morphism).
+/// [`Error::UniversalPropertyFails`] if `cone` is not a cone or step 1
+/// fails.
+///
+/// This is what a functor must do to a limit cone to preserve it (see
+/// [`preserves_limit`]). `false` is conclusive: the cone is not a limit.
+/// `true` is, in general, only the necessary condition for the objects of
+/// `tests`; it is sufficient when a limit `L` exists and the test objects
+/// detect isomorphisms (`Hom(T, k)` bijective for every test `T` implies
+/// `k` invertible). For the comparison `k: P → L`, `Φ_T` is `Hom(T, k)`
+/// followed by the bijection `Φ_T` of `L`, so it is a bijection for every
+/// test `T` iff `Hom(T, k)` is. Families that detect isomorphisms: for
+/// limits, `{1}` in finite sets, `{F_p}` in matrices and the representables
+/// in `C`-sets (Yoneda); for colimits, checked in the opposite category,
+/// `{2}` in finite sets (`Hom(−, 2)`, the subsets) and `{F_p}` in matrices
+/// (the dual space). The representables need not detect isomorphisms of
+/// the opposite of the `C`-sets; there colimits are checked pointwise.
+pub fn limit_cone<C: FiniteHomSets>(
+    c: &C,
+    cone: &ConeOf<C>,
+    condition: &ConeCondition<C::Object, C::Morphism>,
+    tests: &[C::Object],
+    limit: usize,
+) -> Result<bool> {
+    let verdict = verify_cone(
+        c,
+        cone,
+        condition.ends(),
+        &|family| condition.is_cone(c, family),
+        None,
+        tests,
+        limit,
+    )?;
+    Ok(verdict.is_ok())
+}
+
+/// Whether a cone is a limit: `Err(what)` names the step that fails, 2 or
+/// 3, the answer "not a limit"; any other failure is an [`Error`].
+type Verdict = std::result::Result<(), &'static str>;
+
+/// Steps 1 to 3, and 4 and 5 when `universal` is given.
+fn verify_cone<C: FiniteHomSets>(
+    c: &C,
+    cone: &ConeOf<C>,
+    ends: &[C::Object],
+    is_cone: &dyn Fn(&[C::Morphism]) -> bool,
+    universal: Option<&Universal<'_, C>>,
+    tests: &[C::Object],
+    limit: usize,
+) -> Result<Verdict> {
     if !c.is_well_defined_object(&cone.vertex)
         || !cone.legs.iter().all(|l| c.is_well_defined_morphism(l))
     {
@@ -103,7 +160,7 @@ pub fn universal_cone<C: FiniteHomSets>(
         }
         // 2. Uniqueness.
         if !pairwise_distinct(c, &images, &homs)? {
-            return Err(fails(
+            return Ok(Err(
                 "uniqueness: two morphisms from a test object to the vertex give the same cone",
             ));
         }
@@ -112,11 +169,14 @@ pub fn universal_cone<C: FiniteHomSets>(
         let lists = || homs.iter().map(Vec::as_slice).collect::<Vec<_>>();
         let flags: Vec<bool> = Families::new(lists()).map(|f| is_cone(&f)).collect();
         if flags.iter().filter(|&&f| f).count() != into_vertex.len() {
-            return Err(fails(
+            return Ok(Err(
                 "existence: a test object has more cones than morphisms to the vertex",
             ));
         }
         // 4 and 5. The universal morphisms.
+        let Some(universal) = universal else {
+            continue;
+        };
         for (family, cone_flag) in Families::new(lists()).zip(flags) {
             if !cone_flag {
                 if universal(t, &family).is_ok() {
@@ -150,7 +210,7 @@ pub fn universal_cone<C: FiniteHomSets>(
             }
         }
     }
-    Ok(())
+    Ok(Ok(()))
 }
 
 fn fails(what: &'static str) -> Error {
@@ -412,4 +472,498 @@ pub fn category_axioms<C: FiniteHomSets>(c: &C, objects: &[C::Object], limit: us
         }
     }
     Ok(())
+}
+
+/// The functor axioms on the given objects, over every morphism among
+/// them: `F a` is well defined; `F f: F a → F b` is well defined for each
+/// `f: a → b`; `F(id_a) = id_{F a}`; and `F(f ; g) = F f ; F g` for every
+/// composable pair (each `F f` computed once).
+pub fn functor_axioms<F: Functor>(
+    functor: &F,
+    objects: &[ObjectOf<F::Source>],
+    limit: usize,
+) -> Result<()>
+where
+    F::Source: FiniteHomSets,
+{
+    let (c, d) = (functor.source_category(), functor.range_category());
+    let images: Vec<ObjectOf<F::Range>> = objects
+        .iter()
+        .map(|a| functor.apply_object(a))
+        .collect::<Result<_>>()?;
+    if !images.iter().all(|x| d.is_well_defined_object(x)) {
+        return Err(Error::AxiomFails("F a is not a well-defined object"));
+    }
+    for (a, fa) in objects.iter().zip(&images) {
+        let id = functor.apply_morphism(&c.identity_morphism(a))?;
+        if !d.is_equal_for_morphisms(&id, &d.identity_morphism(fa)) {
+            return Err(Error::AxiomFails("F(id_a) ≠ id_{F a}"));
+        }
+    }
+    // `hom[i][j]`: the morphisms `objects[i] → objects[j]` with their images.
+    let mut hom = Vec::with_capacity(objects.len());
+    for (a, fa) in objects.iter().zip(&images) {
+        let mut row = Vec::with_capacity(objects.len());
+        for (b, fb) in objects.iter().zip(&images) {
+            let mut pairs = Vec::new();
+            for f in c.morphisms(a, b, limit)? {
+                let image = functor.apply_morphism(&f)?;
+                if !d.is_well_defined_morphism(&image)
+                    || d.source(&image) != *fa
+                    || d.range(&image) != *fb
+                {
+                    return Err(Error::AxiomFails(
+                        "F f is not a well-defined morphism from F a to F b",
+                    ));
+                }
+                pairs.push((f, image));
+            }
+            row.push(pairs);
+        }
+        hom.push(row);
+    }
+    let n = objects.len();
+    for i in 0..n {
+        for j in 0..n {
+            for k in 0..n {
+                for (f, ff) in &hom[i][j] {
+                    for (g, fg) in &hom[j][k] {
+                        let left = functor.apply_morphism(&c.pre_compose(f, g)?)?;
+                        if !d.is_equal_for_morphisms(&left, &d.pre_compose(ff, fg)?) {
+                            return Err(Error::AxiomFails("F(f ; g) ≠ F f ; F g"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Naturality of `η: F ⇒ G` on the given objects: each component `η_a:
+/// F a → G a` is well defined, and `F f ; η_b = η_a ; G f` for every
+/// listed `f: a → b`.
+pub fn naturality<N: NaturalTransformation>(
+    eta: &N,
+    objects: &[ObjectOf<DomainOf<N>>],
+    limit: usize,
+) -> Result<()>
+where
+    DomainOf<N>: FiniteHomSets,
+{
+    let (f, g) = (eta.source_functor(), eta.range_functor());
+    let (c, d) = (f.source_category(), f.range_category());
+    let mut components = Vec::with_capacity(objects.len());
+    for a in objects {
+        let component = eta.component(a)?;
+        if !d.is_well_defined_morphism(&component)
+            || d.source(&component) != f.apply_object(a)?
+            || d.range(&component) != g.apply_object(a)?
+        {
+            return Err(Error::AxiomFails(
+                "a component η_a is not a well-defined morphism from F a to G a",
+            ));
+        }
+        components.push(component);
+    }
+    for (a, eta_a) in objects.iter().zip(&components) {
+        for (b, eta_b) in objects.iter().zip(&components) {
+            for m in c.morphisms(a, b, limit)? {
+                let left = d.pre_compose(&f.apply_morphism(&m)?, eta_b)?;
+                let right = d.pre_compose(eta_a, &g.apply_morphism(&m)?)?;
+                if !d.is_equal_for_morphisms(&left, &right) {
+                    return Err(Error::AxiomFails("naturality: F f ; η_b ≠ η_a ; G f"));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether `functor` takes `cone`, a cone for `condition` in its source,
+/// to a limit of the image diagram: the cone `(F P, F λ_i)` for the
+/// condition with ends `F D_i` and equations `F f`, checked by
+/// [`limit_cone`] against `tests`. If `cone` is a limit, this says whether
+/// `F` preserves it (with the caveat of [`limit_cone`] on the test
+/// objects). [`Error::NotACone`] if `cone` is not a cone, and
+/// [`Error::AxiomFails`] if its image is not one, which no functor does.
+pub fn preserves_limit<F: Functor>(
+    functor: &F,
+    cone: &ConeOf<F::Source>,
+    condition: &ConeCondition<ObjectOf<F::Source>, <F::Source as Category>::Morphism>,
+    tests: &[ObjectOf<F::Range>],
+    limit: usize,
+) -> Result<bool>
+where
+    F::Range: FiniteHomSets,
+{
+    let (c, d) = (functor.source_category(), functor.range_category());
+    if !condition.is_cone(c, &cone.legs) {
+        return Err(Error::NotACone);
+    }
+    let broken = || Error::AxiomFails("a functor takes a cone to a family that is not a cone");
+    let ends = condition
+        .ends()
+        .iter()
+        .map(|e| functor.apply_object(e))
+        .collect::<Result<Vec<_>>>()?;
+    let equal = condition
+        .equal()
+        .iter()
+        .map(|(i, f)| Ok((*i, functor.apply_morphism(f)?)))
+        .collect::<Result<Vec<_>>>()?;
+    let image_condition = ConeCondition::new(d, ends, equal).map_err(|_| broken())?;
+    let image = Cone {
+        vertex: functor.apply_object(&cone.vertex)?,
+        legs: cone
+            .legs
+            .iter()
+            .map(|l| functor.apply_morphism(l))
+            .collect::<Result<Vec<_>>>()?,
+    };
+    if image
+        .legs
+        .iter()
+        .zip(image_condition.ends())
+        .any(|(l, e)| d.source(l) != image.vertex || d.range(l) != *e)
+        || !image_condition.is_cone(d, &image.legs)
+    {
+        return Err(broken());
+    }
+    limit_cone(d, &image, &image_condition, tests, limit)
+}
+
+/// Whether `functor` takes `cocone` to a colimit: [`preserves_limit`] for
+/// the opposite functor, `condition` being the cocone condition (a
+/// [`ConeCondition`] of the opposite of the source category).
+pub fn preserves_colimit<F: Functor>(
+    functor: &F,
+    cocone: &ConeOf<F::Source>,
+    condition: &ConeCondition<ObjectOf<F::Source>, <F::Source as Category>::Morphism>,
+    tests: &[ObjectOf<F::Range>],
+    limit: usize,
+) -> Result<bool>
+where
+    F::Source: Clone,
+    F::Range: FiniteHomSets + Clone,
+{
+    preserves_limit(
+        &OppositeFunctor::new(functor),
+        cocone,
+        condition,
+        tests,
+        limit,
+    )
+}
+
+/// Whether `functor` takes the terminal object to a terminal object.
+pub fn preserves_terminal_object<F: Functor>(
+    functor: &F,
+    tests: &[ObjectOf<F::Range>],
+    limit: usize,
+) -> Result<bool>
+where
+    F::Source: HasTerminalObject,
+    F::Range: FiniteHomSets,
+{
+    let cone = Cone {
+        vertex: functor.source_category().terminal_object()?,
+        legs: Vec::new(),
+    };
+    preserves_limit(functor, &cone, &ConeCondition::terminal(), tests, limit)
+}
+
+/// Whether `functor` takes the product of `factors` to a product.
+pub fn preserves_direct_product<F: Functor>(
+    functor: &F,
+    factors: &[ObjectOf<F::Source>],
+    tests: &[ObjectOf<F::Range>],
+    limit: usize,
+) -> Result<bool>
+where
+    F::Source: HasDirectProducts,
+    F::Range: FiniteHomSets,
+{
+    let cone = functor.source_category().direct_product(factors)?;
+    preserves_limit(
+        functor,
+        &cone,
+        &ConeCondition::product(factors),
+        tests,
+        limit,
+    )
+}
+
+/// Whether `functor` takes the equalizer of `morphisms` to an equalizer.
+pub fn preserves_equalizer<F: Functor>(
+    functor: &F,
+    morphisms: &[<F::Source as Category>::Morphism],
+    tests: &[ObjectOf<F::Range>],
+    limit: usize,
+) -> Result<bool>
+where
+    F::Source: HasEqualizers,
+    F::Range: FiniteHomSets,
+{
+    let c = functor.source_category();
+    let cone = c.equalizer(morphisms)?;
+    let condition = ConeCondition::equalizer(c, morphisms)?;
+    preserves_limit(functor, &cone, &condition, tests, limit)
+}
+
+/// Whether `functor` takes the fiber product of `diagram` to one.
+pub fn preserves_fiber_product<F: Functor>(
+    functor: &F,
+    diagram: &[<F::Source as Category>::Morphism],
+    tests: &[ObjectOf<F::Range>],
+    limit: usize,
+) -> Result<bool>
+where
+    F::Source: HasFiberProducts,
+    F::Range: FiniteHomSets,
+{
+    let c = functor.source_category();
+    let cone = c.fiber_product(diagram)?;
+    let condition = ConeCondition::fiber_product(c, diagram)?;
+    preserves_limit(functor, &cone, &condition, tests, limit)
+}
+
+/// Whether `functor` takes the initial object to an initial object.
+pub fn preserves_initial_object<F: Functor>(
+    functor: &F,
+    tests: &[ObjectOf<F::Range>],
+    limit: usize,
+) -> Result<bool>
+where
+    F::Source: HasInitialObject + Clone,
+    F::Range: FiniteHomSets + Clone,
+{
+    preserves_terminal_object(&OppositeFunctor::new(functor), tests, limit)
+}
+
+/// Whether `functor` takes the coproduct of `cofactors` to a coproduct.
+pub fn preserves_coproduct<F: Functor>(
+    functor: &F,
+    cofactors: &[ObjectOf<F::Source>],
+    tests: &[ObjectOf<F::Range>],
+    limit: usize,
+) -> Result<bool>
+where
+    F::Source: HasCoproducts + Clone,
+    F::Range: FiniteHomSets + Clone,
+{
+    preserves_direct_product(&OppositeFunctor::new(functor), cofactors, tests, limit)
+}
+
+/// Whether `functor` takes the coequalizer of `morphisms` to one.
+pub fn preserves_coequalizer<F: Functor>(
+    functor: &F,
+    morphisms: &[<F::Source as Category>::Morphism],
+    tests: &[ObjectOf<F::Range>],
+    limit: usize,
+) -> Result<bool>
+where
+    F::Source: HasCoequalizers + Clone,
+    F::Range: FiniteHomSets + Clone,
+{
+    preserves_equalizer(&OppositeFunctor::new(functor), morphisms, tests, limit)
+}
+
+/// Whether `functor` takes the pushout of `diagram` to a pushout.
+pub fn preserves_pushout<F: Functor>(
+    functor: &F,
+    diagram: &[<F::Source as Category>::Morphism],
+    tests: &[ObjectOf<F::Range>],
+    limit: usize,
+) -> Result<bool>
+where
+    F::Source: HasPushouts + Clone,
+    F::Range: FiniteHomSets + Clone,
+{
+    preserves_fiber_product(&OppositeFunctor::new(functor), diagram, tests, limit)
+}
+
+/// The axioms of a preadditive category on the given objects: each
+/// `Hom(a, b)` is an abelian group (`0` well defined, neutral, `f + (−f) =
+/// 0`, commutative, associative over every triple, with `f − g = f +
+/// (−g)` and `is_zero` telling `0`), and composition is bilinear, `(f +
+/// f') ; g = f ; g + f' ; g` and `f ; (g + g') = f ; g + f ; g'`.
+pub fn preadditive_axioms<C: FiniteHomSets + PreAdditive>(
+    c: &C,
+    objects: &[C::Object],
+    limit: usize,
+) -> Result<()> {
+    let axiom = Error::AxiomFails;
+    let mut hom = Vec::with_capacity(objects.len());
+    for a in objects {
+        let mut row = Vec::with_capacity(objects.len());
+        for b in objects {
+            let fs = c.morphisms(a, b, limit)?;
+            let zero = c.zero_morphism(a, b)?;
+            if !c.is_well_defined_morphism(&zero) || c.source(&zero) != *a || c.range(&zero) != *b {
+                return Err(axiom("0 is not a well-defined morphism a → b"));
+            }
+            for f in &fs {
+                let minus = c.additive_inverse_for_morphisms(f)?;
+                if !c.is_well_defined_morphism(&minus) || !c.is_parallel(&minus, f) {
+                    return Err(axiom("−f is not a well-defined morphism parallel to f"));
+                }
+                if !c.is_equal_for_morphisms(&c.addition_for_morphisms(f, &zero)?, f) {
+                    return Err(axiom("f + 0 ≠ f"));
+                }
+                if !c.is_equal_for_morphisms(&c.addition_for_morphisms(f, &minus)?, &zero) {
+                    return Err(axiom("f + (−f) ≠ 0"));
+                }
+                if c.is_zero_for_morphisms(f)? != c.is_equal_for_morphisms(f, &zero) {
+                    return Err(axiom("is_zero does not tell 0"));
+                }
+                for g in &fs {
+                    let sum = c.addition_for_morphisms(f, g)?;
+                    if !c.is_well_defined_morphism(&sum) || !c.is_parallel(&sum, f) {
+                        return Err(axiom("f + g is not a well-defined morphism parallel to f"));
+                    }
+                    if !c.is_equal_for_morphisms(&sum, &c.addition_for_morphisms(g, f)?) {
+                        return Err(axiom("f + g ≠ g + f"));
+                    }
+                    let minus_g = c.additive_inverse_for_morphisms(g)?;
+                    if !c.is_equal_for_morphisms(
+                        &c.subtraction_for_morphisms(f, g)?,
+                        &c.addition_for_morphisms(f, &minus_g)?,
+                    ) {
+                        return Err(axiom("f − g ≠ f + (−g)"));
+                    }
+                    for h in &fs {
+                        let left = c.addition_for_morphisms(&sum, h)?;
+                        let right =
+                            c.addition_for_morphisms(f, &c.addition_for_morphisms(g, h)?)?;
+                        if !c.is_equal_for_morphisms(&left, &right) {
+                            return Err(axiom("(f + g) + h ≠ f + (g + h)"));
+                        }
+                    }
+                }
+            }
+            row.push(fs);
+        }
+        hom.push(row);
+    }
+    let n = objects.len();
+    for i in 0..n {
+        for j in 0..n {
+            for k in 0..n {
+                let (fs, gs) = (&hom[i][j], &hom[j][k]);
+                for f in fs {
+                    for g in gs {
+                        let fg = c.pre_compose(f, g)?;
+                        for f2 in fs {
+                            let left = c.pre_compose(&c.addition_for_morphisms(f, f2)?, g)?;
+                            let right = c.addition_for_morphisms(&fg, &c.pre_compose(f2, g)?)?;
+                            if !c.is_equal_for_morphisms(&left, &right) {
+                                return Err(axiom("(f + f') ; g ≠ f ; g + f' ; g"));
+                            }
+                        }
+                        for g2 in gs {
+                            let left = c.pre_compose(f, &c.addition_for_morphisms(g, g2)?)?;
+                            let right = c.addition_for_morphisms(&fg, &c.pre_compose(f, g2)?)?;
+                            if !c.is_equal_for_morphisms(&left, &right) {
+                                return Err(axiom("f ; (g + g') ≠ f ; g + f ; g'"));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A direct sum by definition: the biproduct equations `ι_i ; π_j = δ_ij`
+/// (identity or zero) and `Σ_i π_i ; ι_i = id`, the universal property of
+/// the projections as a product, and that of the injections as a
+/// coproduct (a product in the opposite category).
+pub fn direct_sum<C: FiniteHomSets + HasDirectSums + Clone>(
+    c: &C,
+    summands: &[C::Object],
+    tests: &[C::Object],
+    limit: usize,
+) -> Result<()> {
+    let sum = c.direct_sum(summands)?;
+    if sum.projections.len() != summands.len() || sum.injections.len() != summands.len() {
+        return Err(fails(
+            "a direct sum has not one projection and one injection per summand",
+        ));
+    }
+    for (i, (a, inj)) in summands.iter().zip(&sum.injections).enumerate() {
+        for (j, (b, proj)) in summands.iter().zip(&sum.projections).enumerate() {
+            let expected = if i == j {
+                c.identity_morphism(a)
+            } else {
+                c.zero_morphism(a, b)?
+            };
+            if !c.is_equal_for_morphisms(&c.pre_compose(inj, proj)?, &expected) {
+                return Err(fails("biproduct: ι_i ; π_j ≠ δ_ij"));
+            }
+        }
+    }
+    let mut total = c.zero_morphism(&sum.vertex, &sum.vertex)?;
+    for (proj, inj) in sum.projections.iter().zip(&sum.injections) {
+        total = c.addition_for_morphisms(&total, &c.pre_compose(proj, inj)?)?;
+    }
+    if !c.is_equal_for_morphisms(&total, &c.identity_morphism(&sum.vertex)) {
+        return Err(fails("biproduct: Σ π_i ; ι_i ≠ id"));
+    }
+    let projections = Cone {
+        vertex: sum.vertex.clone(),
+        legs: sum.projections.clone(),
+    };
+    limit_for(
+        c,
+        &projections,
+        &ConeCondition::product(summands),
+        &|test, tau| c.universal_morphism_into_direct_sum(&sum, test, tau),
+        tests,
+        limit,
+    )?;
+    let injections = Cone {
+        vertex: sum.vertex.clone(),
+        legs: sum.injections.clone(),
+    };
+    limit_for(
+        &Opposite(c.clone()),
+        &injections,
+        &ConeCondition::product(summands),
+        &|test, tau| c.universal_morphism_from_direct_sum(&sum, test, tau),
+        tests,
+        limit,
+    )
+}
+
+/// The kernel of `f: A → B` as the equalizer of `f` and `0`, with the
+/// kernel lift as its universal morphism.
+pub fn kernel<C: FiniteHomSets + HasKernels>(
+    c: &C,
+    f: &C::Morphism,
+    tests: &[C::Object],
+    limit: usize,
+) -> Result<()> {
+    let cone = c.kernel(f)?;
+    let zero = c.zero_morphism(&c.source(f), &c.range(f))?;
+    let condition = ConeCondition::equalizer(c, &[f.clone(), zero])?;
+    limit_for(
+        c,
+        &cone,
+        &condition,
+        &|_, tau| c.kernel_lift(f, &cone, &tau[0]),
+        tests,
+        limit,
+    )
+}
+
+/// The cokernel, as a kernel in the opposite category.
+pub fn cokernel<C: FiniteHomSets + HasCokernels + Clone>(
+    c: &C,
+    f: &C::Morphism,
+    tests: &[C::Object],
+    limit: usize,
+) -> Result<()> {
+    kernel(&Opposite(c.clone()), f, tests, limit)
 }
