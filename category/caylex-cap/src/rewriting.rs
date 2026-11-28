@@ -1,6 +1,8 @@
-//! Double-pushout rewriting of `C`-sets (Catlab's `AlgebraicRewriting`: a
-//! rule, the gluing conditions, the pushout complement, rewriting along a
-//! match, and the search for matches; from my knowledge of it).
+//! Rewriting of `C`-sets by double pushouts (DPO), sesqui-pushouts (SqPO)
+//! and single pushouts (SPO) (Catlab's `AlgebraicRewriting`: a rule, the
+//! gluing conditions, the pushout complement, the final pullback
+//! complement, rewriting along a match, and the search for matches; from
+//! my knowledge of it).
 //!
 //! **Rules.** A rule is a span `L ←l– K –r→ R` of `C`-sets with `l` a
 //! monomorphism: `L` is the pattern, `K` the part of it that is kept, `R`
@@ -58,7 +60,8 @@
 //!
 //! The match need not be monic: [`rewrite_match`] accepts any match that
 //! satisfies the gluing conditions (it may identify kept elements).
-//! [`matches()`] and [`rewrite`] look for monic matches only.
+//! [`matches()`] and [`rewrite`] look for monic matches only;
+//! [`matches_with`] and [`rewrite_with`] for any matches too (below).
 //!
 //! **Monic matches.** For a monic `m`, identification holds, and dangling
 //! holds if and only if `|G(f)⁻¹(m y)| = |L(f)⁻¹(y)|` for every deleted `y ∈
@@ -81,12 +84,92 @@
 //! their order are the same. Debug builds test the gluing conditions again
 //! on each match.
 //!
+//! **Any matches.** For a match `m` that need not be monic, the gluing
+//! conditions hold if and only if identification holds and `|G(f)⁻¹(m y)|
+//! = |L(f)⁻¹(y)|` for every deleted `y ∈ L(d)` and generator `f: c → d`.
+//! Identification makes `m` injective on the deleted elements, with images
+//! that no other element of `L` takes. If dangling holds too and `g ∈
+//! G(f)⁻¹(m y)`, then `g ∉ D` (else `m y = G(f) g ∈ D`), so `g = m x` with
+//! `x` deleted, and `m(L(f) x) = G(f)(m x) = m y`, where `m y` is taken by
+//! `y` only, so `L(f) x = y`: `G(f)⁻¹(m y) = m(L(f)⁻¹(y))`, of the size of
+//! `L(f)⁻¹(y)` (all deleted, as `l(K)` is closed; `m` is injective there).
+//! Conversely, if the sizes are equal and `g ∈ D(c)` had `G(f) g = m y`,
+//! then `m(L(f)⁻¹(y)) ⊆ G(f)⁻¹(m y)` are of equal size, so equal, and `g
+//! ∈ m(deleted)`, a contradiction. So [`matches_with`] searches with two
+//! conditions, each necessary: no other element takes the value of a
+//! deleted element (checked against the values taken so far, on each
+//! assignment), and the count condition on the value of each deleted
+//! element; together they are the gluing conditions.
+//!
 //! **Rewriting.** The result is the pushout `H` of `D ←k– K –r→ R`
 //! ([`crate::HasPushouts`] of `C`-sets), with the comatch `R → H`.
+//!
+//! **Sesqui-pushout rewriting** (SqPO, Corradini, Heindel, Hermann and
+//! König 2006, from my knowledge of it; [`final_pullback_complement`]). The
+//! left square is a *final* pullback complement of `l` and `m` instead of a
+//! pushout complement, and the right square a pushout. In a presheaf topos,
+//! pulling back along `m` has a right adjoint `Π_m` (on slices), and the
+//! final pullback complement of `l` and `m`, when it exists, is `Π_m(l)`
+//! with the counit as the pullback square (the adjunction `m* ⊣ Π_m` is the
+//! universal property of finality; Dyckhoff and Tholen). For a monic `l`,
+//! `Π_m(l)` is the subobject `D = ∀_m(K)`, the largest sub-`C`-set `S` of `G`
+//! with `m⁻¹(S) ⊆ l(K)`: `g ∈ D(c)` if and only if no `G(f)(g)` (`f` out of
+//! `c`) lies in `m(L ∖ l(K))`, which [`final_pullback_complement`] computes
+//! by removing the elements that reach a deleted image until none does. The
+//! square is a pullback if and only if `m⁻¹(D) = l(K)`. For `κ ∈ K`,
+//! `G(f)(m(l κ)) = m(l(K(f) κ))` with `l(K(f) κ)` kept, so `m(l κ) ∈ D`
+//! unless some kept element and some deleted element have one image: the
+//! counit is invertible exactly when the match has no conflict. If it has
+//! one, no final pullback complement exists: a final pullback complement
+//! `D'` would be a retract of `Π_m(l)` over `G` (by finality and the
+//! adjunction), so isomorphic to it (`Π_m(l) → G` is monic), and its square
+//! would be the counit's, which is not a pullback. So SqPO applies to the
+//! matches without a conflict; it deletes the dangling elements (those
+//! reaching a deleted image) instead of refusing the match. With the
+//! gluing conditions, `D` is the pushout complement (nothing dangles), and
+//! SqPO and DPO agree.
+//!
+//! **Single-pushout rewriting** (SPO, Löwe 1993, from my knowledge of it).
+//! The rule is the partial map `p: L ⇀ R` with domain `l(K)` (as `r` on
+//! it), the match `m: L → G` is total, and the result is their pushout in
+//! the category of partial maps of `C`-sets (a partial map: a natural map
+//! from a sub-`C`-set of its source). It always exists, and is computed so:
+//!
+//! - A pair `(D, R₀)` of sub-`C`-sets of `G` and `R` is *valid* if `D`
+//!   meets `m(L ∖ l(K))` nowhere and, for every `κ ∈ K`, `m(l κ) ∈ D` if
+//!   and only if `r κ ∈ R₀`. The union of two valid pairs is valid, so there
+//!   is a largest one. `single_pushout` computes it from `(G ∖ m(L ∖
+//!   l(K)), R)` by repeating: shrink each to the largest sub-`C`-set inside
+//!   it; remove `m(l κ)` and `r κ` when only one of them is left. Every
+//!   valid pair stays inside (a removed element is outside every valid
+//!   pair, by induction), and at the end the pair is valid; so it is the
+//!   largest.
+//! - With `K₀ = {κ : m(l κ) ∈ D}`, the result `H` is the pushout of `D ←
+//!   K₀ → R₀` (the restrictions of `l ; m` and `r`), the partial map `G ⇀
+//!   H` is `D → H` on `D`, and the comatch `R ⇀ H` is `R₀ → H` on `R₀`.
+//! - *Universality.* Let `q: G ⇀ Q` and `n: R ⇀ Q` with `m ; q = p ; n`
+//!   as partial maps. Their domains form a valid pair: for `x` deleted,
+//!   `p ; n` is undefined at `x`, so `q` is undefined at `m x`; for `κ ∈
+//!   K`, `q` is defined at `m(l κ)` if and only if `n` is at `r κ`, with
+//!   equal values. So `dom q ⊆ D` and `dom n ⊆ R₀`. The classes of `H` are
+//!   generated by `m(l κ) ~ r κ` (`κ ∈ K₀`), and each step stays inside or
+//!   outside `dom q ∪ dom n`, with `q` and `n` agreeing along it; so `q`
+//!   and `n` induce a partial map `u: H ⇀ Q` on the classes inside (a
+//!   sub-`C`-set, as the domains are), with `u` after `D → H` equal to `q`
+//!   and after `R₀ → H` equal to `n`. It is the only one: every element of
+//!   `H` comes from `D` or `R₀`, which fixes `u` there.
+//!
+//! So SPO deletes the dangling elements, and resolves a conflict (a kept
+//! and a deleted element with one image) by deleting, which may delete
+//! parts of `R` attached to the element lost. Without a conflict, the
+//! largest pair is `(∀_m(K), R)` and `K₀ = K` (each `m(l κ)` is in `D`, as
+//! above), so SPO and SqPO agree; with the gluing conditions, all three do.
+//! [`Rewrite::kept_interface`] and [`Rewrite::kept_replacement`] record
+//! `K₀ ↪ K` and `R₀ ↪ R` (identities in DPO and SqPO).
 use crate::category::Category;
 use crate::copresheaves::{CSet, Copresheaves, NaturalMap};
 use crate::error::{Error, Result};
-use crate::homsearch::{self, PreimageCounts, SearchOptions};
+use crate::homsearch::{self, Hooks, PreimageCounts, SearchOptions, Separation, Sharing};
 use crate::limits::{Cone, HasPushouts, IsomorphismTests};
 use caylex_fincat::Copresheaf;
 use std::sync::Arc;
@@ -148,8 +231,15 @@ pub struct Rewrite {
     pub result: CSet,
     /// `D → H`.
     pub context_into_result: NaturalMap,
-    /// The comatch `R → H`.
+    /// The comatch `R₀ → H` (`R₀ = R` but in SPO, where the comatch is a
+    /// partial map `R ⇀ H` with domain `R₀`).
     pub comatch: NaturalMap,
+    /// `K₀ ↪ K`, the part of the interface that survives: all of `K`
+    /// (the identity) but in SPO.
+    pub kept_interface: NaturalMap,
+    /// `R₀ ↪ R`, the part of the replacement that survives: all of `R`
+    /// (the identity) but in SPO.
+    pub kept_replacement: NaturalMap,
 }
 
 /// The elements of `L` not in the image of the monic `l` (`deleted[c][x]`).
@@ -247,21 +337,30 @@ pub fn pushout_complement(
     if let Some(reason) = gluing_conditions(c, l, m)? {
         return Err(Error::NotWellDefined(reason));
     }
+    let keep: Vec<Vec<bool>> = removed(&deleted(l), m)
+        .into_iter()
+        .map(|removed| removed.into_iter().map(|r| !r).collect())
+        .collect();
+    complement_square(c, l, m, &keep)
+}
+
+/// The sub-`C`-set of `x` on the elements marked in `keep` (closed under
+/// the action), with its inclusion and the position of each kept element
+/// in it (`u32::MAX` for the others). [`Error::NotWellDefined`] (from the
+/// constructor) if `keep` is not closed.
+fn subobject(c: &Copresheaves, x: &CSet, keep: &[Vec<bool>]) -> Result<Subobject> {
     let category = c.category();
-    let target = m.range();
-    let objects = category.object_count();
-    // The kept elements of `G`, increasing, and their positions.
-    let mut kept: Vec<Vec<u32>> = Vec::with_capacity(objects);
-    let mut position: Vec<Vec<u32>> = Vec::with_capacity(objects);
-    for (a, removed) in removed(&deleted(l), m).iter().enumerate() {
-        let here: Vec<u32> = (0..target.size(a as u32) as u32)
-            .filter(|&g| !removed[g as usize])
+    let mut kept: Vec<Vec<u32>> = Vec::with_capacity(keep.len());
+    let mut position: Vec<Vec<u32>> = Vec::with_capacity(keep.len());
+    for here in keep {
+        let elements: Vec<u32> = (0..here.len() as u32)
+            .filter(|&g| here[g as usize])
             .collect();
-        let mut pos = vec![u32::MAX; target.size(a as u32)];
-        for (i, &g) in here.iter().enumerate() {
+        let mut pos = vec![u32::MAX; here.len()];
+        for (i, &g) in elements.iter().enumerate() {
             pos[g as usize] = i as u32;
         }
-        kept.push(here);
+        kept.push(elements);
         position.push(pos);
     }
     let sizes: Vec<usize> = kept.iter().map(Vec::len).collect();
@@ -270,26 +369,69 @@ pub fn pushout_complement(
             let (a, b) = (category.dom(f) as usize, category.cod(f) as usize);
             kept[a]
                 .iter()
-                .map(|&g| position[b][target.map(f)[g as usize] as usize])
+                .map(|&g| position[b][x.map(f)[g as usize] as usize])
                 .collect()
         })
         .collect();
-    let context: CSet = Arc::new(Copresheaf::new(Arc::clone(category), sizes, maps)?);
-    let into_target = NaturalMap::new(Arc::clone(&context), Arc::clone(target), kept)?;
-    let composite = c.pre_compose(l, m)?;
-    let into_context = composite
-        .components()
-        .iter()
-        .enumerate()
-        .map(|(a, images)| images.iter().map(|&g| position[a][g as usize]).collect())
-        .collect();
-    let k = NaturalMap::new(Arc::clone(l.source()), Arc::clone(&context), into_context)?;
-    Ok((k, into_target))
+    let part: CSet = Arc::new(Copresheaf::new(Arc::clone(category), sizes, maps)?);
+    let inclusion = NaturalMap::new(Arc::clone(&part), Arc::clone(x), kept)?;
+    Ok(Subobject {
+        inclusion,
+        position,
+    })
+}
+
+/// A sub-`C`-set: its inclusion, and the position in it of each element of
+/// the ambient `C`-set (`u32::MAX` outside).
+struct Subobject {
+    inclusion: NaturalMap,
+    position: Vec<Vec<u32>>,
+}
+
+impl Subobject {
+    fn part(&self) -> &CSet {
+        self.inclusion.source()
+    }
+    /// The factorization through the subobject of a map whose images it
+    /// contains.
+    fn corestrict(&self, f: &NaturalMap) -> Result<NaturalMap> {
+        let components = f
+            .components()
+            .iter()
+            .enumerate()
+            .map(|(a, images)| {
+                images
+                    .iter()
+                    .map(|&g| self.position[a][g as usize])
+                    .collect()
+            })
+            .collect();
+        NaturalMap::new(Arc::clone(f.source()), Arc::clone(self.part()), components)
+    }
+}
+
+/// The square `K –k→ D –d→ G` of the sub-`C`-set `D` of `G` on `keep`,
+/// with `k` the factorization of `l ; m` through it.
+fn complement_square(
+    c: &Copresheaves,
+    l: &NaturalMap,
+    m: &NaturalMap,
+    keep: &[Vec<bool>],
+) -> Result<(NaturalMap, NaturalMap)> {
+    let context = subobject(c, m.range(), keep)?;
+    let k = context.corestrict(&c.pre_compose(l, m)?)?;
+    Ok((k, context.inclusion))
 }
 
 /// Rewrites `G` along the match `m: L → G` (see the module documentation).
 pub fn rewrite_match(c: &Copresheaves, rule: &Rule, m: &NaturalMap) -> Result<Rewrite> {
     let (k, d) = pushout_complement(c, &rule.left, m)?;
+    glue(c, rule, k, d)
+}
+
+/// The pushout of `D ←k– K –r→ R` along a complement `K –k→ D –d→ G`, as
+/// the rewrite of the whole interface and replacement.
+fn glue(c: &Copresheaves, rule: &Rule, k: NaturalMap, d: NaturalMap) -> Result<Rewrite> {
     let Cone { vertex, legs } = c.pushout(&[k.clone(), rule.right.clone()])?;
     let [into_result, comatch] =
         <[NaturalMap; 2]>::try_from(legs).map_err(|legs| Error::WrongLength {
@@ -304,12 +446,14 @@ pub fn rewrite_match(c: &Copresheaves, rule: &Rule, m: &NaturalMap) -> Result<Re
         result: vertex,
         context_into_result: into_result,
         comatch,
+        kept_interface: c.identity_morphism(rule.interface()),
+        kept_replacement: c.identity_morphism(rule.replacement()),
     })
 }
 
-/// The condition of the module documentation on monic matches: a deleted
-/// `y ∈ L(d)` may go to `g ∈ G(d)` only if `|G(f)⁻¹(g)| = |L(f)⁻¹(y)|` for
-/// every generator `f` into `d`.
+/// The condition of the module documentation on matches (monic or not,
+/// with identification): a deleted `y ∈ L(d)` may go to `g ∈ G(d)` only if
+/// `|G(f)⁻¹(g)| = |L(f)⁻¹(y)|` for every generator `f` into `d`.
 struct Dangling {
     deleted: Vec<Vec<bool>>,
     pattern: PreimageCounts,
@@ -331,7 +475,7 @@ impl Dangling {
     }
 }
 
-/// The condition on monic matches for the rule and the target, after
+/// The dangling condition on matches for the rule and the target, after
 /// checking that both belong to `c`.
 fn dangling(c: &Copresheaves, rule: &Rule, target: &CSet) -> Result<Dangling> {
     c.check(rule.pattern())?;
@@ -339,13 +483,13 @@ fn dangling(c: &Copresheaves, rule: &Rule, target: &CSet) -> Result<Dangling> {
     Ok(Dangling::new(c, &rule.left, target))
 }
 
-/// Debug builds: each match satisfies the gluing conditions.
-fn debug_check(c: &Copresheaves, rule: &Rule, found: &[NaturalMap]) {
+/// Debug builds: each match is applicable under the semantics.
+fn debug_check(c: &Copresheaves, rule: &Rule, semantics: Semantics, found: &[NaturalMap]) {
     for m in found {
         debug_assert_eq!(
-            gluing_conditions(c, &rule.left, m),
+            applicability(c, rule, m, semantics),
             Ok(None),
-            "a match found by the search fails the gluing conditions"
+            "a match found by the search is not applicable"
         );
     }
 }
@@ -361,12 +505,7 @@ pub fn matches(
     target: &CSet,
     limit: usize,
 ) -> Result<Vec<NaturalMap>> {
-    let dangling = dangling(c, rule, target)?;
-    let allowed = |d: u32, y: u32, g: u32| dangling.allows(d, y, g);
-    let monic = SearchOptions::monic();
-    let found = homsearch::collect(c, rule.pattern(), target, &monic, Some(&allowed), limit)?;
-    debug_check(c, rule, &found);
-    Ok(found)
+    matches_with(c, rule, target, &MatchOptions::default(), limit)
 }
 
 /// Rewrites `G` along its first monic match that satisfies the gluing
@@ -378,15 +517,342 @@ pub fn rewrite(
     rule: &Rule,
     target: &CSet,
 ) -> Result<Option<(NaturalMap, Rewrite)>> {
+    rewrite_with(c, rule, target, &MatchOptions::default())
+}
+
+/// The semantics of a rewriting step (Catlab's rule types `:DPO`, `:SqPO`
+/// and `:SPO`, from my knowledge of them); see the module documentation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Semantics {
+    /// Double pushout: the match must satisfy the gluing conditions.
+    #[default]
+    Dpo,
+    /// Sesqui-pushout: a final pullback complement, then a pushout; the
+    /// match must not identify an element the rule keeps with one it
+    /// deletes. Dangling elements are deleted.
+    Sqpo,
+    /// Single pushout, in the category of partial maps: every match
+    /// applies; dangling elements are deleted, and so are the elements a
+    /// conflict touches (deletion wins).
+    Spo,
+}
+
+/// Which matches [`matches_with`] looks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct MatchOptions {
+    /// The semantics whose applicable matches are wanted.
+    pub semantics: Semantics,
+    /// Monic matches only.
+    pub monic: bool,
+}
+
+impl Default for MatchOptions {
+    /// The matches of [`matches()`]: monic, for double-pushout rewriting.
+    fn default() -> Self {
+        Self {
+            semantics: Semantics::Dpo,
+            monic: true,
+        }
+    }
+}
+
+impl MatchOptions {
+    pub fn new(semantics: Semantics, monic: bool) -> Self {
+        Self { semantics, monic }
+    }
+}
+
+/// Whether the match identifies an element the rule keeps with one it
+/// deletes (in some object, one value is the image of both).
+fn has_conflict(gone: &[Vec<bool>], m: &NaturalMap) -> bool {
+    let target = m.range();
+    m.components()
+        .iter()
+        .zip(gone)
+        .enumerate()
+        .any(|(a, (images, gone))| {
+            let mut owner = vec![(false, false); target.size(a as u32)];
+            for (&g, &gone) in images.iter().zip(gone) {
+                let o = &mut owner[g as usize];
+                if gone {
+                    o.0 = true;
+                } else {
+                    o.1 = true;
+                }
+            }
+            owner.iter().any(|&(deleted, kept)| deleted && kept)
+        })
+}
+
+/// The checks shared by the constructions on `l: K ↪ L` and `m: L → G`.
+fn check_span(c: &Copresheaves, l: &NaturalMap, m: &NaturalMap) -> Result<()> {
+    c.check(l.source())?;
+    if m.source() != l.range() {
+        return Err(Error::NotComposable);
+    }
+    if !c.is_monomorphism(l)? {
+        return Err(Error::NotMonomorphism);
+    }
+    Ok(())
+}
+
+/// Why the match does not apply under `semantics`, or `None` if it does:
+/// for DPO the gluing conditions ([`gluing_conditions`]), for SqPO the
+/// absence of a conflict, for SPO nothing. The errors of
+/// [`gluing_conditions`].
+pub fn applicability(
+    c: &Copresheaves,
+    rule: &Rule,
+    m: &NaturalMap,
+    semantics: Semantics,
+) -> Result<Option<&'static str>> {
+    match semantics {
+        Semantics::Dpo => gluing_conditions(c, &rule.left, m),
+        Semantics::Sqpo => {
+            check_span(c, &rule.left, m)?;
+            Ok(has_conflict(&deleted(&rule.left), m).then_some(
+                "conflict: the match identifies an element the rule keeps with one it deletes",
+            ))
+        }
+        Semantics::Spo => {
+            check_span(c, &rule.left, m)?;
+            Ok(None)
+        }
+    }
+}
+
+/// Shrinks the marked elements of `x` to the largest sub-`C`-set inside
+/// them: removes every marked element that some generator maps to an
+/// unmarked one, until none does. An element of a sub-`C`-set inside the
+/// marks is never removed (its images lie in the sub-`C`-set, so they stay
+/// marked, by induction on the removals), and at the end the marks are
+/// closed under the generators, hence under every morphism.
+fn largest_closed(c: &Copresheaves, x: &CSet, keep: &mut [Vec<bool>]) {
+    let category = c.category();
+    loop {
+        let mut changed = false;
+        for &s in category.generating_set() {
+            let (a, b) = (category.dom(s) as usize, category.cod(s) as usize);
+            for (e, &t) in x.map(s).iter().enumerate() {
+                if keep[a][e] && !keep[b][t as usize] {
+                    keep[a][e] = false;
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            return;
+        }
+    }
+}
+
+/// The marks of the elements of `G` outside `m(L ∖ l(K))`.
+fn outside_deleted(l: &NaturalMap, m: &NaturalMap) -> Vec<Vec<bool>> {
+    removed(&deleted(l), m)
+        .into_iter()
+        .map(|removed| removed.into_iter().map(|r| !r).collect())
+        .collect()
+}
+
+/// The final pullback complement `K –k→ D –d→ G` of `l: K ↪ L` and `m: L →
+/// G` (sesqui-pushout rewriting; see the module documentation): `D =
+/// ∀_m(K)`, the largest sub-`C`-set of `G` that meets `m(L ∖ l(K))`
+/// nowhere. [`Error::NotWellDefined`] if the match has a conflict (then no
+/// final pullback complement exists); the errors of [`gluing_conditions`]
+/// on the shapes.
+pub fn final_pullback_complement(
+    c: &Copresheaves,
+    l: &NaturalMap,
+    m: &NaturalMap,
+) -> Result<(NaturalMap, NaturalMap)> {
+    check_span(c, l, m)?;
+    if has_conflict(&deleted(l), m) {
+        return Err(Error::NotWellDefined(
+            "conflict: the match identifies an element the rule keeps with one it deletes",
+        ));
+    }
+    let mut keep = outside_deleted(l, m);
+    largest_closed(c, m.range(), &mut keep);
+    complement_square(c, l, m, &keep)
+}
+
+/// Rewrites `G` along the match `m: L → G` under `semantics` (see the
+/// module documentation); [`Error::NotWellDefined`] if the match does not
+/// apply ([`applicability`]).
+pub fn rewrite_match_with(
+    c: &Copresheaves,
+    rule: &Rule,
+    m: &NaturalMap,
+    semantics: Semantics,
+) -> Result<Rewrite> {
+    match semantics {
+        Semantics::Dpo => rewrite_match(c, rule, m),
+        Semantics::Sqpo => {
+            let (k, d) = final_pullback_complement(c, &rule.left, m)?;
+            glue(c, rule, k, d)
+        }
+        Semantics::Spo => single_pushout(c, rule, m),
+    }
+}
+
+/// The single-pushout rewrite (see the module documentation): the largest
+/// pair of domains `(D, R₀)`, by shrinking from `(G ∖ m(L ∖ l(K)), R)`,
+/// then the pushout of `D ← K₀ → R₀`.
+fn single_pushout(c: &Copresheaves, rule: &Rule, m: &NaturalMap) -> Result<Rewrite> {
+    let (l, r) = (&rule.left, &rule.right);
+    check_span(c, l, m)?;
+    let target = m.range();
+    let replacement = r.range();
+    let kept_into_target = c.pre_compose(l, m)?;
+    let mut in_d = outside_deleted(l, m);
+    let mut in_r: Vec<Vec<bool>> = (0..replacement.sizes().len())
+        .map(|a| vec![true; replacement.size(a as u32)])
+        .collect();
+    loop {
+        largest_closed(c, target, &mut in_d);
+        largest_closed(c, replacement, &mut in_r);
+        // An element of `K` whose image survives on one side only: remove
+        // it on both (no valid pair keeps the other, see the module
+        // documentation).
+        let mut changed = false;
+        for (a, (into_g, into_r)) in kept_into_target
+            .components()
+            .iter()
+            .zip(r.components())
+            .enumerate()
+        {
+            for (&g, &y) in into_g.iter().zip(into_r) {
+                let (g, y) = (g as usize, y as usize);
+                if in_d[a][g] != in_r[a][y] {
+                    in_d[a][g] = false;
+                    in_r[a][y] = false;
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    let in_k: Vec<Vec<bool>> = kept_into_target
+        .components()
+        .iter()
+        .enumerate()
+        .map(|(a, images)| images.iter().map(|&g| in_d[a][g as usize]).collect())
+        .collect();
+    let context = subobject(c, target, &in_d)?;
+    let kept_replacement = subobject(c, replacement, &in_r)?;
+    let kept_interface = subobject(c, rule.interface(), &in_k)?;
+    let k0 = &kept_interface.inclusion;
+    let into_context = context.corestrict(&c.pre_compose(k0, &kept_into_target)?)?;
+    let into_replacement = kept_replacement.corestrict(&c.pre_compose(k0, r)?)?;
+    let Cone { vertex, legs } = c.pushout(&[into_context.clone(), into_replacement])?;
+    let [into_result, comatch] =
+        <[NaturalMap; 2]>::try_from(legs).map_err(|legs| Error::WrongLength {
+            what: "legs of a pushout of a span",
+            expected: 2,
+            actual: legs.len(),
+        })?;
+    Ok(Rewrite {
+        context: Arc::clone(context.part()),
+        interface_into_context: into_context,
+        context_into_target: context.inclusion,
+        result: vertex,
+        context_into_result: into_result,
+        comatch,
+        kept_interface: kept_interface.inclusion,
+        kept_replacement: kept_replacement.inclusion,
+    })
+}
+
+/// The matches `L → G` of the rule's pattern that apply under
+/// `options.semantics` (monic ones only if `options.monic`), in the order of
+/// [`homsearch::homomorphisms`] ([`Error::LimitExceeded`] if there are more
+/// than `limit` of them). They are searched for directly, the conditions
+/// pruning the search (see the module documentation), not filtered from all
+/// the matches.
+pub fn matches_with(
+    c: &Copresheaves,
+    rule: &Rule,
+    target: &CSet,
+    options: &MatchOptions,
+    limit: usize,
+) -> Result<Vec<NaturalMap>> {
+    let search = if options.monic {
+        SearchOptions::monic()
+    } else {
+        SearchOptions::default()
+    };
     let dangling = dangling(c, rule, target)?;
     let allowed = |d: u32, y: u32, g: u32| dangling.allows(d, y, g);
-    let monic = SearchOptions::monic();
-    let first = homsearch::first(c, rule.pattern(), target, &monic, Some(&allowed))?;
-    debug_check(c, rule, first.as_slice());
+    let found = homsearch::collect(
+        c,
+        rule.pattern(),
+        target,
+        &search,
+        hooks(rule, options.semantics, &allowed),
+        limit,
+    )?;
+    debug_check(c, rule, options.semantics, &found);
+    Ok(found)
+}
+
+/// The search hooks of the matches applicable under `semantics`.
+fn hooks<'a>(
+    rule: &Rule,
+    semantics: Semantics,
+    allowed: &'a dyn Fn(u32, u32, u32) -> bool,
+) -> Hooks<'a> {
+    let marked = deleted(&rule.left);
+    match semantics {
+        Semantics::Dpo => Hooks {
+            allowed: Some(allowed),
+            separation: Some(Separation {
+                marked,
+                sharing: Sharing::Alone,
+            }),
+            ..Hooks::default()
+        },
+        Semantics::Sqpo => Hooks {
+            separation: Some(Separation {
+                marked,
+                sharing: Sharing::Apart,
+            }),
+            ..Hooks::default()
+        },
+        Semantics::Spo => Hooks::default(),
+    }
+}
+
+/// Rewrites `G` along its first match that applies under
+/// `options.semantics` (the first of [`matches_with`]), or `None` if there
+/// is none; the match is returned with the rewrite. The search stops at the
+/// first match.
+pub fn rewrite_with(
+    c: &Copresheaves,
+    rule: &Rule,
+    target: &CSet,
+    options: &MatchOptions,
+) -> Result<Option<(NaturalMap, Rewrite)>> {
+    let search = if options.monic {
+        SearchOptions::monic()
+    } else {
+        SearchOptions::default()
+    };
+    let dangling = dangling(c, rule, target)?;
+    let allowed = |d: u32, y: u32, g: u32| dangling.allows(d, y, g);
+    let first = homsearch::first(
+        c,
+        rule.pattern(),
+        target,
+        &search,
+        hooks(rule, options.semantics, &allowed),
+    )?;
+    debug_check(c, rule, options.semantics, first.as_slice());
     match first {
         None => Ok(None),
         Some(m) => {
-            let rewritten = rewrite_match(c, rule, &m)?;
+            let rewritten = rewrite_match_with(c, rule, &m, options.semantics)?;
             Ok(Some((m, rewritten)))
         }
     }

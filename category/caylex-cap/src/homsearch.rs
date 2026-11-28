@@ -186,6 +186,44 @@ impl SearchOptions {
 /// initial values).
 pub(crate) type Allowed<'a> = &'a dyn Fn(u32, u32, u32) -> bool;
 
+/// Which values the marked elements of `X` may share
+/// ([`crate::rewriting`]: the identification conditions of its semantics).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Sharing {
+    /// No other element takes the value of a marked element (DPO:
+    /// identification).
+    Alone,
+    /// A marked and an unmarked element never take one value (SqPO: the
+    /// match has no conflict).
+    Apart,
+}
+
+/// A constraint on the sharing of values: `marked[c][x]` marks `x ∈ X(c)`.
+/// Both kinds are necessary conditions checked on each assignment against
+/// the values taken so far, so they are monotone.
+pub(crate) struct Separation {
+    pub(crate) marked: Vec<Vec<bool>>,
+    pub(crate) sharing: Sharing,
+}
+
+/// The optional parts of a search beyond [`SearchOptions`].
+#[derive(Default)]
+pub(crate) struct Hooks<'a> {
+    pub(crate) allowed: Option<Allowed<'a>>,
+    pub(crate) separation: Option<Separation>,
+    /// A subgroup of `Aut(Y)` for the symmetry reduction.
+    pub(crate) range: Option<PermutationGroup>,
+}
+
+/// The state of a [`Separation`] in a search: the marks by variable, and
+/// how many marked and unmarked variables take each value, per object.
+struct SharingState {
+    marked: Vec<bool>,
+    sharing: Sharing,
+    by_marked: Vec<Vec<u32>>,
+    by_unmarked: Vec<Vec<u32>>,
+}
+
 /// The preimage counts `|X(f)⁻¹(x)|` of a `C`-set, for every element `x ∈
 /// X(d)` and every generator `f` into `d` (in the order of the generating
 /// set). Shared by the `monic` pruning here and the dangling condition of
@@ -245,6 +283,7 @@ struct Constraints<'a> {
     unassigned: Vec<usize>,
     untaken: Vec<usize>,
     allowed: Option<Allowed<'a>>,
+    sharing: Option<SharingState>,
     /// The symmetry reduction by the automorphisms of the range, if asked.
     range_least: Option<RangeLeast>,
 }
@@ -275,13 +314,27 @@ impl Constraints<'_> {
 impl Prune for Constraints<'_> {
     #[inline]
     fn admits(&mut self, var: usize, v: u32) -> bool {
-        if !self.monic && self.allowed.is_none() {
+        if !self.monic && self.allowed.is_none() && self.sharing.is_none() {
             return true;
         }
         let a = self.object[var] as usize;
         let x = var - self.offsets[a];
         if self.monic && !self.fits(a, x, v) {
             return false;
+        }
+        if let Some(state) = &self.sharing {
+            let (by_marked, by_unmarked) = (
+                state.by_marked[a][v as usize],
+                state.by_unmarked[a][v as usize],
+            );
+            let alone = match (state.marked[var], state.sharing) {
+                (true, Sharing::Alone) => by_marked + by_unmarked == 0,
+                (true, Sharing::Apart) => by_unmarked == 0,
+                (false, _) => by_marked == 0,
+            };
+            if !alone {
+                return false;
+            }
         }
         match self.allowed {
             Some(allowed) => allowed(a as u32, x as u32, v),
@@ -299,6 +352,14 @@ impl Prune for Constraints<'_> {
             *taken += 1;
         }
         self.unassigned[a] -= 1;
+        if let Some(state) = &mut self.sharing {
+            let counts = if state.marked[var] {
+                &mut state.by_marked
+            } else {
+                &mut state.by_unmarked
+            };
+            counts[a][v as usize] += 1;
+        }
         if self.epic && self.unassigned[a] < self.untaken[a] {
             return false;
         }
@@ -318,6 +379,14 @@ impl Prune for Constraints<'_> {
             }
         }
         self.unassigned[a] += 1;
+        if let Some(state) = &mut self.sharing {
+            let counts = if state.marked[var] {
+                &mut state.by_marked
+            } else {
+                &mut state.by_unmarked
+            };
+            counts[a][v as usize] -= 1;
+        }
         if let Some(least) = &mut self.range_least {
             least.unassigned(var);
         }
@@ -490,20 +559,25 @@ struct Found<'s> {
     order: &'s [usize],
 }
 
-/// Calls `found` on each natural map `x ⇒ y` satisfying `options` (and
-/// `allowed`, if given), in the search order, until it returns `false`.
-/// With `range`, a subgroup of `Aut(y)` (on the elements of `y` numbered
-/// object by object), only the maps that are the least of their orbit
-/// under it, in the search order, are found (see the module documentation).
+/// Calls `found` on each natural map `x ⇒ y` satisfying `options` (and the
+/// hooks: `allowed` and `separation`, if given), in the search order, until
+/// it returns `false`. With `range`, a subgroup of `Aut(y)` (on the
+/// elements of `y` numbered object by object), only the maps that are the
+/// least of their orbit under it, in the search order, are found (see the
+/// module documentation).
 fn search(
     c: &Copresheaves,
     x: &CSet,
     y: &CSet,
     options: &SearchOptions,
-    allowed: Option<Allowed<'_>>,
-    range: Option<PermutationGroup>,
+    hooks: Hooks<'_>,
     found: &mut dyn FnMut(Found<'_>) -> Result<bool>,
 ) -> Result<()> {
+    let Hooks {
+        allowed,
+        separation,
+        range,
+    } = hooks;
     prepare(c, x, y, options)?;
     let monic = options.monic || options.iso;
     let epic = options.epic || options.iso;
@@ -568,6 +642,12 @@ fn search(
         }),
         taken,
         allowed,
+        sharing: separation.map(|separation| SharingState {
+            marked: separation.marked.concat(),
+            sharing: separation.sharing,
+            by_marked: (0..objects as u32).map(|a| vec![0; y.size(a)]).collect(),
+            by_unmarked: (0..objects as u32).map(|a| vec![0; y.size(a)]).collect(),
+        }),
         range_least: range.map(|group| RangeLeast::new(order.clone(), group)),
     };
     let mut s = Search::new(&problem, order.clone(), constraints);
@@ -636,20 +716,20 @@ pub fn homomorphism(
     y: &CSet,
     options: &SearchOptions,
 ) -> Result<Option<NaturalMap>> {
-    first(c, x, y, options, None)
+    first(c, x, y, options, Hooks::default())
 }
 
-/// The first natural map `x ⇒ y` satisfying `options` and `allowed`, in
+/// The first natural map `x ⇒ y` satisfying `options` and the hooks, in
 /// the search order, or `None`.
 pub(crate) fn first(
     c: &Copresheaves,
     x: &CSet,
     y: &CSet,
     options: &SearchOptions,
-    allowed: Option<Allowed<'_>>,
+    hooks: Hooks<'_>,
 ) -> Result<Option<NaturalMap>> {
     let mut out = None;
-    search(c, x, y, options, allowed, None, &mut |found| {
+    search(c, x, y, options, hooks, &mut |found| {
         out = Some(found.map);
         Ok(false)
     })?;
@@ -665,22 +745,22 @@ pub fn homomorphisms(
     options: &SearchOptions,
     limit: usize,
 ) -> Result<Vec<NaturalMap>> {
-    collect(c, x, y, options, None, limit)
+    collect(c, x, y, options, Hooks::default(), limit)
 }
 
-/// Every natural map `x ⇒ y` satisfying `options` and `allowed`, in the
+/// Every natural map `x ⇒ y` satisfying `options` and the hooks, in the
 /// search order; [`Error::LimitExceeded`] if there are more than `limit`.
 pub(crate) fn collect(
     c: &Copresheaves,
     x: &CSet,
     y: &CSet,
     options: &SearchOptions,
-    allowed: Option<Allowed<'_>>,
+    hooks: Hooks<'_>,
     limit: usize,
 ) -> Result<Vec<NaturalMap>> {
     let mut out = Vec::new();
     let mut overflow = false;
-    search(c, x, y, options, allowed, None, &mut |found| {
+    search(c, x, y, options, hooks, &mut |found| {
         if out.len() == limit {
             overflow = true;
             return Ok(false);
@@ -840,7 +920,11 @@ pub fn homomorphisms_up_to(
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     let mut overflow = false;
-    search(c, x, y, options, None, range, &mut |found| {
+    let hooks = Hooks {
+        range,
+        ..Hooks::default()
+    };
+    search(c, x, y, options, hooks, &mut |found| {
         if let Some((generators, keys)) = &domain {
             // A map with a smaller image is not the least of its orbit; the
             // least was found before it (see the module documentation).
