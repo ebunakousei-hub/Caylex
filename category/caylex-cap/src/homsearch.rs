@@ -36,11 +36,12 @@
 //!   element joined to it by an arc into `(c, x)` would have forced its
 //!   value, so its assigned neighbours are at the ends of its outgoing
 //!   arcs. Each such arc `(c, x) → (d, X(f) x)`, with `h_d(X(f) x) = w`
-//!   assigned, restricts the value to the preimage `Y(f)⁻¹(w)`. The search
-//!   tries the values of the smallest such preimage (all of `Y(c)` if
-//!   there is none), in increasing order. The values it skips are values
-//!   whose assignment fails (on that arc), so the solutions and their order
-//!   are those of trying every value of `Y(c)`.
+//!   assigned, restricts the value to the preimage `Y(f)⁻¹(w)`, and a loop
+//!   (`X(f) x = x`, for an endomorphism `f`) restricts it to the fixed
+//!   points of `Y(f)`. The search tries the values of the smallest such
+//!   list (all of `Y(c)` if there is none), in increasing order. The values
+//!   it skips are values whose assignment fails (on that arc), so the
+//!   solutions and their order are those of trying every value of `Y(c)`.
 //! - *Constraints.* They prune as soon as they can; each pruning condition
 //!   is necessary for a solution, so pruning drops only branches without
 //!   solutions and changes neither the solutions nor their order:
@@ -213,7 +214,11 @@ pub(crate) struct Separation {
 pub(crate) struct Hooks<'a> {
     pub(crate) allowed: Option<Allowed<'a>>,
     pub(crate) separation: Option<Separation>,
-    /// A subgroup of `Aut(Y)` for the symmetry reduction.
+    /// A subgroup of `Aut(Y)` for the symmetry reduction. The pruning keeps
+    /// the least member of each orbit only if the group keeps the set of
+    /// solutions (module documentation, *Symmetry reduction*, 1), which
+    /// `allowed` and `separation` need not do: only
+    /// [`homomorphisms_up_to`] sets it, and without them.
     pub(crate) range: Option<PermutationGroup>,
 }
 

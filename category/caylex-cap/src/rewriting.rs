@@ -107,27 +107,48 @@
 //! **Sesqui-pushout rewriting** (SqPO, Corradini, Heindel, Hermann and
 //! König 2006, from my knowledge of it; [`final_pullback_complement`]). The
 //! left square is a *final* pullback complement of `l` and `m` instead of a
-//! pushout complement, and the right square a pushout. In a presheaf topos,
-//! pulling back along `m` has a right adjoint `Π_m` (on slices), and the
-//! final pullback complement of `l` and `m`, when it exists, is `Π_m(l)`
-//! with the counit as the pullback square (the adjunction `m* ⊣ Π_m` is the
-//! universal property of finality; Dyckhoff and Tholen). For a monic `l`,
-//! `Π_m(l)` is the subobject `D = ∀_m(K)`, the largest sub-`C`-set `S` of `G`
-//! with `m⁻¹(S) ⊆ l(K)`: `g ∈ D(c)` if and only if no `G(f)(g)` (`f` out of
-//! `c`) lies in `m(L ∖ l(K))`, which [`final_pullback_complement`] computes
-//! by removing the elements that reach a deleted image until none does. The
-//! square is a pullback if and only if `m⁻¹(D) = l(K)`. For `κ ∈ K`,
-//! `G(f)(m(l κ)) = m(l(K(f) κ))` with `l(K(f) κ)` kept, so `m(l κ) ∈ D`
-//! unless some kept element and some deleted element have one image: the
-//! counit is invertible exactly when the match has no conflict. If it has
-//! one, no final pullback complement exists: a final pullback complement
-//! `D'` would be a retract of `Π_m(l)` over `G` (by finality and the
-//! adjunction), so isomorphic to it (`Π_m(l) → G` is monic), and its square
-//! would be the counit's, which is not a pullback. So SqPO applies to the
-//! matches without a conflict; it deletes the dangling elements (those
-//! reaching a deleted image) instead of refusing the match. With the
-//! gluing conditions, `D` is the pushout complement (nothing dangles), and
-//! SqPO and DPO agree.
+//! pushout complement, and the right square a pushout. A pullback
+//! complement of `K –l→ L –m→ G` is a pair `K –k→ D –n→ G` with `k ; n = l ;
+//! m` whose square is a pullback; it is *final* if for every pullback
+//! square `K' –k'→ D' –n'→ G`, `K' –l'→ L –m→ G` and every `f: K' → K` with
+//! `f ; l = l'` there is a unique `u: D' → D` with `u ; n = n'` and `k' ; u =
+//! f ; k`. (In a presheaf topos the final pullback complement, when it
+//! exists, is `Π_m(l)` for the right adjoint `Π_m` of pulling back along
+//! `m`, Dyckhoff and Tholen, from my knowledge of it; the proof below does
+//! not use this.) For a monic `l`, let `D = ∀_m(K)` be the largest
+//! sub-`C`-set `S` of `G` with `m⁻¹(S) ⊆ l(K)`, that is, the largest one
+//! that meets `m(L ∖ l(K))` nowhere (sub-`C`-sets are closed under unions,
+//! so there is a largest): `g ∈ D(c)` if and only if no `G(f)(g)` (`f` out
+//! of `c`, identities included) lies in `m(L ∖ l(K))`, which
+//! [`final_pullback_complement`] computes by removing the elements that
+//! reach a deleted image until none does.
+//!
+//! - *No conflict: `D` with its inclusion `n` is the final pullback
+//!   complement.* `m(l(K))` is a sub-`C`-set (the image of the natural map
+//!   `l ; m`), and it meets `m(L ∖ l(K))` nowhere exactly when no kept and
+//!   no deleted element have one image; then `m(l(K)) ⊆ D`, so `l ; m`
+//!   factors as `k ; n`. The pullback of the monic `n` along `m` is
+//!   `m⁻¹(D)`, and `l(K) ⊆ m⁻¹(m(l(K))) ⊆ m⁻¹(D) ⊆ l(K)`, so `m⁻¹(D) =
+//!   l(K)` and the square is a pullback (`l` is monic). Finality: given `K'`,
+//!   `D'`, `n'`, `l'`, `f` as above, the image `n'(D')` is a sub-`C`-set,
+//!   and it meets `m(L ∖ l(K))` nowhere: if `n'(d') = m(x)`, then `(d', x)`
+//!   is in the pullback, `x = l'(κ') = l(f(κ'))` for some `κ' ∈ K'`, so `x`
+//!   is kept. Hence `n'(D') ⊆ D`, and `n'` factors uniquely as `u ; n` (`n`
+//!   is monic). Then `k' ; u ; n = k' ; n' = l' ; m = f ; l ; m = f ; k ;
+//!   n`, so `k' ; u = f ; k` (`n` is monic), and `u` is the only map with `u
+//!   ; n = n'`.
+//! - *A conflict: there is no pullback complement at all*, final or not.
+//!   Let `x` be deleted and `x' = l(κ)` kept with `m x = m x' = g` in `G(c)`.
+//!   In a pullback of `n: D → G` and `m`, the elements over `x` and over
+//!   `x'` are `{(d, x) : n(d) = g}` and `{(d, x') : n(d) = g}`, in bijection
+//!   by `(d, x) ↦ (d, x')`. But the pullback is `K` with the projection `l`,
+//!   which reaches `x'` (at `κ`) and not `x`. So
+//!   [`final_pullback_complement`] returns [`Error::NotWellDefined`].
+//!
+//! So SqPO applies to the matches without a conflict; it deletes the
+//! dangling elements (those reaching a deleted image) instead of refusing
+//! the match. With the gluing conditions, `D` is the pushout complement
+//! (nothing dangles, so `D = G ∖ m(L ∖ l(K))`), and SqPO and DPO agree.
 //!
 //! **Single-pushout rewriting** (SPO, Löwe 1993, from my knowledge of it).
 //! The rule is the partial map `p: L ⇀ R` with domain `l(K)` (as `r` on
@@ -144,9 +165,16 @@
 //!   valid pair stays inside (a removed element is outside every valid
 //!   pair, by induction), and at the end the pair is valid; so it is the
 //!   largest.
-//! - With `K₀ = {κ : m(l κ) ∈ D}`, the result `H` is the pushout of `D ←
-//!   K₀ → R₀` (the restrictions of `l ; m` and `r`), the partial map `G ⇀
-//!   H` is `D → H` on `D`, and the comatch `R ⇀ H` is `R₀ → H` on `R₀`.
+//! - With `K₀ = {κ : m(l κ) ∈ D}` (a sub-`C`-set: the preimage of one under
+//!   the natural map `l ; m`), the result `H` is the pushout of `D ← K₀ →
+//!   R₀` (the restrictions of `l ; m` and `r`, which land in `D` and `R₀` by
+//!   validity), the partial map `G ⇀ H` is `D → H` on `D`, and the comatch
+//!   `R ⇀ H` is `R₀ → H` on `R₀`.
+//! - *The square commutes.* `m ; (G ⇀ H)` is defined at `x ∈ L` iff `m x ∈
+//!   D`, so never at a deleted `x`, and at `x = l κ` iff `κ ∈ K₀`; `p ; (R ⇀
+//!   H)` is defined at `x` iff `x = l κ` (unique, `l` is monic) with `r κ ∈
+//!   R₀`, that is (validity) `κ ∈ K₀`. There both give the class of `m(l κ)
+//!   ~ r κ`.
 //! - *Universality.* Let `q: G ⇀ Q` and `n: R ⇀ Q` with `m ; q = p ; n`
 //!   as partial maps. Their domains form a valid pair: for `x` deleted,
 //!   `p ; n` is undefined at `x`, so `q` is undefined at `m x`; for `κ ∈
@@ -223,13 +251,14 @@ impl Rule {
 pub struct Rewrite {
     /// `D`, what remains of `G`.
     pub context: CSet,
-    /// `k: K → D`.
+    /// `k: K₀ → D`, the factorization of `K₀ ↪ K –l→ L –m→ G` through `D`
+    /// (`K₀ = K` but in SPO, see [`Rewrite::kept_interface`]).
     pub interface_into_context: NaturalMap,
     /// `d: D ↪ G`.
     pub context_into_target: NaturalMap,
     /// `H`, the result.
     pub result: CSet,
-    /// `D → H`.
+    /// `D → H`, the leg of the pushout of `D ← K₀ → R₀`.
     pub context_into_result: NaturalMap,
     /// The comatch `R₀ → H` (`R₀ = R` but in SPO, where the comatch is a
     /// partial map `R ⇀ H` with domain `R₀`).
