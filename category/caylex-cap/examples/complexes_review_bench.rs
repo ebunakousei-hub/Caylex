@@ -232,6 +232,28 @@ fn modules(b: &Bench, n: u32, length: usize, copies: usize) {
     b.run(&format!("{tag}: is_contractible (window of 3)"), || {
         small.is_contractible(&xs).unwrap()
     });
+    // `id + d s + s d`, `s` the identity of the module in each degree.
+    let s = (0..small.length() - 1)
+        .map(|_| reps.identity_morphism(&sum))
+        .collect();
+    let s = small.chain_homotopy(&xs, &xs, s).unwrap();
+    let id = small.identity_morphism(&xs);
+    let near = small
+        .addition_for_morphisms(&id, &small.homotopic_map(&s).unwrap())
+        .unwrap();
+    b.run(
+        &format!("{tag}: homotopy_between(id + ds + sd, id) (window of 3)"),
+        || {
+            small
+                .homotopy_between(&near, &id)
+                .unwrap()
+                .map(|h| h.components().to_vec())
+        },
+    );
+    b.run(
+        &format!("{tag}: is_homotopy_equivalence(id + ds + sd) (window of 3)"),
+        || small.is_homotopy_equivalence(&near).unwrap(),
+    );
 }
 
 fn main() {
