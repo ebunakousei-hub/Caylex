@@ -107,27 +107,48 @@
 //! **Sesqui-pushout rewriting** (SqPO, Corradini, Heindel, Hermann and
 //! König 2006, from my knowledge of it; [`final_pullback_complement`]). The
 //! left square is a *final* pullback complement of `l` and `m` instead of a
-//! pushout complement, and the right square a pushout. In a presheaf topos,
-//! pulling back along `m` has a right adjoint `Π_m` (on slices), and the
-//! final pullback complement of `l` and `m`, when it exists, is `Π_m(l)`
-//! with the counit as the pullback square (the adjunction `m* ⊣ Π_m` is the
-//! universal property of finality; Dyckhoff and Tholen). For a monic `l`,
-//! `Π_m(l)` is the subobject `D = ∀_m(K)`, the largest sub-`C`-set `S` of `G`
-//! with `m⁻¹(S) ⊆ l(K)`: `g ∈ D(c)` if and only if no `G(f)(g)` (`f` out of
-//! `c`) lies in `m(L ∖ l(K))`, which [`final_pullback_complement`] computes
-//! by removing the elements that reach a deleted image until none does. The
-//! square is a pullback if and only if `m⁻¹(D) = l(K)`. For `κ ∈ K`,
-//! `G(f)(m(l κ)) = m(l(K(f) κ))` with `l(K(f) κ)` kept, so `m(l κ) ∈ D`
-//! unless some kept element and some deleted element have one image: the
-//! counit is invertible exactly when the match has no conflict. If it has
-//! one, no final pullback complement exists: a final pullback complement
-//! `D'` would be a retract of `Π_m(l)` over `G` (by finality and the
-//! adjunction), so isomorphic to it (`Π_m(l) → G` is monic), and its square
-//! would be the counit's, which is not a pullback. So SqPO applies to the
-//! matches without a conflict; it deletes the dangling elements (those
-//! reaching a deleted image) instead of refusing the match. With the
-//! gluing conditions, `D` is the pushout complement (nothing dangles), and
-//! SqPO and DPO agree.
+//! pushout complement, and the right square a pushout. A pullback
+//! complement of `K –l→ L –m→ G` is a pair `K –k→ D –n→ G` with `k ; n = l ;
+//! m` whose square is a pullback; it is *final* if for every pullback
+//! square `K' –k'→ D' –n'→ G`, `K' –l'→ L –m→ G` and every `f: K' → K` with
+//! `f ; l = l'` there is a unique `u: D' → D` with `u ; n = n'` and `k' ; u =
+//! f ; k`. (In a presheaf topos the final pullback complement, when it
+//! exists, is `Π_m(l)` for the right adjoint `Π_m` of pulling back along
+//! `m`, Dyckhoff and Tholen, from my knowledge of it; the proof below does
+//! not use this.) For a monic `l`, let `D = ∀_m(K)` be the largest
+//! sub-`C`-set `S` of `G` with `m⁻¹(S) ⊆ l(K)`, that is, the largest one
+//! that meets `m(L ∖ l(K))` nowhere (sub-`C`-sets are closed under unions,
+//! so there is a largest): `g ∈ D(c)` if and only if no `G(f)(g)` (`f` out
+//! of `c`, identities included) lies in `m(L ∖ l(K))`, which
+//! [`final_pullback_complement`] computes by removing the elements that
+//! reach a deleted image until none does.
+//!
+//! - *No conflict: `D` with its inclusion `n` is the final pullback
+//!   complement.* `m(l(K))` is a sub-`C`-set (the image of the natural map
+//!   `l ; m`), and it meets `m(L ∖ l(K))` nowhere exactly when no kept and
+//!   no deleted element have one image; then `m(l(K)) ⊆ D`, so `l ; m`
+//!   factors as `k ; n`. The pullback of the monic `n` along `m` is
+//!   `m⁻¹(D)`, and `l(K) ⊆ m⁻¹(m(l(K))) ⊆ m⁻¹(D) ⊆ l(K)`, so `m⁻¹(D) =
+//!   l(K)` and the square is a pullback (`l` is monic). Finality: given `K'`,
+//!   `D'`, `n'`, `l'`, `f` as above, the image `n'(D')` is a sub-`C`-set,
+//!   and it meets `m(L ∖ l(K))` nowhere: if `n'(d') = m(x)`, then `(d', x)`
+//!   is in the pullback, `x = l'(κ') = l(f(κ'))` for some `κ' ∈ K'`, so `x`
+//!   is kept. Hence `n'(D') ⊆ D`, and `n'` factors uniquely as `u ; n` (`n`
+//!   is monic). Then `k' ; u ; n = k' ; n' = l' ; m = f ; l ; m = f ; k ;
+//!   n`, so `k' ; u = f ; k` (`n` is monic), and `u` is the only map with `u
+//!   ; n = n'`.
+//! - *A conflict: there is no pullback complement at all*, final or not.
+//!   Let `x` be deleted and `x' = l(κ)` kept with `m x = m x' = g` in `G(c)`.
+//!   In a pullback of `n: D → G` and `m`, the elements over `x` and over
+//!   `x'` are `{(d, x) : n(d) = g}` and `{(d, x') : n(d) = g}`, in bijection
+//!   by `(d, x) ↦ (d, x')`. But the pullback is `K` with the projection `l`,
+//!   which reaches `x'` (at `κ`) and not `x`. So
+//!   [`final_pullback_complement`] returns [`Error::NotWellDefined`].
+//!
+//! So SqPO applies to the matches without a conflict; it deletes the
+//! dangling elements (those reaching a deleted image) instead of refusing
+//! the match. With the gluing conditions, `D` is the pushout complement
+//! (nothing dangles, so `D = G ∖ m(L ∖ l(K))`), and SqPO and DPO agree.
 //!
 //! **Single-pushout rewriting** (SPO, Löwe 1993, from my knowledge of it).
 //! The rule is the partial map `p: L ⇀ R` with domain `l(K)` (as `r` on
@@ -140,13 +161,21 @@
 //!   and only if `r κ ∈ R₀`. The union of two valid pairs is valid, so there
 //!   is a largest one. `single_pushout` computes it from `(G ∖ m(L ∖
 //!   l(K)), R)` by repeating: shrink each to the largest sub-`C`-set inside
-//!   it; remove `m(l κ)` and `r κ` when only one of them is left. Every
-//!   valid pair stays inside (a removed element is outside every valid
-//!   pair, by induction), and at the end the pair is valid; so it is the
-//!   largest.
-//! - With `K₀ = {κ : m(l κ) ∈ D}`, the result `H` is the pushout of `D ←
-//!   K₀ → R₀` (the restrictions of `l ; m` and `r`), the partial map `G ⇀
-//!   H` is `D → H` on `D`, and the comatch `R ⇀ H` is `R₀ → H` on `R₀`.
+//!   it; remove `m(l κ)` and `r κ` when only one of them is left (a few
+//!   rounds, then a worklist that processes each removed element once;
+//!   `single_pushout` has the details). Every valid pair stays inside (a
+//!   removed element is outside every valid pair, by induction), and at the
+//!   end the pair is valid; so it is the largest.
+//! - With `K₀ = {κ : m(l κ) ∈ D}` (a sub-`C`-set: the preimage of one under
+//!   the natural map `l ; m`), the result `H` is the pushout of `D ← K₀ →
+//!   R₀` (the restrictions of `l ; m` and `r`, which land in `D` and `R₀` by
+//!   validity), the partial map `G ⇀ H` is `D → H` on `D`, and the comatch
+//!   `R ⇀ H` is `R₀ → H` on `R₀`.
+//! - *The square commutes.* `m ; (G ⇀ H)` is defined at `x ∈ L` iff `m x ∈
+//!   D`, so never at a deleted `x`, and at `x = l κ` iff `κ ∈ K₀`; `p ; (R ⇀
+//!   H)` is defined at `x` iff `x = l κ` (unique, `l` is monic) with `r κ ∈
+//!   R₀`, that is (validity) `κ ∈ K₀`. There both give the class of `m(l κ)
+//!   ~ r κ`.
 //! - *Universality.* Let `q: G ⇀ Q` and `n: R ⇀ Q` with `m ; q = p ; n`
 //!   as partial maps. Their domains form a valid pair: for `x` deleted,
 //!   `p ; n` is undefined at `x`, so `q` is undefined at `m x`; for `κ ∈
@@ -223,13 +252,14 @@ impl Rule {
 pub struct Rewrite {
     /// `D`, what remains of `G`.
     pub context: CSet,
-    /// `k: K → D`.
+    /// `k: K₀ → D`, the factorization of `K₀ ↪ K –l→ L –m→ G` through `D`
+    /// (`K₀ = K` but in SPO, see [`Rewrite::kept_interface`]).
     pub interface_into_context: NaturalMap,
     /// `d: D ↪ G`.
     pub context_into_target: NaturalMap,
     /// `H`, the result.
     pub result: CSet,
-    /// `D → H`.
+    /// `D → H`, the leg of the pushout of `D ← K₀ → R₀`.
     pub context_into_result: NaturalMap,
     /// The comatch `R₀ → H` (`R₀ = R` but in SPO, where the comatch is a
     /// partial map `R ⇀ H` with domain `R₀`).
@@ -374,7 +404,12 @@ fn subobject(c: &Copresheaves, x: &CSet, keep: &[Vec<bool>]) -> Result<Subobject
         })
         .collect();
     let part: CSet = Arc::new(Copresheaf::new(Arc::clone(category), sizes, maps)?);
-    let inclusion = NaturalMap::new(Arc::clone(&part), Arc::clone(x), kept)?;
+    // Natural by construction (release builds skip the check; see
+    // optimization-2026-11-27.md §2.2): `part(f)` sends the position of `g`
+    // to that of `x(f)(g)`, so the inclusion `i ↦ kept[i]` commutes with
+    // `f`. `Copresheaf::new` has checked that the marks are closed (an
+    // element outside would be `u32::MAX`, out of range).
+    let inclusion = NaturalMap::proven(Arc::clone(&part), Arc::clone(x), kept);
     Ok(Subobject {
         inclusion,
         position,
@@ -392,10 +427,13 @@ impl Subobject {
     fn part(&self) -> &CSet {
         self.inclusion.source()
     }
-    /// The factorization through the subobject of a map whose images it
-    /// contains.
+    /// The factorization `k` through the subobject `d` of a map `f` whose
+    /// images it contains; [`Error::NotWellDefined`] if one is outside.
+    /// Natural (release builds skip the check; see optimization-2026-11-27.md
+    /// §2.2): `d(k(K(f) κ)) = f(K(f) κ) = Z(f)(f κ) = Z(f)(d(k κ)) = d(D(f)(k
+    /// κ))` by the naturality of `f` and `d`, and `d` is injective.
     fn corestrict(&self, f: &NaturalMap) -> Result<NaturalMap> {
-        let components = f
+        let components: Vec<Vec<u32>> = f
             .components()
             .iter()
             .enumerate()
@@ -406,7 +444,16 @@ impl Subobject {
                     .collect()
             })
             .collect();
-        NaturalMap::new(Arc::clone(f.source()), Arc::clone(self.part()), components)
+        if components.iter().flatten().any(|&k| k == u32::MAX) {
+            return Err(Error::NotWellDefined(
+                "a map does not factor through a sub-C-set",
+            ));
+        }
+        Ok(NaturalMap::proven(
+            Arc::clone(f.source()),
+            Arc::clone(self.part()),
+            components,
+        ))
     }
 }
 
@@ -621,27 +668,143 @@ pub fn applicability(
     }
 }
 
-/// Shrinks the marked elements of `x` to the largest sub-`C`-set inside
-/// them: removes every marked element that some generator maps to an
-/// unmarked one, until none does. An element of a sub-`C`-set inside the
-/// marks is never removed (its images lie in the sub-`C`-set, so they stay
-/// marked, by induction on the removals), and at the end the marks are
-/// closed under the generators, hence under every morphism.
-fn largest_closed(c: &Copresheaves, x: &CSet, keep: &mut [Vec<bool>]) {
+/// Lists of `(object, element)` pairs indexed by the elements of a `C`-set,
+/// numbered object by object (`items[start[i]..start[i + 1]]` for the
+/// element `i`).
+struct Lists {
+    offsets: Vec<usize>,
+    start: Vec<usize>,
+    items: Vec<(u32, u32)>,
+}
+
+impl Lists {
+    /// The lists of the elements of `x`, filled from `(object, element,
+    /// item)` triples (each list in the order given).
+    fn new(x: &CSet, pairs: impl Iterator<Item = (usize, u32, (u32, u32))> + Clone) -> Self {
+        let mut offsets = Vec::with_capacity(x.sizes().len() + 1);
+        let mut total = 0;
+        for &n in x.sizes() {
+            offsets.push(total);
+            total += n;
+        }
+        offsets.push(total);
+        let mut start = vec![0usize; total + 1];
+        for (b, t, _) in pairs.clone() {
+            start[offsets[b] + t as usize + 1] += 1;
+        }
+        for i in 0..total {
+            start[i + 1] += start[i];
+        }
+        let mut fill = start.clone();
+        let mut items = vec![(0, 0); start[total]];
+        for (b, t, item) in pairs {
+            let at = &mut fill[offsets[b] + t as usize];
+            items[*at] = item;
+            *at += 1;
+        }
+        Self {
+            offsets,
+            start,
+            items,
+        }
+    }
+    /// The elements `e` with `s(e) = t` for a generator `s`, for each `t ∈
+    /// X(b)` (with repeats).
+    fn preimages(c: &Copresheaves, x: &CSet) -> Self {
+        let category = c.category();
+        let arcs = category.generating_set().iter().flat_map(|&s| {
+            let (a, b) = (category.dom(s), category.cod(s) as usize);
+            x.map(s)
+                .iter()
+                .enumerate()
+                .map(move |(e, &t)| (b, t, (a, e as u32)))
+        });
+        Self::new(x, arcs)
+    }
+    /// The elements `κ ∈ K(b)` with `f(κ) = t`, for each `t ∈ Z(b)` (`f: K →
+    /// Z`).
+    fn fibers(f: &NaturalMap) -> Self {
+        let pairs = f.components().iter().enumerate().flat_map(|(b, images)| {
+            images
+                .iter()
+                .enumerate()
+                .map(move |(kappa, &t)| (b, t, (b as u32, kappa as u32)))
+        });
+        Self::new(f.range(), pairs)
+    }
+    #[inline]
+    fn of(&self, b: u32, t: u32) -> &[(u32, u32)] {
+        let i = self.offsets[b as usize] + t as usize;
+        &self.items[self.start[i]..self.start[i + 1]]
+    }
+}
+
+/// The unmarked elements, as `(object, element)`.
+fn unmarked(keep: &[Vec<bool>]) -> Vec<(u32, u32)> {
+    keep.iter()
+        .enumerate()
+        .flat_map(|(b, marks)| {
+            marks
+                .iter()
+                .enumerate()
+                .filter(|&(_, &kept)| !kept)
+                .map(move |(t, _)| (b as u32, t as u32))
+        })
+        .collect()
+}
+
+/// One round of the shrinking of [`largest_closed`]: removes every marked
+/// element that some generator maps to an unmarked one (as the round goes);
+/// whether it removed any.
+fn removal_round(c: &Copresheaves, x: &CSet, keep: &mut [Vec<bool>]) -> bool {
     let category = c.category();
-    loop {
-        let mut changed = false;
-        for &s in category.generating_set() {
-            let (a, b) = (category.dom(s) as usize, category.cod(s) as usize);
-            for (e, &t) in x.map(s).iter().enumerate() {
-                if keep[a][e] && !keep[b][t as usize] {
-                    keep[a][e] = false;
-                    changed = true;
-                }
+    let mut changed = false;
+    for &s in category.generating_set() {
+        let (a, b) = (category.dom(s) as usize, category.cod(s) as usize);
+        for (e, &t) in x.map(s).iter().enumerate() {
+            if keep[a][e] && !keep[b][t as usize] {
+                keep[a][e] = false;
+                changed = true;
             }
         }
-        if !changed {
+    }
+    changed
+}
+
+/// Shrinks the marked elements of `x` to the largest sub-`C`-set inside
+/// them: the marked elements from which no path of generators reaches an
+/// unmarked one. Rounds over all the generators remove the elements that
+/// map to an unmarked one until a round removes nothing; after two rounds
+/// that removed something (the paths are longer than the schema's
+/// generators make them in graphs), a worklist removes the rest, each
+/// element once: those reached backwards from the unmarked elements along
+/// the generators.
+///
+/// **Proof.** Every removed element has a path of generators to an
+/// unmarked element, so no sub-`C`-set inside the marks contains it (the
+/// path stays in it); a round or the worklist only removes such elements.
+/// When a round removes nothing, or when the worklist is empty (every
+/// unmarked element, at its start or removed, has been processed), no
+/// marked element maps to an unmarked one by a generator: the marks are
+/// closed under the generators, hence under every morphism (each is an
+/// identity or a composite of generators). So the result is the largest
+/// sub-`C`-set inside the marks whichever way it ends. The rounds cost
+/// `Σ |X(f)|` each and can take as many rounds as the longest path (a
+/// successor map numbered upward removes one element per round); the
+/// worklist costs `O(Σ |X(f)|)` once, but more than a round to set up.
+fn largest_closed(c: &Copresheaves, x: &CSet, keep: &mut [Vec<bool>]) {
+    for _ in 0..2 {
+        if !removal_round(c, x, keep) {
             return;
+        }
+    }
+    let preimages = Lists::preimages(c, x);
+    let mut stack = unmarked(keep);
+    while let Some((b, t)) = stack.pop() {
+        for &(a, e) in preimages.of(b, t) {
+            if std::mem::replace(&mut keep[a as usize][e as usize], false) {
+                stack.push((a, e));
+            }
         }
     }
 }
@@ -695,9 +858,74 @@ pub fn rewrite_match_with(
     }
 }
 
+/// The end of the shrinking of [`single_pushout`] when two rounds did not
+/// settle it: one worklist over both sides, from every element removed so
+/// far (see there). `kk = l ; m` and `r` give the images of `K`.
+fn finish_valid_pair(
+    c: &Copresheaves,
+    kk: &NaturalMap,
+    r: &NaturalMap,
+    in_d: &mut [Vec<bool>],
+    in_r: &mut [Vec<bool>],
+) {
+    let (target, replacement) = (kk.range(), r.range());
+    let (preimages_g, preimages_r) = (
+        Lists::preimages(c, target),
+        Lists::preimages(c, replacement),
+    );
+    let (at_g, at_r) = (Lists::fibers(kk), Lists::fibers(r));
+    let (into_g, into_r) = (kk.components(), r.components());
+    let (mut removed_g, mut removed_r) = (unmarked(in_d), unmarked(in_r));
+    loop {
+        if let Some((b, t)) = removed_g.pop() {
+            for &(a, e) in preimages_g.of(b, t) {
+                if std::mem::replace(&mut in_d[a as usize][e as usize], false) {
+                    removed_g.push((a, e));
+                }
+            }
+            for &(a, kappa) in at_g.of(b, t) {
+                let y = into_r[a as usize][kappa as usize];
+                if std::mem::replace(&mut in_r[a as usize][y as usize], false) {
+                    removed_r.push((a, y));
+                }
+            }
+        } else if let Some((b, t)) = removed_r.pop() {
+            for &(a, e) in preimages_r.of(b, t) {
+                if std::mem::replace(&mut in_r[a as usize][e as usize], false) {
+                    removed_r.push((a, e));
+                }
+            }
+            for &(a, kappa) in at_r.of(b, t) {
+                let g = into_g[a as usize][kappa as usize];
+                if std::mem::replace(&mut in_d[a as usize][g as usize], false) {
+                    removed_g.push((a, g));
+                }
+            }
+        } else {
+            return;
+        }
+    }
+}
+
 /// The single-pushout rewrite (see the module documentation): the largest
 /// pair of domains `(D, R₀)`, by shrinking from `(G ∖ m(L ∖ l(K)), R)`,
 /// then the pushout of `D ← K₀ → R₀`.
+///
+/// The shrinking alternates the closures ([`largest_closed`]) and the
+/// agreement at `K` (an element of `K` whose image survives on one side
+/// only is removed on both) until nothing changes, at most twice; then one
+/// worklist over both sides finishes: an element removed from `D` removes
+/// its preimages under the generators in `G` and, for each `κ` with `m(l
+/// κ)` at it, `r κ` from `R₀`; an element removed from `R₀` does the same
+/// on the other side. **Proof** (the steps of the module documentation):
+/// every removal is forced (by induction, a removed element is outside
+/// every valid pair: a sub-`C`-set containing a preimage would contain the
+/// removed image, and validity ties `m(l κ)` to `r κ`). The alternation
+/// ends with a valid pair when a round changes nothing; the worklist starts
+/// from every element removed so far, and when it is empty every removed
+/// element has been processed, so the pair meets `m(L ∖ l(K))` nowhere, is
+/// closed under the generators on both sides, and agrees at every `κ`. Both
+/// ways end at a valid pair containing every valid pair: the largest.
 fn single_pushout(c: &Copresheaves, rule: &Rule, m: &NaturalMap) -> Result<Rewrite> {
     let (l, r) = (&rule.left, &rule.right);
     check_span(c, l, m)?;
@@ -708,19 +936,15 @@ fn single_pushout(c: &Copresheaves, rule: &Rule, m: &NaturalMap) -> Result<Rewri
     let mut in_r: Vec<Vec<bool>> = (0..replacement.sizes().len())
         .map(|a| vec![true; replacement.size(a as u32)])
         .collect();
-    loop {
+    let (into_g, into_r) = (kept_into_target.components(), r.components());
+    let mut settled = false;
+    for _ in 0..2 {
         largest_closed(c, target, &mut in_d);
         largest_closed(c, replacement, &mut in_r);
         // An element of `K` whose image survives on one side only: remove
-        // it on both (no valid pair keeps the other, see the module
-        // documentation).
+        // it on both (no valid pair keeps the other).
         let mut changed = false;
-        for (a, (into_g, into_r)) in kept_into_target
-            .components()
-            .iter()
-            .zip(r.components())
-            .enumerate()
-        {
+        for (a, (into_g, into_r)) in into_g.iter().zip(into_r).enumerate() {
             for (&g, &y) in into_g.iter().zip(into_r) {
                 let (g, y) = (g as usize, y as usize);
                 if in_d[a][g] != in_r[a][y] {
@@ -731,8 +955,12 @@ fn single_pushout(c: &Copresheaves, rule: &Rule, m: &NaturalMap) -> Result<Rewri
             }
         }
         if !changed {
+            settled = true;
             break;
         }
+    }
+    if !settled {
+        finish_valid_pair(c, &kept_into_target, r, &mut in_d, &mut in_r);
     }
     let in_k: Vec<Vec<bool>> = kept_into_target
         .components()
