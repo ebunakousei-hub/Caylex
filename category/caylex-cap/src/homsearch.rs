@@ -113,22 +113,40 @@
 //!    ≥ H` (a least member of a `G`-orbit is least in its `H`-orbit), and
 //!    monotone (more assignments do not change it), as the search of
 //!    `caylex_fincat::families` requires. With `G = Aut(Y)` it is also
-//!    sufficient, so nothing more is checked.
-//! 4. *`Aut(X)` by orbit keys.* When `Aut(X)` acts, a found map is kept if
-//!    and only if no member of its orbit was kept before, which by 2 keeps
-//!    exactly the least members. Orbit membership is decided by a complete
-//!    invariant: the canonical form of the `C`-set `Z_h` that puts `X`, `Y`
-//!    and `h` together (`symmetry`, module documentation: `Z_h ≅ Z_h'` if and
-//!    only if `h' ∈ G · h`). Before computing it, a map with `h ∘ a < h`
-//!    for a generator `a` of the acting subgroup of `Aut(X)` (or its
-//!    inverse) is dropped: it is not least, so its orbit's least member came
-//!    before it. When the acting subgroup of `Aut(X)` is trivial, its orbits
-//!    are points and the product's orbits are those of the range group,
-//!    decided by 3: no key is computed.
+//!    sufficient, so nothing more is checked. The stabilizers `H_k` are
+//!    computed once per group met and shared across the branches (a
+//!    stabilizer of values is determined by the points it fixes; the proof
+//!    is at `LevelCache`).
+//! 4. *`Aut(X)` by orbit keys* (when the acting subgroup `A` of `Aut(X)` has
+//!    more than 1024 elements). A found map is kept if and only if no member
+//!    of its orbit was kept before, which by 2 keeps exactly the least
+//!    members. Orbit membership is decided by a complete invariant: the
+//!    canonical form of the `C`-set `Z_h` that puts `X`, `Y` and `h`
+//!    together (`symmetry`, module documentation: `Z_h ≅ Z_h'` if and only
+//!    if `h' ∈ G · h`). Before computing it, a map with `h ∘ a < h` for a
+//!    generator `a` of `A` (or its inverse) is dropped: it is not least, so
+//!    its orbit's least member came before it. When `A` is trivial, its
+//!    orbits are points and the product's orbits are those of the range
+//!    group, decided by 3: nothing more is checked.
+//! 5. *`Aut(X)` element by element* (when `|A| ≤ 1024`). The `G`-orbit of
+//!    `h` is `{β ∘ h ∘ α}`, so its least member is `min_{α ∈ A} min_H(h ∘
+//!    α)`, with `min_H(t)` the least member of `H · t` (`H` the acting
+//!    subgroup of `Aut(Y)`, trivial if the range does not act). So a found
+//!    map, which is the least of its `H`-orbit by 3, is the least of its
+//!    `G`-orbit if and only if `min_H(h ∘ α) ≥ h` for every `α ∈ A`, and
+//!    that is what is tested: with `H` trivial, `h ∘ α` against `h`; with
+//!    `H`, `min_H(h ∘ α)` built greedily position by position from the
+//!    stabilizers `H_k` of 3 while it agrees with `h` (the proof is at
+//!    `precedes_up_to_range`). The maps kept are the least members, the
+//!    same as by 4, in the same order; no canonical form is computed, and
+//!    the maps dropped are not even built.
 //!
 //! So [`homomorphisms_up_to`] returns, in increasing order, one solution per
-//! orbit, the least. Under `Aut(Y)` alone it does not compute canonical
-//! forms; under `Aut(X)`, one per solution that passes the generator test.
+//! orbit, the least. Under `Aut(Y)` alone, or a small `Aut(X)`, it does not
+//! compute canonical forms; under a large `Aut(X)`, one per solution that
+//! passes the generator test. (The unit tests compare 4 and 5 on graphs
+//! with many automorphisms; `tests/review_search.rs` checks both against
+//! orbits listed by brute force.)
 use crate::copresheaves::{CSet, Copresheaves, NaturalMap};
 use crate::error::{Error, Result};
 use crate::symmetry::{OrbitKeys, automorphisms};
@@ -136,7 +154,8 @@ use caylex_bsgs::PermutationGroup;
 pub use caylex_cset::Budget;
 use caylex_fincat::ValidatedFinCat;
 use caylex_fincat::families::{ArcMaps, Problem, Prune, Search};
-use std::collections::HashSet;
+use std::cell::{OnceCell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -403,17 +422,32 @@ impl Prune for Constraints<'_> {
     }
 }
 
-/// A level of [`RangeLeast`]: the stabilizer in the acting group of the
-/// values at the positions before it, with the least point of each orbit,
-/// or `None` once the stabilizer is trivial.
+/// A level of [`RangeLeast`]: a subgroup of the acting group `H` (the
+/// stabilizer of the values at the positions before it), or `None` once it
+/// is trivial, and its number in the [`LevelCache`] (`usize::MAX` outside
+/// it).
 struct Level {
-    orbits: Option<(PermutationGroup, Vec<u32>, Vec<bool>)>,
+    orbits: Option<Orbits>,
+    id: usize,
+}
+
+/// A non-trivial level: its group, the least point of the orbit of each
+/// point, whether each point is fixed (its orbit is that point), and a
+/// Schreier forest of the orbits, built on first use.
+struct Orbits {
+    group: PermutationGroup,
+    least: Vec<u32>,
+    alone: Vec<bool>,
+    forest: OnceCell<Forest>,
 }
 
 impl Level {
     fn of(group: PermutationGroup) -> Self {
         if group.is_trivial() {
-            return Self { orbits: None };
+            return Self {
+                orbits: None,
+                id: usize::MAX,
+            };
         }
         let degree = group.degree();
         let (mut least, mut alone) = (vec![0u32; degree], vec![false; degree]);
@@ -424,10 +458,173 @@ impl Level {
             }
         }
         Self {
-            orbits: Some((group, least, alone)),
+            orbits: Some(Orbits {
+                group,
+                least,
+                alone,
+                forest: OnceCell::new(),
+            }),
+            id: usize::MAX,
         }
     }
+    /// The least point of the orbit of `p`.
+    #[inline]
+    fn least(&self, p: u32) -> u32 {
+        match &self.orbits {
+            None => p,
+            Some(orbits) => orbits.least[p as usize],
+        }
+    }
+    /// The image of `z` under `w_p`, an element of the level that maps `p`
+    /// to the least point of its orbit (the same element for every `z`).
+    fn to_least(&self, p: u32, z: u32) -> u32 {
+        match &self.orbits {
+            None => z,
+            Some(orbits) => orbits
+                .forest
+                .get_or_init(|| Forest::new(&orbits.group, &orbits.least))
+                .apply(p, z),
+        }
+    }
+    /// The points the level fixes, as a bit set over `0..degree`.
+    fn fixed_points(&self, degree: usize) -> Vec<u64> {
+        let mut bits = vec![0u64; degree.div_ceil(64)];
+        for p in 0..degree {
+            let fixed = self.orbits.as_ref().is_none_or(|o| o.alone[p]);
+            if fixed {
+                bits[p / 64] |= 1 << (p % 64);
+            }
+        }
+        bits
+    }
 }
+
+/// A Schreier forest of the orbits of a group: each orbit is a tree rooted
+/// at its least point, `parent[y] = x` with `y = s(x)` for the generator
+/// `s` whose inverse is `inverses[step[y]]` (a root is its own parent).
+struct Forest {
+    parent: Vec<u32>,
+    step: Vec<u32>,
+    inverses: Vec<Vec<u32>>,
+}
+
+impl Forest {
+    /// Breadth-first from the least point of each orbit along the
+    /// generators: the orbit of a point of a finite group is what its
+    /// generators reach from it, so every point is reached.
+    fn new(group: &PermutationGroup, least: &[u32]) -> Self {
+        let n = least.len();
+        let generators: Vec<&[u32]> = group.generators().map(|g| g.images()).collect();
+        let inverses = generators
+            .iter()
+            .map(|g| {
+                let mut inverse = vec![0u32; n];
+                for (x, &y) in g.iter().enumerate() {
+                    inverse[y as usize] = x as u32;
+                }
+                inverse
+            })
+            .collect();
+        let (mut parent, mut step) = (vec![u32::MAX; n], vec![u32::MAX; n]);
+        let mut queue: Vec<u32> = (0..n as u32).filter(|&p| least[p as usize] == p).collect();
+        for &root in &queue {
+            parent[root as usize] = root;
+        }
+        let mut at = 0;
+        while at < queue.len() {
+            let x = queue[at];
+            at += 1;
+            for (i, g) in generators.iter().enumerate() {
+                let y = g[x as usize];
+                if parent[y as usize] == u32::MAX {
+                    parent[y as usize] = x;
+                    step[y as usize] = i as u32;
+                    queue.push(y);
+                }
+            }
+        }
+        debug_assert_eq!(queue.len(), n, "the forest reaches every point");
+        Self {
+            parent,
+            step,
+            inverses,
+        }
+    }
+    /// `w_p(z)` for `w_p = s_d⁻¹ ∘ … ∘ s_1⁻¹`, where `p = s_1(x_1)`, `x_1 =
+    /// s_2(x_2)`, …, `x_{d−1} = s_d(root)` is the path of `p` to its root:
+    /// `w_p` is in the group and maps `p` to the root.
+    fn apply(&self, mut p: u32, mut z: u32) -> u32 {
+        while self.parent[p as usize] != p {
+            z = self.inverses[self.step[p as usize] as usize][z as usize];
+            p = self.parent[p as usize];
+        }
+        z
+    }
+}
+
+/// The levels [`RangeLeast`] has met, shared across the branches of the
+/// search (module documentation, *Symmetry reduction*, 3).
+///
+/// **Why sharing keeps the answers.** Let `K = Stab_H(S)` be the level of a
+/// set `S` of values and `F ⊇ S` the points `K` fixes. Then `K ⊆ Stab_H(F)`
+/// (it fixes `F`) and `Stab_H(F) ⊆ Stab_H(S) = K` (as `S ⊆ F`), so `K =
+/// Stab_H(F)`: a level is determined by its fixed points, and two levels
+/// with the same fixed points are the same group, with the same orbits.
+/// The stabilizer of `g` in it is `Stab_H(F ∪ {g})`, determined by the
+/// level and `g`. So a level taken from the cache has the orbits (`least`,
+/// `alone`) that the level computed afresh would have, and every check
+/// answers as it would without the cache. The cache only saves the calls to
+/// `point_stabilizer` and the orbit computations.
+#[derive(Default)]
+struct LevelCache {
+    /// The levels, by their fixed points.
+    by_fixed: HashMap<Vec<u64>, Rc<Level>>,
+    /// `(id of a level, g)` → the level of the stabilizer of `g` in it.
+    children: HashMap<(usize, u32), Rc<Level>>,
+}
+
+impl LevelCache {
+    /// At most this many levels are kept (more are computed, not kept).
+    const LEVELS: usize = 1 << 10;
+    /// At most this many children are remembered.
+    const CHILDREN: usize = 1 << 16;
+
+    /// The level `level` (if it is new, numbered and kept while there is
+    /// room), or the one already kept with the same fixed points.
+    fn intern(&mut self, mut level: Level, degree: usize) -> Rc<Level> {
+        let fixed = level.fixed_points(degree);
+        if let Some(known) = self.by_fixed.get(&fixed) {
+            return Rc::clone(known);
+        }
+        if self.by_fixed.len() >= Self::LEVELS {
+            return Rc::new(level);
+        }
+        level.id = self.by_fixed.len();
+        let level = Rc::new(level);
+        self.by_fixed.insert(fixed, Rc::clone(&level));
+        level
+    }
+    /// The level of the stabilizer of `g` in the non-trivial `level`.
+    fn child(&mut self, level: &Level, g: u32, degree: usize) -> Result<Rc<Level>> {
+        let key = (level.id, g);
+        if level.id != usize::MAX
+            && let Some(child) = self.children.get(&key)
+        {
+            return Ok(Rc::clone(child));
+        }
+        let orbits = level.orbits.as_ref().expect("a non-trivial level");
+        let child = self.intern(Level::of(orbits.group.point_stabilizer(g)?), degree);
+        if level.id != usize::MAX && self.children.len() < Self::CHILDREN {
+            self.children.insert(key, Rc::clone(&child));
+        }
+        Ok(child)
+    }
+}
+
+/// The levels of [`RangeLeast`] for the positions checked so far, shared
+/// with the caller of the search (the test of `Aut(X)` in
+/// [`homomorphisms_up_to`] reads them for each solution found).
+type Levels = Rc<RefCell<Vec<Rc<Level>>>>;
 
 /// The pruning by the automorphisms of the range (see the module
 /// documentation, *Symmetry reduction*): the values at the positions
@@ -440,7 +637,9 @@ struct RangeLeast {
     /// The global value of each variable (`u32::MAX` if unassigned).
     value: Vec<u32>,
     checked: usize,
-    levels: Vec<Rc<Level>>,
+    levels: Levels,
+    cache: LevelCache,
+    degree: usize,
     error: Option<Error>,
 }
 
@@ -450,12 +649,17 @@ impl RangeLeast {
         for (k, &var) in order.iter().enumerate() {
             position[var] = k;
         }
+        let degree = group.degree();
+        let mut cache = LevelCache::default();
+        let top = cache.intern(Level::of(group), degree);
         Self {
             value: vec![u32::MAX; order.len()],
             position,
             order,
             checked: 0,
-            levels: vec![Rc::new(Level::of(group))],
+            levels: Rc::new(RefCell::new(vec![top])),
+            cache,
+            degree,
             error: None,
         }
     }
@@ -467,32 +671,33 @@ impl RangeLeast {
         if self.error.is_some() {
             return false;
         }
+        let mut levels = self.levels.borrow_mut();
         while self.checked < self.order.len() {
             let g = self.value[self.order[self.checked]];
             if g == u32::MAX {
                 break;
             }
-            let top = Rc::clone(self.levels.last().expect("a level per checked position"));
+            let top = Rc::clone(levels.last().expect("a level per checked position"));
             let next = match &top.orbits {
-                None => Rc::clone(&top),
-                Some((group, least, alone)) => {
-                    if least[g as usize] != g {
+                None => top,
+                Some(orbits) => {
+                    if orbits.least[g as usize] != g {
                         return false;
                     }
-                    if alone[g as usize] {
-                        Rc::clone(&top)
+                    if orbits.alone[g as usize] {
+                        top
                     } else {
-                        match group.point_stabilizer(g) {
-                            Ok(stabilizer) => Rc::new(Level::of(stabilizer)),
+                        match self.cache.child(&top, g, self.degree) {
+                            Ok(child) => child,
                             Err(e) => {
-                                self.error = Some(e.into());
+                                self.error = Some(e);
                                 return false;
                             }
                         }
                     }
                 }
             };
-            self.levels.push(next);
+            levels.push(next);
             self.checked += 1;
         }
         true
@@ -502,7 +707,7 @@ impl RangeLeast {
         let k = self.position[var];
         if k < self.checked {
             self.checked = k;
-            self.levels.truncate(k + 1);
+            self.levels.borrow_mut().truncate(k + 1);
         }
     }
 }
@@ -561,9 +766,22 @@ fn element_offsets(x: &CSet, objects: usize) -> Vec<usize> {
 /// What [`search`] passes to its caller with each natural map: the values
 /// of the variables (`offsets[c] + x` for `x ∈ X(c)`) and the search order.
 struct Found<'s> {
-    map: NaturalMap,
+    /// Builds the natural map, checking naturality ([`NaturalMap::new`]) and
+    /// the constraints ([`satisfies`]) again: called for every map returned
+    /// (a map the caller drops is not built).
+    map: &'s dyn Fn() -> Result<NaturalMap>,
     values: &'s [u32],
+    /// The first variable of each object (`offsets[objects]` the total).
+    offsets: &'s [usize],
     order: &'s [usize],
+    /// With a range group: the levels of [`RangeLeast`] for this map (`k`
+    /// the stabilizer of its values at the positions before `k`).
+    levels: Option<&'s [Rc<Level>]>,
+    /// The object of each variable, and the global number of the first
+    /// element of each `Y(c)` (the global value of `var` is
+    /// `offsets_y[object[var]] + values[var]`).
+    object: &'s [u32],
+    offsets_y: &'s [usize],
 }
 
 /// Calls `found` on each natural map `x ⇒ y` satisfying `options` (and the
@@ -633,6 +851,9 @@ fn search(
             Some(here)
         })
         .collect();
+    let range_least = range.map(|group| RangeLeast::new(order.clone(), group));
+    let levels = range_least.as_ref().map(|least| Rc::clone(&least.levels));
+    let (object_of, offsets_of) = (object.clone(), offsets_y.clone());
     let constraints = Constraints {
         unassigned: (0..objects as u32).map(|a| x.size(a)).collect(),
         untaken: range_sizes,
@@ -655,7 +876,7 @@ fn search(
             by_marked: (0..objects as u32).map(|a| vec![0; y.size(a)]).collect(),
             by_unmarked: (0..objects as u32).map(|a| vec![0; y.size(a)]).collect(),
         }),
-        range_least: range.map(|group| RangeLeast::new(order.clone(), group)),
+        range_least,
     };
     let mut s = Search::new(&problem, order.clone(), constraints);
     let mut ran = Ok(());
@@ -665,20 +886,25 @@ fn search(
         .all(|&(a, e, v)| s.assign(offsets[a as usize] + e as usize, v))
     {
         ran = s.try_run(|values| {
-            let components = offsets
-                .windows(2)
-                .map(|w| values[w[0]..w[1]].to_vec())
-                .collect();
-            let map = NaturalMap::new(Arc::clone(x), Arc::clone(y), components)?;
-            if !satisfies(&map, monic, epic, options) {
-                return Err(Error::UniversalPropertyFails(
-                    "a found homomorphism violates its constraints",
-                ));
-            }
+            let map = || {
+                let map =
+                    NaturalMap::new(Arc::clone(x), Arc::clone(y), components(&offsets, values))?;
+                if !satisfies(&map, monic, epic, options) {
+                    return Err(Error::UniversalPropertyFails(
+                        "a found homomorphism violates its constraints",
+                    ));
+                }
+                Ok(map)
+            };
+            let levels = levels.as_ref().map(|levels| levels.borrow());
             found(Found {
-                map,
+                map: &map,
                 values,
+                offsets: &offsets,
                 order: &order,
+                levels: levels.as_deref().map(Vec::as_slice),
+                object: &object_of,
+                offsets_y: &offsets_of,
             })
         });
     }
@@ -686,6 +912,15 @@ fn search(
         return Err(e);
     }
     ran
+}
+
+/// The components of the natural map with the values `values` of the
+/// variables (numbered from `offsets[c]` at each object `c`).
+fn components(offsets: &[usize], values: &[u32]) -> Vec<Vec<u32>> {
+    offsets
+        .windows(2)
+        .map(|w| values[w[0]..w[1]].to_vec())
+        .collect()
 }
 
 /// Whether a natural map satisfies the constraints (checked again on each
@@ -737,7 +972,7 @@ pub(crate) fn first(
 ) -> Result<Option<NaturalMap>> {
     let mut out = None;
     search(c, x, y, options, hooks, &mut |found| {
-        out = Some(found.map);
+        out = Some((found.map)()?);
         Ok(false)
     })?;
     Ok(out)
@@ -772,7 +1007,7 @@ pub(crate) fn collect(
             overflow = true;
             return Ok(false);
         }
-        out.push(found.map);
+        out.push((found.map)()?);
         Ok(true)
     })?;
     if overflow {
@@ -842,17 +1077,108 @@ pub enum Symmetry {
 }
 
 /// Whether `h ∘ a` (the map `x ↦ h(a(x))`, for a permutation `a` of the
-/// elements of `X`) precedes `h` in the lexicographic order of the values in
-/// the search order.
-fn precedes(values: &[u32], order: &[usize], a: &caylex_permutation::Permutation) -> bool {
-    let images = a.images();
-    for &var in order {
-        let (moved, here) = (values[images[var] as usize], values[var]);
+/// elements of `X`, given by its images) precedes `h` in the lexicographic
+/// order of the values in the search order, comparing from position
+/// `start` on (before it, `a` fixes the positions, so `h ∘ a` and `h`
+/// agree there).
+fn precedes(values: &[u32], order: &[usize], a: &[u32], start: usize) -> bool {
+    for &var in &order[start..] {
+        let (moved, here) = (values[a[var] as usize], values[var]);
         if moved != here {
             return moved < here;
         }
     }
     false
+}
+
+/// Whether the least member of the `H`-orbit of `h ∘ a` precedes `h`, for an
+/// `h` that passed [`RangeLeast`] (`levels` its levels: `levels[k]` is the
+/// stabilizer in `H` of the values of `h` at the positions before `k`).
+///
+/// **Proof.** For `t = h ∘ a`, the least member of `H · t` is found greedily
+/// (module documentation, *Symmetry reduction*, 5): with `K_1 = H` and `γ_0
+/// = 1`, its value at position `k` is the least point `q_k` of the
+/// `K_k`-orbit of `z_k = γ_{k−1}(t(π_k))`, where `K_{k+1}` is the
+/// stabilizer of `q_k` in `K_k` and `γ_k = w ∘ γ_{k−1}` for any `w ∈ K_k`
+/// with `w(z_k) = q_k`. (The members of `H · t` with the values `q_1, …,
+/// q_{k−1}` at the first positions are `K_k ∘ γ_{k−1} · t`; the least value
+/// at position `k` among them is `q_k`, reached exactly by `K_{k+1} ∘ γ_k`.)
+/// While `q_j = h(π_j)` for `j < k`, `K_k` is the stabilizer of the values
+/// of `h` before `k`, which is `levels[k]`; so the comparison with `h` reads
+/// only these levels, and stops at the first position where `q_k ≠ h(π_k)`.
+/// The element `w` is the one of the level's Schreier forest. Before
+/// position `start`, `a` fixes the positions, so `z_k = h(π_k)`, which is
+/// the least point of its orbit under `levels[k]` (`h` passed
+/// [`RangeLeast`]): `q_k = h(π_k)` and `γ_k = 1` there, and the comparison
+/// starts at `start`.
+fn precedes_up_to_range(found: &Found<'_>, levels: &[Rc<Level>], a: &[u32], start: usize) -> bool {
+    let global = |var: usize| {
+        (found.offsets_y[found.object[var] as usize] + found.values[var] as usize) as u32
+    };
+    // `γ` as the steps `(k, z_k)`: apply `w_{z_k}` of level `k`, in order.
+    let mut steps: Vec<(usize, u32)> = Vec::new();
+    for (k, &var) in found.order.iter().enumerate().skip(start) {
+        // `a` keeps objects, so `a(var)` is an element of the object of
+        // `var`, and its global value is one of `Y` there.
+        let mut z = global(a[var] as usize);
+        for &(j, p) in &steps {
+            z = levels[j].to_least(p, z);
+        }
+        let (least, here) = (levels[k].least(z), global(var));
+        if least != here {
+            return least < here;
+        }
+        if least != z {
+            steps.push((k, z));
+        }
+    }
+    false
+}
+
+/// How [`homomorphisms_up_to`] tells whether a solution is the least of its
+/// orbit under the acting subgroup `A` of `Aut(X)` (with the range group
+/// `H`, if it acts; module documentation, *Symmetry reduction*, 4 and 5).
+enum DomainTest {
+    /// Every element of `A` but the identity, as images on the elements of
+    /// `X` (for a small `A`), each with the first position of the search
+    /// order that it moves (filled at the first solution, when the order is
+    /// known): a solution is kept iff none of them, followed by the least
+    /// member of the `H`-orbit, gives a smaller map.
+    Elements(Vec<Vec<u32>>, Vec<usize>),
+    /// For a large `A`: its generators and their inverses (a solution that
+    /// one of them makes smaller is dropped), and the orbit keys (a solution
+    /// is kept iff no member of its orbit was).
+    Keys(Vec<Vec<u32>>, OrbitKeys),
+}
+
+impl DomainTest {
+    /// The test for `A` acting on `x` ([`Self::Elements`] if `|A|` is at
+    /// most `bound`).
+    fn new(
+        group: &PermutationGroup,
+        bound: usize,
+        keys: impl FnOnce() -> Result<OrbitKeys>,
+    ) -> Result<Self> {
+        if let Some(elements) = group.elements(bound)? {
+            let elements = elements
+                .into_iter()
+                .filter(|a| !a.is_identity())
+                .map(|a| a.images().to_vec())
+                .collect();
+            return Ok(Self::Elements(elements, Vec::new()));
+        }
+        let mut generators: Vec<Vec<u32>> =
+            group.generators().map(|a| a.images().to_vec()).collect();
+        generators.extend(group.generators().map(|a| a.inverse().images().to_vec()));
+        Ok(Self::Keys(generators, keys()?))
+    }
+    /// The largest `|A|` tested element by element: each solution then
+    /// costs at most `|A|` comparisons (most stop at the first positions),
+    /// against one canonical form of `Z_h` per solution with keys. Measured
+    /// (`examples/search_review_bench.rs`, instructions): with `|A| = 720`
+    /// the elements cost a third of the keys, with `|A| = 5040` one and a
+    /// half to three times as much. The choice changes no answer.
+    const ELEMENTS: usize = 1 << 10;
 }
 
 /// One natural map `x ⇒ y` satisfying `options` from each orbit of the
@@ -862,8 +1188,9 @@ fn precedes(values: &[u32], order: &[usize], a: &caylex_permutation::Permutation
 /// member of the orbit in the list of [`homomorphisms`]; so the result is the
 /// subsequence of that list keeping the first member of each orbit (see the
 /// module documentation). [`Error::LimitExceeded`] if there are more than
-/// `limit` orbits; the automorphism groups and the orbit keys are computed
-/// within `budget`, whose errors are returned.
+/// `limit` orbits; the automorphism groups and the orbit keys (needed only
+/// when the acting subgroup of `Aut(x)` has more than 1024 elements) are
+/// computed within `budget`, whose errors are returned.
 pub fn homomorphisms_up_to(
     c: &Copresheaves,
     x: &CSet,
@@ -872,6 +1199,27 @@ pub fn homomorphisms_up_to(
     symmetry: Symmetry,
     budget: &Budget,
     limit: usize,
+) -> Result<Vec<NaturalMap>> {
+    up_to(
+        c,
+        x,
+        y,
+        options,
+        (symmetry, budget, limit),
+        DomainTest::ELEMENTS,
+    )
+}
+
+/// [`homomorphisms_up_to`], testing `Aut(X)` element by element when it has
+/// at most `elements` elements, by orbit keys otherwise (the two tests give
+/// the same answers; the unit tests compare them).
+fn up_to(
+    c: &Copresheaves,
+    x: &CSet,
+    y: &CSet,
+    options: &SearchOptions,
+    (symmetry, budget, limit): (Symmetry, &Budget, usize),
+    elements: usize,
 ) -> Result<Vec<NaturalMap>> {
     prepare(c, x, y, options)?;
     let category = &**c.category();
@@ -916,20 +1264,17 @@ pub fn homomorphisms_up_to(
     } else {
         None
     };
-    let domain = if let Some(group) = domain_group {
-        let mut generators: Vec<caylex_permutation::Permutation> =
-            group.generators().cloned().collect();
-        generators.extend(group.generators().map(|a| a.inverse()));
-        // Without the range acting, every element of `Y` is fixed.
-        if !acts_on_range {
-            for f in &mut fixed_y {
-                f.fill(true);
+    let mut domain = match domain_group {
+        Some(group) => Some(DomainTest::new(&group, elements, || {
+            // Without the range acting, every element of `Y` is fixed.
+            if !acts_on_range {
+                for f in &mut fixed_y {
+                    f.fill(true);
+                }
             }
-        }
-        let keys = OrbitKeys::new(category, x, y, &fixed_x, &fixed_y, budget)?;
-        Some((generators, keys))
-    } else {
-        None
+            OrbitKeys::new(category, x, y, &fixed_x, &fixed_y, budget)
+        })?),
+        None => None,
     };
     let mut seen = HashSet::new();
     let mut out = Vec::new();
@@ -939,28 +1284,163 @@ pub fn homomorphisms_up_to(
         ..Hooks::default()
     };
     search(c, x, y, options, hooks, &mut |found| {
-        if let Some((generators, keys)) = &domain {
-            // A map with a smaller image is not the least of its orbit; the
-            // least was found before it (see the module documentation).
-            if generators
-                .iter()
-                .any(|a| precedes(found.values, found.order, a))
-            {
-                return Ok(true);
+        match &mut domain {
+            None => {}
+            Some(DomainTest::Elements(elements, starts)) => {
+                if starts.is_empty() {
+                    // The elements that fix the longest prefix first: they
+                    // are few (a stabilizer of many points), cheap (the
+                    // comparison starts late) and catch the local
+                    // reorderings that make most maps not least. The order
+                    // of the tests changes no answer.
+                    let start = |a: &[u32]| {
+                        found
+                            .order
+                            .iter()
+                            .position(|&var| a[var] as usize != var)
+                            .expect("an element other than the identity moves a point")
+                    };
+                    elements.sort_by_cached_key(|a| std::cmp::Reverse(start(a)));
+                    *starts = elements.iter().map(|a| start(a)).collect();
+                }
+                // Not the least of its orbit (module documentation, 5).
+                let smaller = match found.levels {
+                    None => elements
+                        .iter()
+                        .zip(starts.iter())
+                        .any(|(a, &start)| precedes(found.values, found.order, a, start)),
+                    Some(levels) => elements
+                        .iter()
+                        .zip(starts.iter())
+                        .any(|(a, &start)| precedes_up_to_range(&found, levels, a, start)),
+                };
+                if smaller {
+                    return Ok(true);
+                }
             }
-            if !seen.insert(keys.key(found.map.components())?) {
-                return Ok(true);
+            Some(DomainTest::Keys(generators, keys)) => {
+                // A map with a smaller image is not the least of its orbit;
+                // the least was found before it (module documentation, 4).
+                if generators
+                    .iter()
+                    .any(|a| precedes(found.values, found.order, a, 0))
+                {
+                    return Ok(true);
+                }
+                if !seen.insert(keys.key(&components(found.offsets, found.values))?) {
+                    return Ok(true);
+                }
             }
         }
         if out.len() == limit {
             overflow = true;
             return Ok(false);
         }
-        out.push(found.map);
+        out.push((found.map)()?);
         Ok(true)
     })?;
     if overflow {
         return Err(Error::LimitExceeded { limit });
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    //! The two tests of `Aut(X)` (element by element, and by orbit keys)
+    //! against each other, on graphs with many automorphisms: disjoint
+    //! copies of small graphs, renumbered.
+    use super::*;
+    use caylex_fincat::Copresheaf;
+
+    struct Rng(u64);
+    impl Rng {
+        fn below(&mut self, n: usize) -> usize {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            ((z ^ (z >> 31)) % n as u64) as usize
+        }
+        fn permutation(&mut self, n: usize) -> Vec<u32> {
+            let mut p: Vec<u32> = (0..n as u32).collect();
+            for i in (1..n).rev() {
+                p.swap(i, self.below(i + 1));
+            }
+            p
+        }
+    }
+
+    /// `k` copies of a random graph with `v` vertices and `e` edges, the
+    /// vertices and the edges renumbered at random.
+    fn copies(c: &Arc<ValidatedFinCat>, rng: &mut Rng, k: usize, v: usize, e: usize) -> CSet {
+        let edges: Vec<(u32, u32)> = (0..e)
+            .map(|_| (rng.below(v) as u32, rng.below(v) as u32))
+            .collect();
+        let (pv, pe) = (rng.permutation(k * v), rng.permutation(k * e));
+        let (mut s, mut t) = (vec![0; k * e], vec![0; k * e]);
+        for copy in 0..k {
+            for (i, &(a, b)) in edges.iter().enumerate() {
+                let edge = pe[copy * e + i] as usize;
+                s[edge] = pv[copy * v + a as usize];
+                t[edge] = pv[copy * v + b as usize];
+            }
+        }
+        let maps = vec![
+            (0..(k * e) as u32).collect(),
+            (0..(k * v) as u32).collect(),
+            s,
+            t,
+        ];
+        Arc::new(Copresheaf::new(Arc::clone(c), vec![k * e, k * v], maps).unwrap())
+    }
+
+    #[test]
+    fn elements_and_keys_agree() {
+        let c = Arc::new(
+            ValidatedFinCat::from_fn(2, vec![0, 1, 0, 0], vec![0, 1, 1, 1], vec![0, 1], |f, g| {
+                match (f, g) {
+                    (0, g) => Some(g),
+                    (f, 1) => Some(f),
+                    _ => None,
+                }
+            })
+            .unwrap(),
+        );
+        let graphs = Copresheaves::new(Arc::clone(&c));
+        let mut rng = Rng(11);
+        let budget = Budget::default();
+        let rounds = if cfg!(debug_assertions) { 40 } else { 120 };
+        let mut kept = 0;
+        for round in 0..rounds {
+            let (k, v, e) = (1 + rng.below(3), 1 + rng.below(3), rng.below(3));
+            let x = copies(&c, &mut rng, k, v, e);
+            let (k, v, e) = (1 + rng.below(2), 1 + rng.below(3), rng.below(4));
+            let y = copies(&c, &mut rng, k, v, e);
+            let mut options = match round % 4 {
+                0 => SearchOptions::monic(),
+                1 => SearchOptions::epic(),
+                _ => SearchOptions::default(),
+            };
+            if round % 5 == 0 && y.size(1) > 0 {
+                options = options.with_initial(1, 0, rng.below(y.size(1)) as u32);
+            }
+            for symmetry in [Symmetry::Domain, Symmetry::Both] {
+                let run = |elements| {
+                    up_to(
+                        &graphs,
+                        &x,
+                        &y,
+                        &options,
+                        (symmetry, &budget, 1 << 16),
+                        elements,
+                    )
+                };
+                let (by_elements, by_keys) = (run(usize::MAX), run(0));
+                assert_eq!(by_elements, by_keys, "{symmetry:?} {options:?}");
+                kept += by_keys.map_or(0, |found| found.len());
+            }
+        }
+        assert!(kept > 100);
+    }
 }

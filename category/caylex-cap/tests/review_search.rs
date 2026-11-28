@@ -608,14 +608,25 @@ fn large_symmetric_groups_on_sets() {
     for symmetry in [Symmetry::Range, Symmetry::Domain, Symmetry::Both] {
         assert_eq!(count(&six, &six, SearchOptions::iso(), symmetry), 1);
     }
-    // With `h(0) = 0`: the stabilizers are `Sym(5)` on the other points. Up
-    // to `Sym(5)` on the range, the maps of the 5 other points are the
-    // partitions of 5 labelled points with at most one block marked as
-    // going to 0 and at most 3 others: Σ_k S(5, k) (k ≤ 3) unmarked + the
-    // same with one marked block, Σ_{k ≤ 4} k · S(5, k)... checked against
-    // the brute force instead.
+    // With `h(0) = 0` the groups are the stabilizers (`Sym(5)` on the other
+    // points of each side): checked against the brute force.
     let options = SearchOptions::default().with_initial(0, 0, 0);
     assert!(check_case(&cs, &six, &four, &options) || cfg!(debug_assertions));
+    // `Sym(7)` (5040 elements) on the domain: the orbit keys rather than
+    // the elements. Maps from 7 points to 3: `S(7, 1) + S(7, 2) + S(7, 3)`
+    // up to `Sym(3)`, the multisets `C(9, 2)` up to `Sym(7)`, the partitions
+    // of 7 into at most 3 parts up to both.
+    let (seven, three) = (set(7), set(3));
+    for (symmetry, expected) in [
+        (Symmetry::Range, 1 + 63 + 301),
+        (Symmetry::Domain, 36),
+        (Symmetry::Both, 8),
+    ] {
+        assert_eq!(
+            count(&seven, &three, SearchOptions::default(), symmetry),
+            expected
+        );
+    }
 }
 
 /// Empty `C`-sets, objects with no element, and unsatisfiable initial
