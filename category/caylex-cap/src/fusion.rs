@@ -865,51 +865,158 @@ impl<K: Field> FusionCategory<K> {
     /// a r' + b`, F-, R-symbols and pivotal coefficients the products of
     /// those of the factors (the braiding and pivotal structure present iff
     /// both factors have them); [`Error::CategoryMismatch`] for different
-    /// fields. Checked by the constructors.
+    /// fields.
+    ///
+    /// **Assembled from the factors.** The product is an internal
+    /// construction from two checked categories, whose axioms follow from
+    /// theirs, so release builds do not re-check the pentagon, the
+    /// hexagons and the pivotal structure, and take the inverses of the
+    /// F-matrices from the factors; debug builds check everything the
+    /// constructors check. The rigidity scalars are computed (and the
+    /// second snake checked) as by [`FusionCategory::new`], and the R-symbols
+    /// and pivotal coefficients are inverted as by the constructors, so the
+    /// category is the one the checked constructors build from the same
+    /// symbols. Proof:
+    ///
+    /// - The admissible indices of the product are the pairs of admissible
+    ///   indices of the factors (`N^{(c,c')}_{(a,a')(b,b')} = N_{ab}^c
+    ///   N_{a'b'}^{c'}`), in lexicographic order, so `F^{(a,a')(b,b')(c,c')}_{(d,d')}`
+    ///   is the Kronecker product `F^{abc}_d ⊗ F^{a'b'c'}_{d'}`, whose
+    ///   inverse is `(F^{abc}_d)⁻¹ ⊗ (F^{a'b'c'}_{d'})⁻¹`, the unique inverse,
+    ///   which elimination also finds.
+    /// - Each side of the pentagon and of the hexagons of the product is the
+    ///   product of the same side for `C` and for `D`: each term is a
+    ///   product of symbols, and a sum over the admissible pairs `(f, f')`
+    ///   is the product of the two sums. The symbols with a unit index are
+    ///   `1 · 1`, as the unit `(0, 0)` has unit components.
+    /// - Pivotal structure (a sketch): identify `Hom((c, c'), (X ⊠ X') ⊗ (Y
+    ///   ⊠ Y'))` with `Hom(c, X ⊗ Y) ⊗ Hom(c', X' ⊗ Y')`, the pieces `((a,
+    ///   a'), (b, b'))` with the pairs of pieces and the multiplicity index
+    ///   `i_1 x'_{a'} + i_2` with `(i_1, i_2)`. On the objects `X ⊠ X'`
+    ///   (multiplicities `x_a x'_{a'}`), which include the simples and are
+    ///   closed under `⊗` and duals, the associators, unitors, evaluations
+    ///   and coevaluations (left and right), and the tensor products and
+    ///   composites of morphisms, are the Kronecker products of those of
+    ///   `C` and `D` under these identifications, as each acts on the
+    ///   simple components by a product of symbols (`F`, `e`, `t`) and on
+    ///   the multiplicity indices by the identity. The checks of
+    ///   [`crate::check::pivotal_coherence`] on the simples are equalities
+    ///   between such composites with the same bracketings at both ends, so
+    ///   each is the Kronecker product of the same equality in `C` and in
+    ///   `D`, both of which passed it in [`FusionCategory::with_pivotal`].
     pub fn deligne_product(&self, other: &Self) -> Result<Self> {
         if self.field != other.field {
             return Err(Error::CategoryMismatch);
         }
         let k = &self.field;
         let s = other.rank();
-        let split = |x: usize| (x / s, x % s);
-        let product = FusionCategory::new(
-            k.clone(),
-            self.rules.deligne_product(&other.rules)?,
-            |[a, b, c, d, e, f]| {
-                let ((a1, a2), (b1, b2), (c1, c2), (d1, d2), (e1, e2), (f1, f2)) =
-                    (split(a), split(b), split(c), split(d), split(e), split(f));
-                let missing = Error::AxiomFails("a factor of a Deligne product lacks an F-symbol");
-                let x = self
-                    .f_symbol([a1, b1, c1, d1, e1, f1])
-                    .ok_or(missing.clone())?;
-                let y = other.f_symbol([a2, b2, c2, d2, e2, f2]).ok_or(missing)?;
-                k.times(x, y)
-            },
-        )?;
-        let product = if self.is_braided() && other.is_braided() {
-            product.with_braiding(|[a, b, c]| {
-                let ((a1, a2), (b1, b2), (c1, c2)) = (split(a), split(b), split(c));
-                let missing = Error::AxiomFails("a factor of a Deligne product lacks an R-symbol");
-                let x = self.r_symbol([a1, b1, c1]).ok_or(missing.clone())?;
-                let y = other.r_symbol([a2, b2, c2]).ok_or(missing)?;
-                k.times(x, y)
-            })?
-        } else {
-            product
+        let rules = self.rules.deligne_product(&other.rules)?;
+        let r = rules.rank;
+        let pairs = |x: &[usize], y: &[usize]| -> Vec<usize> {
+            x.iter()
+                .flat_map(|&u| y.iter().map(move |&v| u * s + v))
+                .collect()
         };
-        match (&self.pivotal, &other.pivotal) {
-            (Some(p), Some(q)) => {
-                let t = (0..self.rank() * s)
-                    .map(|x| {
-                        let (a, b) = split(x);
-                        k.times(&p.t[a], &q.t[b])
-                    })
-                    .collect::<Result<Vec<_>>>()?;
-                product.with_pivotal(t)
-            }
-            _ => Ok(product),
+        let mut symbols = Vec::with_capacity(r * r * r * r);
+        for (a, b, c, d) in quadruples(r) {
+            let x = self.symbol(a / s, b / s, c / s, d / s);
+            let y = other.symbol(a % s, b % s, c % s, d % s);
+            symbols.push(FMatrix {
+                rows: pairs(&x.rows, &y.rows),
+                cols: pairs(&x.cols, &y.cols),
+                matrix: x.matrix.kronecker(k, &y.matrix)?,
+                inverse: x.inverse.kronecker(k, &y.inverse)?,
+            });
         }
+        let mut product = Self {
+            field: k.clone(),
+            rules: Arc::new(rules),
+            f: Arc::new(symbols),
+            ev: Arc::new(Vec::new()),
+            braiding: None,
+            pivotal: None,
+        };
+        product.ev = Arc::new(product.evaluation_scalars()?);
+        let (r1, r2) = (self.rank(), s);
+        if let (Some(p), Some(q)) = (&self.braiding, &other.braiding) {
+            let mut values = vec![k.zero(); r * r * r];
+            let mut inverse = values.clone();
+            for a in 0..r {
+                for b in 0..r {
+                    for &c in product.rules.products(a, b) {
+                        let at = (a * r + b) * r + c;
+                        let x = &p.r[(a / s * r1 + b / s) * r1 + c / s];
+                        let y = &q.r[(a % s * r2 + b % s) * r2 + c % s];
+                        let value = k.times(x, y)?;
+                        inverse[at] = k
+                            .invert(&value)
+                            .map_err(|_| Error::AxiomFails("an R-symbol is zero"))?;
+                        values[at] = value;
+                    }
+                }
+            }
+            product.braiding = Some(Arc::new(Braiding { r: values, inverse }));
+        }
+        if let (Some(p), Some(q)) = (&self.pivotal, &other.pivotal) {
+            let t = try_map(0..r, |x| k.times(&p.t[x / s], &q.t[x % s]))?;
+            let inverse = try_map(t.iter(), |x| {
+                k.invert(x)
+                    .map_err(|_| Error::AxiomFails("a pivotal coefficient is zero"))
+            })?;
+            product.pivotal = Some(Arc::new(Pivotal { t, inverse }));
+        }
+        if cfg!(debug_assertions) {
+            product.check_assembled()?;
+        }
+        Ok(product)
+    }
+
+    /// The checks of the constructors on an assembled category (debug
+    /// builds; see [`FusionCategory::deligne_product`]): the symbols are
+    /// elements, normalized, the stored inverses are inverses, and the
+    /// pentagon, the hexagons and the pivotal coherence hold.
+    fn check_assembled(&self) -> Result<()> {
+        let k = &self.field;
+        let r = self.rules.rank;
+        for ((a, b, c, _), fm) in quadruples(r).zip(self.f.iter()) {
+            if fm
+                .matrix
+                .entries()
+                .iter()
+                .any(|x| !k.is_well_defined_element(x))
+            {
+                return Err(Error::NotWellDefined(
+                    "F-symbol (not an element of the field)",
+                ));
+            }
+            if (a == 0 || b == 0 || c == 0)
+                && !fm.rows.is_empty()
+                && fm.matrix != DenseMatrix::identity(k, 1)?
+            {
+                return Err(Error::AxiomFails(
+                    "the F-symbols are not normalized: F^{abc}_d ≠ 1 with a, b or c the unit",
+                ));
+            }
+            if fm.matrix.product(k, &fm.inverse)? != DenseMatrix::identity(k, fm.rows.len())? {
+                return Err(Error::AxiomFails("an F-matrix is not invertible"));
+            }
+        }
+        self.check_pentagon()?;
+        if let Some(braiding) = &self.braiding {
+            // `R^{0a}_a` at `(0 r + a) r + a`, `R^{a0}_a` at `(a r + 0) r + a`.
+            if (0..r)
+                .any(|a| !k.is_one(&braiding.r[a * r + a]) || !k.is_one(&braiding.r[a * r * r + a]))
+            {
+                return Err(Error::AxiomFails(
+                    "the R-symbols are not normalized: R^{0a} or R^{a0} ≠ 1",
+                ));
+            }
+            self.check_hexagons()?;
+        }
+        if self.pivotal.is_some() {
+            check::pivotal_coherence(self, &self.simples())?;
+        }
+        Ok(())
     }
 
     // ----- the structure on general objects -----
