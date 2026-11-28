@@ -240,6 +240,7 @@ impl PermutationGroup {
             &self.base,
             &order,
             OrderCertificate::Trusted,
+            Finish::Discarded,
         )?;
         if generated.order() != order {
             return Err(Error::Verification(format!(

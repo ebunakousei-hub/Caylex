@@ -187,6 +187,15 @@ const CERTIFIED_AUDIT_SEED: u64 = 0xA0D1_7CE7_5EED_0001;
 /// at each orbit point instead of building a point-to-generator table.
 const DIRECT_SCAN_GENERATORS: usize = 4;
 
+/// Whether a constructed chain will answer queries (it gets the completed
+/// transversal layout, `settle_caches`) or only its order is read and it is
+/// dropped (`verify`'s generation check), where the layout would be wasted.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Finish {
+    ForQueries,
+    Discarded,
+}
+
 /// Outcome of entering the generators directly as a strong generating set.
 enum DirectChain {
     /// No generators: the ordinary construction is trivial.
@@ -926,7 +935,14 @@ impl PermutationGroup {
         prefix: &[u32],
         options: BuildOptions,
     ) -> Result<Self> {
-        Self::build(degree, generators, prefix, options, None)
+        Self::build(
+            degree,
+            generators,
+            prefix,
+            options,
+            None,
+            Finish::ForQueries,
+        )
     }
     /// Build a complete chain, using a proven upper bound on the group order
     /// as a completeness certificate.
@@ -972,6 +988,7 @@ impl PermutationGroup {
             prefix,
             order_upper_bound,
             OrderCertificate::Untrusted,
+            Finish::ForQueries,
         )
     }
     fn bounded(
@@ -980,6 +997,7 @@ impl PermutationGroup {
         prefix: &[u32],
         order_upper_bound: &GroupOrder,
         source: OrderCertificate,
+        finish: Finish,
     ) -> Result<Self> {
         let group = Self::build(
             degree,
@@ -987,6 +1005,7 @@ impl PermutationGroup {
             prefix,
             BuildOptions::default(),
             Some(order_upper_bound),
+            finish,
         )?;
         // Only a chain whose closure the bound cut short relies on it.
         if source == OrderCertificate::Untrusted && group.stats.known_order_early_exits > 0 {
@@ -1033,7 +1052,14 @@ impl PermutationGroup {
         let Some(order) = order else {
             return Self::with_base(degree, generators, prefix);
         };
-        let group = Self::bounded(degree, generators, prefix, order, source)?;
+        let group = Self::bounded(
+            degree,
+            generators,
+            prefix,
+            order,
+            source,
+            Finish::ForQueries,
+        )?;
         if &group.order() != order {
             return Err(Error::Verification(format!(
                 "generated group has order {}, but order {order} was certified",
@@ -1064,6 +1090,7 @@ impl PermutationGroup {
         prefix: &[u32],
         options: BuildOptions,
         order_upper_bound: Option<&GroupOrder>,
+        finish: Finish,
     ) -> Result<Self> {
         let mut group = Self::empty(degree, prefix, options, Arc::new(GeneratorArena::default()))?;
         checkpoint()?;
@@ -1089,7 +1116,7 @@ impl PermutationGroup {
         if let Some(bound) = order_upper_bound {
             match group.direct_strong_chain(bound)? {
                 DirectChain::Complete => {
-                    group.finish_storage_settled()?;
+                    group.finish_storage_as(finish)?;
                     return Ok(group);
                 }
                 DirectChain::Partial => {
@@ -1103,7 +1130,7 @@ impl PermutationGroup {
                             "group order exceeds the supplied upper bound".into(),
                         ));
                     }
-                    group.finish_storage_settled()?;
+                    group.finish_storage_as(finish)?;
                     return Ok(group);
                 }
                 DirectChain::NotTried => {}
@@ -1194,7 +1221,7 @@ impl PermutationGroup {
             group.levels[0] = Arc::new(root);
             group.stats.level_allocations += 1;
         }
-        group.finish_storage_settled()?;
+        group.finish_storage_as(finish)?;
         if proved_giant && Self::CERTIFICATES_AUDITED {
             group.verify()?;
         }
@@ -2289,6 +2316,12 @@ impl PermutationGroup {
         checkpoint()?;
         self.settle_caches();
         Ok(())
+    }
+    fn finish_storage_as(&mut self, finish: Finish) -> Result<()> {
+        match finish {
+            Finish::ForQueries => self.finish_storage_settled(),
+            Finish::Discarded => self.finish_storage(),
+        }
     }
     /// Replace the transversal caches of the levels no other group shares
     /// by inverse rows chosen across all those levels by tree depth: every
