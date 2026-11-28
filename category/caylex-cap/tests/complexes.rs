@@ -15,13 +15,15 @@
 //!   rank d_k − rank d_{k+1}` and the Euler characteristic; the homology of
 //!   random chain maps (functor, additive); the long exact sequence of
 //!   random subcomplexes and their quotients (exact by ranks); the
-//!   naturality of the connecting morphism for `A ⊆ A' ⊆ B`.
+//!   naturality of the connecting morphism for `A ⊆ A' ⊆ B`, and its
+//!   independence of the lift of step 1.
 //! - Regressions of the audit (2026-11-28; fa69d4b panicked, overflowed or
 //!   answered for these inputs): complexes of another window or category,
 //!   the index of a degree outside the window, windows past `i64::MAX`,
 //!   the lengths reported for a wrong number of differentials, a listing of
 //!   chain maps over a long window, the errors of the connecting morphism
 //!   (a category whose lifts fail).
+use caylex_cap::additive::derived;
 use caylex_cap::complexes::{ChainComplex, ChainComplexes, ChainMap};
 use caylex_cap::{
     Category, ConeOf, Error, FiniteHomSets, HasCokernels, HasDirectSums, HasKernels, HasLifts,
@@ -745,6 +747,61 @@ fn long_exact_sequences_of_random_subcomplexes() {
                 }
             }
             r.ch.check_long_exact_sequence(&f, &g).unwrap();
+        }
+    }
+}
+
+/// The connecting morphism does not depend on the lift of step 1: the
+/// recipe followed here with `u + v ; f_k` (`v` random) in place of the
+/// crate's lift `u`, through the homology of `C` at `k` and of `A` at `k −
+/// 1` as `derived::homology` computes it (the bases the crate uses), gives
+/// the crate's `δ_k`.
+#[test]
+fn the_connecting_morphism_does_not_depend_on_the_lift() {
+    for (p, length) in [(2, 4), (3, 4), (5, 3)] {
+        let r = Random::new(p, 0, length);
+        let (c, fp) = (&r.c, &r.fp);
+        let mut rng = Lcg(313 + u64::from(p));
+        for _ in 0..6 {
+            let (dims, ds) = r.random_complex(&mut rng, 5);
+            let pair = random_pair(fp, &mut rng, &dims, &ds);
+            let (a, b, q) = (
+                r.complex(&pair.a_dims, &pair.a_ds),
+                r.complex(&dims, &ds),
+                r.complex(&pair.c_dims, &pair.c_ds),
+            );
+            let (f, g) = (r.chain_map(&a, &b, &pair.f), r.chain_map(&b, &q, &pair.g));
+            // The differentials into and out of position `k`, zero past the
+            // window.
+            let around = |x: &ChainComplex<MatrixCategory>, k: usize| {
+                let o = x.objects();
+                let incoming = if k + 1 < length {
+                    x.differentials()[k].clone()
+                } else {
+                    c.zero_morphism(&0, &o[k]).unwrap()
+                };
+                let outgoing = if k > 0 {
+                    x.differentials()[k - 1].clone()
+                } else {
+                    c.zero_morphism(&o[k], &0).unwrap()
+                };
+                derived::homology(c, &incoming, &outgoing).map(|h| (h, outgoing))
+            };
+            for k in 1..length {
+                let (hc, _) = around(&q, k).unwrap();
+                let (ha, a_out) = around(&a, k - 1).unwrap();
+                let iota = &hc.kernel.legs[0];
+                let u = c.lift(iota, &g.components()[k]).unwrap().unwrap();
+                let v = rng.matrix(fp.p, hc.kernel.vertex, pair.a_dims[k]);
+                let u = fp.add(&M::of(&u), &fp.mul(&v, &M::of(&f.components()[k])));
+                assert_eq!(fp.mul(&u, &M::of(&g.components()[k])), M::of(iota));
+                let ud = fp.mul(&u, &M::of(&b.differentials()[k - 1])).to(c);
+                let w = c.lift(&ud, &f.components()[k - 1]).unwrap().unwrap();
+                let w_cycle = c.kernel_lift(&a_out, &ha.kernel, &w).unwrap();
+                let onto = c.pre_compose(&w_cycle, &ha.cokernel.legs[0]).unwrap();
+                let delta = c.cokernel_colift(&hc.lift, &hc.cokernel, &onto).unwrap();
+                assert_eq!(r.ch.connecting_morphism(&f, &g, k as i64), Ok(delta));
+            }
         }
     }
 }
