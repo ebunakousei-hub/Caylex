@@ -1602,6 +1602,36 @@ impl<K: Field> RigidMonoidalCategory for FusionCategory<K> {
     fn coevaluation_for_dual(&self, a: &Vec<usize>) -> Result<Self::Morphism> {
         self.pairing(a, false, false, |_| self.field.one())
     }
+    /// The left mate `f*: Y* → X*` directly: the block of `a*` is the
+    /// transpose of the block of `a`. Proof: the mate is linear in `f`,
+    /// reverses composites, and is the identity on identities (the second
+    /// snake). Write `f = Σ (f_a)_{ij} π_{a,i} ; ι_{a,j}`, with `π_{a,i}: X
+    /// → a` and `ι_{a,j}: a → Y` the projection onto the `i`-th copy of
+    /// `a` and the inclusion of the `j`-th. Every structure morphism here
+    /// is the direct sum of those of the simple components, with the `i`-th
+    /// copy of `a` paired with the `i`-th copy of `a*`, so the mate of
+    /// `ι_{a,j}` is the projection of `Y*` onto the `j`-th copy of `a*`, and
+    /// that of `π_{a,i}` the inclusion of the `i`-th copy of `a*` into
+    /// `X*`; hence `f* = Σ (f_a)_{ij} π_{a*,j} ; ι_{a*,i}`. The same as
+    /// [`crate::duality::left_dual_on_morphisms`] entry by entry
+    /// (`tests/speed_round4.rs`), with the same errors for objects of the
+    /// wrong length and ill-formed blocks.
+    fn dual_on_morphisms(&self, f: &Self::Morphism) -> Result<Self::Morphism> {
+        self.check_object(&f.source)?;
+        self.check_object(&f.range)?;
+        if !self.is_well_defined_morphism(f) {
+            return Err(Error::NotWellDefined("morphism of a fusion category"));
+        }
+        // The block of `b = a*` is that of `a = b*` transposed.
+        let blocks = (0..self.rules.rank)
+            .map(|b| f.blocks[self.rules.dual(b)].transpose())
+            .collect();
+        Ok(FusionMorphism {
+            source: self.dual_object(&f.range),
+            range: self.dual_object(&f.source),
+            blocks,
+        })
+    }
 }
 
 impl<K: Field> PivotalCategory for FusionCategory<K> {

@@ -19,6 +19,7 @@
 //! The one allowed difference: an inverse that the first version could not
 //! compute (its products of conjugates overflowed) may now be computed; it
 //! is then checked to be the inverse with the first version's product.
+use caylex_cap::duality;
 use caylex_cap::fusion::examples;
 use caylex_cap::{
     BraidedMonoidalCategory, Category, Cyclotomic, CyclotomicNumber, DaggerCategory, DenseMatrix,
@@ -1741,4 +1742,60 @@ fn relations_match_the_first_version() {
         FinRel.morphisms(&3, &3, 100),
         Err(Error::LimitExceeded { limit: 100 })
     );
+}
+
+// ----- the mate computed directly -----
+
+fn check_mates<K: Field>(
+    c: &FusionCategory<K>,
+    rng: &mut Lcg,
+    (most, rounds): (usize, usize),
+    mut entry: impl FnMut(&mut Lcg) -> K::Element,
+) {
+    let r = c.rank();
+    for _ in 0..rounds {
+        let (x, y) = (random_object(r, rng, most), random_object(r, rng, most));
+        let f = random_morphism(c, (&x, &y), rng, &mut entry);
+        assert_eq!(
+            c.dual_on_morphisms(&f),
+            duality::left_dual_on_morphisms(c, &f)
+        );
+        let id = c.identity_morphism(&x);
+        assert_eq!(
+            c.dual_on_morphisms(&id),
+            duality::left_dual_on_morphisms(c, &id)
+        );
+        let zero = c.zero_morphism(&x, &y).unwrap();
+        assert_eq!(
+            c.dual_on_morphisms(&zero),
+            duality::left_dual_on_morphisms(c, &zero)
+        );
+    }
+}
+
+/// The direct mate of fusion categories (the transposed blocks, the block
+/// of `a` moved to `a*`) agrees with the derived one, also where `a* ≠ a`.
+#[test]
+fn mates_match_the_derived_ones() {
+    let mut rng = Lcg(8);
+    let fib = examples::fibonacci().unwrap();
+    for c in [
+        fib.clone(),
+        examples::ising().unwrap(),
+        examples::semion().unwrap(),
+        examples::toric_code().unwrap(),
+        examples::cyclic_anyons(3, 2).unwrap(),
+        examples::cyclic_anyons(4, 1).unwrap(),
+        examples::pointed(4, 1).unwrap(),
+        examples::pointed(5, 2).unwrap(),
+    ] {
+        let k = c.field().clone();
+        let most = if c.rank() <= 3 { 3 } else { 2 };
+        check_mates(&c, &mut rng, (most, 30), |r| random_element(&k, r, 3));
+    }
+    let ff = fib.deligne_product(&fib).unwrap();
+    let k = ff.field().clone();
+    check_mates(&ff, &mut rng, (1, 20), |r| random_element(&k, r, 3));
+    let fib11 = fib.reduce(11, 3).unwrap();
+    check_mates(&fib11, &mut rng, (3, 30), |r| (r.next_u64() % 11) as u32);
 }
