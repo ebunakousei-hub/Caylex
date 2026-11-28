@@ -1,6 +1,9 @@
 use caylex_core::{Error, Result};
 use caylex_permutation::Permutation;
-use std::collections::HashMap;
+// Keys are instruction indices (see `MixHasher`). The default SipHash was
+// about 60% of extracting the long programs of random Schreier–Sims chains
+// in `factorize_in_input_generators` (measured).
+type IndexMap = crate::MixMap<usize, usize>;
 
 /// A topologically ordered straight-line program. Indices are zero based;
 /// Compose(a, b) applies a first, then b (the right-action convention).
@@ -42,7 +45,7 @@ impl InputGeneratorSlp {
         }
         // Sparse, iterative postorder: both time and scratch storage depend on
         // reachable instructions, not on the size of the generator arena.
-        let mut map = HashMap::new();
+        let mut map = IndexMap::default();
         let mut instructions = Vec::new();
         let mut pending = Vec::new();
         let mut steps = 0usize;
@@ -145,21 +148,47 @@ impl InputGeneratorSlp {
             }
         }
         let mut values: Vec<Option<Permutation>> = Vec::with_capacity(self.instructions.len());
+        // Released values of degree `degree`, whose storage the next
+        // products and inverses reuse (programs from random Schreier–Sims
+        // are long chains, and an allocation per instruction cost about as
+        // much as the product itself; measured). The operands of an
+        // instruction are released only after it is computed, so a buffer
+        // taken here is never one of them. A buffer is allocated only when
+        // none is free, so live plus free buffers never exceed the peak
+        // number of live values: no more memory than dropping them.
+        let mut free: Vec<Permutation> = Vec::new();
         for node in &self.instructions {
             caylex_core::resources::checkpoint()?;
             let value = match *node {
                 SlpInstruction::Identity => Permutation::identity(degree)?,
                 SlpInstruction::Input(i) => inputs[i].clone(),
-                SlpInstruction::Compose(a, b) => values[a]
-                    .as_ref()
-                    .unwrap()
-                    .compose(values[b].as_ref().unwrap())?,
-                SlpInstruction::Inverse(a) => values[a].as_ref().unwrap().inverse(),
+                SlpInstruction::Compose(a, b) => {
+                    let (a, b) = (values[a].as_ref().unwrap(), values[b].as_ref().unwrap());
+                    match free.pop() {
+                        Some(mut out) => {
+                            a.compose_to(b, &mut out)?;
+                            out
+                        }
+                        None => a.compose(b)?,
+                    }
+                }
+                SlpInstruction::Inverse(a) => {
+                    let a = values[a].as_ref().unwrap();
+                    match free.pop() {
+                        Some(mut out) => {
+                            a.inverse_to(&mut out)?;
+                            out
+                        }
+                        None => a.inverse(),
+                    }
+                }
             };
             let mut release = |i: usize| {
                 uses[i] -= 1;
                 if uses[i] == 0 {
-                    values[i] = None;
+                    if let Some(p) = values[i].take() {
+                        free.push(p);
+                    }
                 }
             };
             match *node {

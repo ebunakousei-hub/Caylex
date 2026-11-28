@@ -11,20 +11,63 @@ use caylex_core::resources::checkpoint;
 use caylex_core::{Error, GroupOrder, Result, validate_degree};
 use caylex_permutation::Permutation;
 pub use slp::{InputGeneratorSlp, SlpInstruction};
-use std::collections::{HashMap, hash_map::DefaultHasher};
-use std::hash::{Hash, Hasher};
+use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 use std::mem::size_of;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 pub use verify::{VerificationMethod, VerificationReport};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct GeneratorId(usize);
 
+/// A multiplicative hasher for keys this crate computes itself (arena ids,
+/// instruction indices, image hashes), never adversarial input. The
+/// default SipHash was a fifth to a quarter of base changes by conjugation
+/// and most of extracting long programs (measured with callgrind). The high
+/// bits of the product are folded into the low bits the tables index by.
+#[derive(Clone, Copy, Default)]
+struct MixHasher(u64);
+impl Hasher for MixHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.write_u64(b as u64);
+        }
+    }
+    fn write_u64(&mut self, x: u64) {
+        self.0 = (self.0 ^ x).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    }
+    fn write_usize(&mut self, x: usize) {
+        self.write_u64(x as u64);
+    }
+    fn finish(&self) -> u64 {
+        self.0 ^ (self.0 >> 29)
+    }
+}
+type MixMap<K, V> = HashMap<K, V, BuildHasherDefault<MixHasher>>;
+
+/// Hash of the images of a permutation, the key of the arena's buckets
+/// (equal images are then compared exactly, so the hash only spreads them).
+/// Two points per multiplication; SipHash cost several times as much per
+/// point (measured).
+fn hash_images(images: &[u32]) -> u64 {
+    const K: u64 = 0x9E37_79B9_7F4A_7C15;
+    let mut h = (images.len() as u64).wrapping_mul(K);
+    let mut pairs = images.chunks_exact(2);
+    for pair in &mut pairs {
+        let word = pair[0] as u64 | (pair[1] as u64) << 32;
+        h = (h.rotate_left(23) ^ word).wrapping_mul(K);
+    }
+    if let [last] = pairs.remainder() {
+        h = (h.rotate_left(23) ^ *last as u64).wrapping_mul(K);
+    }
+    h ^ (h >> 32)
+}
+
 #[derive(Clone, Debug, Default)]
 struct GeneratorArena {
     permutations: Vec<Permutation>,
     inverses: Vec<GeneratorId>,
-    buckets: HashMap<u64, GeneratorId>,
+    buckets: MixMap<u64, GeneratorId>,
     next_in_bucket: Vec<GeneratorId>,
     expressions: Vec<usize>,
     recipes: Vec<SlpInstruction>,
@@ -37,9 +80,7 @@ impl GeneratorArena {
         self.inverses[id.0]
     }
     fn find_images(&self, images: &[u32]) -> (u64, Option<GeneratorId>) {
-        let mut h = DefaultHasher::new();
-        images.hash(&mut h);
-        let hash = h.finish();
+        let hash = hash_images(images);
         let mut cur = self
             .buckets
             .get(&hash)
@@ -78,11 +119,9 @@ impl GeneratorArena {
             self.inverses.push(id);
         } else {
             let inv = GeneratorId(self.permutations.len());
-            let mut h = DefaultHasher::new();
-            inverse.images().hash(&mut h);
             let prev_inv = self
                 .buckets
-                .insert(h.finish(), inv)
+                .insert(hash_images(inverse.images()), inv)
                 .unwrap_or(GeneratorId(usize::MAX));
             self.next_in_bucket.push(prev_inv);
             self.permutations.push(inverse);
@@ -147,6 +186,15 @@ const CERTIFIED_AUDIT_SEED: u64 = 0xA0D1_7CE7_5EED_0001;
 /// Up to this many generators, the direct chain scans every level generator
 /// at each orbit point instead of building a point-to-generator table.
 const DIRECT_SCAN_GENERATORS: usize = 4;
+
+/// Whether a constructed chain will answer queries (it gets the completed
+/// transversal layout, `settle_caches`) or only its order is read and it is
+/// dropped (`verify`'s generation check), where the layout would be wasted.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Finish {
+    ForQueries,
+    Discarded,
+}
 
 /// Outcome of entering the generators directly as a strong generating set.
 enum DirectChain {
@@ -381,33 +429,48 @@ impl Level {
             }
         }
     }
+    /// The transversal element `t_x` of `point` (its tree word). The walk
+    /// up the tree stops at the first node `a` whose `t_a` is known: the
+    /// base, a cached forward row, a cached inverse row (inverted), or a
+    /// child of the base (its edge); then `t_x = t_a e_1 ⋯ e_k` for the tree
+    /// edges from `a` down to `x`. Cached rows are `t_a` and `t_a^-1` for the
+    /// same tree word (audited by `verify`), so this is the tree word.
     fn transversal(
         &self,
-        mut point: u32,
+        point: u32,
         arena: &GeneratorArena,
         out: &mut Vec<u32>,
         path: &mut Vec<GeneratorId>,
     ) {
         let n = self.parent.len();
         out.clear();
-        if point == self.base {
-            out.extend(0..n as u32);
-            return;
-        }
-        if self.parent[point as usize] == self.base {
-            out.extend_from_slice(arena.get(self.edge_at(point)).images());
-            return;
-        }
-        let row = self.index_at(point) * n;
-        if row + n <= self.cache.forward.len() {
-            out.extend_from_slice(&self.cache.forward[row..row + n]);
-            return;
-        }
-        out.extend(0..n as u32);
         path.clear();
-        while point != self.base {
-            path.push(self.edge_at(point));
-            point = self.parent[point as usize];
+        let mut cur = point;
+        loop {
+            if cur == self.base {
+                out.extend(0..n as u32);
+                break;
+            }
+            let row = self.index_at(cur) * n;
+            if row + n <= self.cache.forward.len() {
+                out.extend_from_slice(&self.cache.forward[row..row + n]);
+                break;
+            }
+            if let Some(inverse) = self.inverse_row(cur) {
+                out.resize(n, 0);
+                for (y, &x) in inverse.iter().enumerate() {
+                    out[x as usize] = y as u32;
+                }
+                break;
+            }
+            let edge = self.edge_at(cur);
+            let parent = self.parent[cur as usize];
+            if parent == self.base {
+                out.extend_from_slice(arena.get(edge).images());
+                break;
+            }
+            path.push(edge);
+            cur = parent;
         }
         for &id in path.iter().rev() {
             multiply_images(out, arena.get(id));
@@ -429,17 +492,24 @@ impl Level {
         };
         self.cache.inverse.get(row * n..(row + 1) * n)
     }
+    /// `target^(t_x^-1)` for `x = point`. With `t_x = t_p e` for the tree
+    /// edge `e` from the parent `p`, `t_x^-1 = e^-1 t_p^-1`: apply the edge
+    /// inverses upward until a node with a cached inverse row.
     fn inverse_image(&self, mut point: u32, mut target: u32, arena: &GeneratorArena) -> u32 {
-        if let Some(row) = self.inverse_row(point) {
-            return row[target as usize];
-        }
         while point != self.base {
+            if let Some(row) = self.inverse_row(point) {
+                return row[target as usize];
+            }
             let id = self.edge_at(point);
             target = arena.get(arena.inverse(id)).images()[target as usize];
             point = self.parent[point as usize];
         }
         target
     }
+    /// `images <- images * t_x^-1` for `x = point`, as in `inverse_image`:
+    /// the edge inverses upward, until the base's child or a node with a
+    /// cached inverse row, whose row ends the walk. Every deep point thus
+    /// profits from the rows of its ancestors, not only its own.
     // True proves identity after a nontrivial strip; the base-point no-op
     // deliberately avoids scanning images and returns false.
     fn strip<const CHECK_IDENTITY: bool>(
@@ -461,7 +531,10 @@ impl Level {
         if let Some(inverse) = self.inverse_row(point) {
             return strip_images::<CHECK_IDENTITY>(images, inverse);
         }
-        while point != self.base {
+        // Levels without rows (most of those of a chain under construction)
+        // skip the row lookups of the ancestors.
+        let cached = !self.cache.inverse.is_empty();
+        loop {
             let id = self.edge_at(point);
             point = self.parent[point as usize];
             let inverse = arena.get(arena.inverse(id));
@@ -469,72 +542,87 @@ impl Level {
                 return strip_images::<CHECK_IDENTITY>(images, inverse.images());
             }
             multiply_images(images, inverse);
+            if cached {
+                if let Some(row) = self.inverse_row(point) {
+                    return strip_images::<CHECK_IDENTITY>(images, row);
+                }
+            }
         }
-        false
     }
-    /// The layout `compact_cache` leaves behind, built without forward rows:
-    /// one inverse row for each point whose tree path has length at least
-    /// two, in BFS order until `budget` bytes are used. With `t_x = t_p * e`
-    /// for the tree edge `e` from the parent `p`, `t_x^-1 = e^-1 * t_p^-1`,
-    /// so a row is one gather from the parent's row (or the parent's edge).
-    fn build_inverse_cache(&mut self, arena: &GeneratorArena, budget: usize) {
-        self.cache = Transversals::default();
-        let n = self.parent.len();
-        let row_bytes = n * size_of::<u32>();
-        if row_bytes == 0 {
-            return;
+    /// Tree depth of each orbit point, by orbit index (the base has depth
+    /// 0). Parents precede their children in the orbit list.
+    fn depths(&self) -> Vec<u32> {
+        let mut depth = vec![0u32; self.orbit.len()];
+        for (i, &x) in self.orbit.iter().enumerate().skip(1) {
+            depth[i] = depth[self.index_at(self.parent[x as usize])] + 1;
         }
-        let deep = self
-            .orbit
-            .iter()
-            .filter(|&&x| x != self.base && self.parent[x as usize] != self.base)
-            .count();
-        let rows = deep.min(budget / row_bytes);
-        if rows == 0 {
+        depth
+    }
+    /// The completed layout, built without forward rows: one inverse row
+    /// for each orbit index in `selected` (increasing, all of depth at least
+    /// 2 by `depth`, closed under taking parents of depth at least 2).
+    /// Depth-1 points need no row (their edge is in the arena). With
+    /// `t_x = t_p * e` for the tree edge `e` from the parent `p`,
+    /// `t_x^-1 = e^-1 * t_p^-1`, so a row is one gather from the parent's
+    /// row, or from the parent's edge at depth 1; parents precede children.
+    /// A row the current cache already holds (dense construction rows, or
+    /// the compacted layout) is the same `t_x^-1` and is copied; a cache
+    /// that holds exactly the selected rows is kept as it is.
+    fn build_inverse_cache(&mut self, arena: &GeneratorArena, selected: &[usize], depth: &[u32]) {
+        let n = self.parent.len();
+        let held = |cache: &Transversals, i: usize| -> Option<usize> {
+            if cache.inverse_rows.is_empty() {
+                (i < cache.inverse.len() / n.max(1)).then_some(i)
+            } else {
+                cache
+                    .inverse_rows
+                    .get(i)
+                    .filter(|&&r| r != u32::MAX)
+                    .map(|&r| r as usize)
+            }
+        };
+        if self.cache.forward.is_empty() && !self.cache.inverse_rows.is_empty() {
+            let rows = self.cache.inverse.len() / n.max(1);
+            if rows == selected.len() && selected.iter().all(|&i| held(&self.cache, i).is_some()) {
+                return;
+            }
+        }
+        let old = std::mem::take(&mut self.cache);
+        if selected.is_empty() {
             return;
         }
         let mut map = vec![u32::MAX; self.orbit.len()];
-        let mut inverse = Vec::with_capacity(rows * n);
-        let mut written = 0;
-        for (i, &x) in self.orbit.iter().enumerate() {
-            if written == rows {
-                break;
-            }
-            let parent = self.parent[x as usize];
-            if x == self.base || parent == self.base {
-                continue;
-            }
-            let edge_inverse = arena.get(arena.inverse(self.edge_at(x))).images();
-            let start = inverse.len();
-            let parent_index = self.index_at(parent);
-            if self.parent[parent as usize] == self.base {
-                // t_p is the single edge into p.
-                let p_inverse = arena.get(arena.inverse(self.edge_at(parent))).images();
-                inverse.extend(edge_inverse.iter().map(|&z| p_inverse[z as usize]));
+        // Filled row by row without zeroing it first (most of the cost of
+        // the layout was the zeroing and its page faults; measured).
+        let mut inverse: Vec<u32> = Vec::with_capacity(selected.len() * n);
+        let mut scratch = vec![0u32; n];
+        for (written, &i) in selected.iter().enumerate() {
+            let x = self.orbit[i];
+            if let Some(r) = held(&old, i) {
+                inverse.extend_from_slice(&old.inverse[r * n..(r + 1) * n]);
             } else {
-                let row = map[parent_index];
-                if row == u32::MAX {
-                    // Parents precede children in BFS order, so only an
-                    // exhausted budget leaves a parent without a row.
-                    break;
+                let parent = self.parent[x as usize];
+                let edge_inverse = arena.get(arena.inverse(self.edge_at(x))).images();
+                let from: &[u32] = if depth[i] == 2 {
+                    // t_p is the single edge into p.
+                    arena.get(arena.inverse(self.edge_at(parent))).images()
+                } else {
+                    let r = map[self.index_at(parent)] as usize;
+                    debug_assert_ne!(r, u32::MAX as usize, "a selected parent has a row");
+                    &inverse[r * n..(r + 1) * n]
+                };
+                for (out, &z) in scratch.iter_mut().zip(edge_inverse) {
+                    *out = from[z as usize];
                 }
-                let from = row as usize * n;
-                for z in 0..n {
-                    let value = inverse[from + edge_inverse[z] as usize];
-                    inverse.push(value);
-                }
+                inverse.extend_from_slice(&scratch);
             }
-            debug_assert_eq!(inverse.len(), start + n);
             map[i] = written as u32;
-            written += 1;
         }
-        if written > 0 {
-            self.cache = Transversals {
-                forward: Vec::new(),
-                inverse,
-                inverse_rows: map,
-            };
-        }
+        self.cache = Transversals {
+            forward: Vec::new(),
+            inverse,
+            inverse_rows: map,
+        };
     }
     fn compact_cache(&mut self) {
         if self.cache.forward.is_empty() || self.cache.inverse.is_empty() {
@@ -726,6 +814,44 @@ pub struct PermutationGroup {
     stats: BuildStats,
     options: BuildOptions,
     cyclic: Option<RegularCyclic>,
+    /// The chain for the lexicographic base, once a right coset needed it.
+    lex: LexMemo,
+}
+
+/// A chain of the same group whose base begins with the lexicographic base
+/// (see [`PermutationGroup::lex_chain`]), computed once per group object.
+///
+/// It is a cache of a function of the group as a set, never of its base or
+/// generators, so it stays valid while the group is the same set. Cloning
+/// does not copy it: a clone may be turned into a different group (a
+/// stabilizer, an extension), and the methods that change a group in place
+/// (`adjoin_generator`, `rebase`, `refresh_transversal_caches`) drop it
+/// first. Dropping it also releases its share of the arena and levels, so
+/// their copy-on-write is not triggered by the cache. It is set only after it
+/// is complete, so an interrupted computation leaves no cache.
+#[derive(Default)]
+struct LexMemo(OnceLock<Box<LexChain>>);
+impl Clone for LexMemo {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+impl std::fmt::Debug for LexMemo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.0.get().is_some() {
+            "LexMemo(cached)"
+        } else {
+            "LexMemo(empty)"
+        })
+    }
+}
+/// A complete chain whose first `depth` base points are the lexicographic
+/// base `L` of its group: `p` is in `L` exactly when the pointwise stabilizer
+/// of the points of `L` below `p` moves `p`. The stabilizer of all of `L` is
+/// trivial.
+struct LexChain {
+    group: PermutationGroup,
+    depth: usize,
 }
 
 /// Coordinates for any regular cyclic action, including conjugated n-cycles.
@@ -800,6 +926,7 @@ impl PermutationGroup {
             },
             options,
             cyclic: None,
+            lex: LexMemo::default(),
         })
     }
     pub fn with_base_and_options(
@@ -808,7 +935,14 @@ impl PermutationGroup {
         prefix: &[u32],
         options: BuildOptions,
     ) -> Result<Self> {
-        Self::build(degree, generators, prefix, options, None)
+        Self::build(
+            degree,
+            generators,
+            prefix,
+            options,
+            None,
+            Finish::ForQueries,
+        )
     }
     /// Build a complete chain, using a proven upper bound on the group order
     /// as a completeness certificate.
@@ -854,6 +988,7 @@ impl PermutationGroup {
             prefix,
             order_upper_bound,
             OrderCertificate::Untrusted,
+            Finish::ForQueries,
         )
     }
     fn bounded(
@@ -862,6 +997,7 @@ impl PermutationGroup {
         prefix: &[u32],
         order_upper_bound: &GroupOrder,
         source: OrderCertificate,
+        finish: Finish,
     ) -> Result<Self> {
         let group = Self::build(
             degree,
@@ -869,6 +1005,7 @@ impl PermutationGroup {
             prefix,
             BuildOptions::default(),
             Some(order_upper_bound),
+            finish,
         )?;
         // Only a chain whose closure the bound cut short relies on it.
         if source == OrderCertificate::Untrusted && group.stats.known_order_early_exits > 0 {
@@ -915,7 +1052,14 @@ impl PermutationGroup {
         let Some(order) = order else {
             return Self::with_base(degree, generators, prefix);
         };
-        let group = Self::bounded(degree, generators, prefix, order, source)?;
+        let group = Self::bounded(
+            degree,
+            generators,
+            prefix,
+            order,
+            source,
+            Finish::ForQueries,
+        )?;
         if &group.order() != order {
             return Err(Error::Verification(format!(
                 "generated group has order {}, but order {order} was certified",
@@ -946,6 +1090,7 @@ impl PermutationGroup {
         prefix: &[u32],
         options: BuildOptions,
         order_upper_bound: Option<&GroupOrder>,
+        finish: Finish,
     ) -> Result<Self> {
         let mut group = Self::empty(degree, prefix, options, Arc::new(GeneratorArena::default()))?;
         checkpoint()?;
@@ -971,7 +1116,7 @@ impl PermutationGroup {
         if let Some(bound) = order_upper_bound {
             match group.direct_strong_chain(bound)? {
                 DirectChain::Complete => {
-                    group.finish_storage()?;
+                    group.finish_storage_as(finish)?;
                     return Ok(group);
                 }
                 DirectChain::Partial => {
@@ -985,7 +1130,7 @@ impl PermutationGroup {
                             "group order exceeds the supplied upper bound".into(),
                         ));
                     }
-                    group.finish_storage()?;
+                    group.finish_storage_as(finish)?;
                     return Ok(group);
                 }
                 DirectChain::NotTried => {}
@@ -1075,9 +1220,8 @@ impl PermutationGroup {
             root.checked.fill(root.orbit.len());
             group.levels[0] = Arc::new(root);
             group.stats.level_allocations += 1;
-            group.refresh_caches_where(true);
         }
-        group.finish_storage()?;
+        group.finish_storage_as(finish)?;
         if proved_giant && Self::CERTIFICATES_AUDITED {
             group.verify()?;
         }
@@ -1226,21 +1370,14 @@ impl PermutationGroup {
             self.levels = levels.into_iter().map(Arc::new).collect();
             return Ok(DirectChain::Partial);
         }
-        let mut remaining = self.options.transversal_cache_bytes;
-        let mut used = 0;
         self.levels = Vec::with_capacity(levels.len());
         for mut level in levels {
             checkpoint()?;
             level.checked.fill(level.orbit.len());
-            // No Schreier relation will be examined, so no forward row is
-            // ever needed: build the completed layout (inverse rows of tree
-            // paths of length at least two) directly, within the same budget.
-            level.build_inverse_cache(&self.arena, remaining);
-            used += level.cache.bytes();
-            remaining = remaining.saturating_sub(level.cache.bytes());
             self.levels.push(Arc::new(level));
         }
-        self.stats.peak_transversal_cache_bytes = self.stats.peak_transversal_cache_bytes.max(used);
+        // No Schreier relation will be examined, so no forward row is ever
+        // needed: the caller's `settle_caches` builds the completed layout.
         self.stats.known_order_early_exits += 1;
         self.stats.direct_strong_chains += 1;
         Ok(DirectChain::Complete)
@@ -1622,6 +1759,8 @@ impl PermutationGroup {
     /// A resource-limit error restores the original complete group.
     pub fn adjoin_generator(&mut self, p: Permutation) -> Result<bool> {
         checkpoint()?;
+        // The group may grow (see `LexMemo`).
+        self.lex = LexMemo::default();
         // The arena is append-only and ids are stable, so the old chain stays
         // valid over the grown arena: the backup leaves it out. Sharing it
         // would make the insertion below deep-copy every stored permutation.
@@ -1822,6 +1961,7 @@ impl PermutationGroup {
             }
         }
         let mut residue = Vec::with_capacity(self.degree);
+        let mut t_images = Vec::with_capacity(self.degree);
         let mut path = Vec::new();
         let mut word = Vec::new();
         for &point in &old.orbit {
@@ -1846,15 +1986,9 @@ impl PermutationGroup {
             if row + n <= old.cache.forward.len() {
                 strip_images::<false>(&mut residue, &old.cache.forward[row..row + n]);
             } else {
-                path.clear();
-                let mut cur = point;
-                while cur != old.base {
-                    path.push(old.edge_at(cur));
-                    cur = old.parent[cur as usize];
-                }
-                for &id in path.iter().rev() {
-                    multiply_images(&mut residue, self.arena.get(id));
-                }
+                // `transversal` starts from the nearest ancestor with a row.
+                old.transversal(point, &self.arena, &mut t_images, &mut path);
+                strip_images::<false>(&mut residue, &t_images);
             }
             let (hash, existing) = self.arena.find_images(&residue);
             let generator = if let Some(existing) = existing {
@@ -1933,8 +2067,7 @@ impl PermutationGroup {
     pub fn rebased(&self, prefix: &[u32]) -> Result<Self> {
         let mut group = self.rebased_raw(prefix)?;
         group.compact_arena()?;
-        group.refresh_caches_where(true);
-        group.finish_storage()?;
+        group.finish_storage_settled()?;
         Ok(group)
     }
     /// [`Self::rebased`] in place, for a caller that replaces its group
@@ -1949,6 +2082,8 @@ impl PermutationGroup {
         if self.base.starts_with(prefix) {
             return Ok(());
         }
+        // Release the cache's share of the arena and levels (see `LexMemo`).
+        self.lex = LexMemo::default();
         self.rebase_raw(prefix)?;
         self.compact_arena()?;
         self.finish_storage()
@@ -1956,8 +2091,9 @@ impl PermutationGroup {
     /// Rebuild the dense transversal caches of levels not shared with other
     /// groups, within the construction budget (see [`BuildOptions`]).
     pub fn refresh_transversal_caches(&mut self) -> Result<()> {
-        self.refresh_caches_where(true);
-        self.finish_storage()
+        // Levels shared with the cache would be skipped (see `LexMemo`).
+        self.lex = LexMemo::default();
+        self.finish_storage_settled()
     }
     fn rebased_raw(&self, prefix: &[u32]) -> Result<Self> {
         let mut group = self.clone();
@@ -2038,8 +2174,7 @@ impl PermutationGroup {
         g.original = g.strong.clone();
         g.base.drain(..points.len());
         g.levels.drain(..points.len());
-        g.refresh_caches_where(true);
-        g.finish_storage()?;
+        g.finish_storage_settled()?;
         Ok(g)
     }
     /// Whether every order-certified chain is audited by [`Self::verify`] when
@@ -2171,6 +2306,111 @@ impl PermutationGroup {
         self.stats.jerrum_filters += 1;
         self.stats.generators_removed += ids.len().saturating_sub(result.len()) as u64;
         Ok(result)
+    }
+    /// [`Self::finish_storage`], then the completed transversal layout
+    /// ([`Self::settle_caches`]): where a chain is finished for queries
+    /// (construction, `rebased`, stabilizers, `refresh_transversal_caches`),
+    /// not after an in-place `rebase` or a single swap.
+    fn finish_storage_settled(&mut self) -> Result<()> {
+        self.finish_storage()?;
+        checkpoint()?;
+        self.settle_caches();
+        Ok(())
+    }
+    fn finish_storage_as(&mut self, finish: Finish) -> Result<()> {
+        match finish {
+            Finish::ForQueries => self.finish_storage_settled(),
+            Finish::Discarded => self.finish_storage(),
+        }
+    }
+    /// Replace the transversal caches of the levels no other group shares
+    /// by inverse rows chosen across all those levels by tree depth: every
+    /// point of depth `2..=D` at every such level, then points of depth
+    /// `D + 1` in level order, with `D` as large as the budget allows (the
+    /// bytes of the shared levels, which keep their caches, and one index
+    /// map per level are counted first).
+    ///
+    /// Sifting strips each level by walking from the point up to the first
+    /// ancestor with a row (`Level::strip`), so a row at a shallow node
+    /// shortens the walk of every point below it. Filling whole levels in
+    /// order instead (the old layout) left the tails of long bases without
+    /// rows: of the 32 895 orbit points of `Sym(256)`, 4 045 had rows, all
+    /// in the first 17 levels, and the tree paths of the others had
+    /// 1.15 · 10^6 edges in all (measured). Only the cache changes: rows are
+    /// the inverses of the same tree words.
+    fn settle_caches(&mut self) {
+        let n = self.degree;
+        let row_bytes = n * size_of::<u32>();
+        // Regular cyclic coordinates replace the tables (see `BuildOptions`).
+        if row_bytes == 0 || self.cyclic.is_some() {
+            return;
+        }
+        let mut reserved = 0usize;
+        let mut candidates = Vec::new();
+        for (i, level) in self.levels.iter().enumerate() {
+            if Arc::strong_count(level) > 1 {
+                reserved = reserved.saturating_add(level.cache.bytes());
+            } else {
+                reserved = reserved.saturating_add(level.orbit.len() * size_of::<u32>());
+                candidates.push(i);
+            }
+        }
+        let mut rows_left = self
+            .options
+            .transversal_cache_bytes
+            .saturating_sub(reserved)
+            / row_bytes;
+        let depths: Vec<Vec<u32>> = candidates
+            .iter()
+            .map(|&i| self.levels[i].depths())
+            .collect();
+        let deepest = depths.iter().flatten().copied().max().unwrap_or(0) as usize;
+        let mut count = vec![0usize; deepest + 2];
+        for &d in depths.iter().flatten() {
+            count[d as usize] += 1;
+        }
+        let mut max_depth = 1;
+        while max_depth < deepest && count[max_depth + 1] <= rows_left {
+            max_depth += 1;
+            rows_left -= count[max_depth];
+        }
+        let mut extra = rows_left;
+        let mut used: usize = self
+            .levels
+            .iter()
+            .filter(|l| Arc::strong_count(l) > 1)
+            .map(|l| l.cache.bytes())
+            .sum();
+        for (&i, depth) in candidates.iter().zip(&depths) {
+            // Every point of depth at least 2 is selected and the compacted
+            // layout (which holds only such points) already has a row for
+            // each: nothing to rebuild. Most small chains end here.
+            let deep = depth.iter().filter(|&&d| d >= 2).count();
+            let level_deepest = depth.iter().copied().max().unwrap_or(0) as usize;
+            let cache = &self.levels[i].cache;
+            if level_deepest <= max_depth
+                && cache.forward.is_empty()
+                && !cache.inverse_rows.is_empty()
+                && cache.inverse.len() == deep * n
+            {
+                used += cache.bytes();
+                continue;
+            }
+            let selected: Vec<usize> = (0..depth.len())
+                .filter(|&k| {
+                    let d = depth[k] as usize;
+                    if d == max_depth + 1 && extra > 0 {
+                        extra -= 1;
+                        return true;
+                    }
+                    (2..=max_depth).contains(&d)
+                })
+                .collect();
+            let level = Arc::get_mut(&mut self.levels[i]).expect("unshared level");
+            level.build_inverse_cache(&self.arena, &selected, depth);
+            used += level.cache.bytes();
+        }
+        self.stats.peak_transversal_cache_bytes = self.stats.peak_transversal_cache_bytes.max(used);
     }
     fn finish_storage(&mut self) -> Result<()> {
         checkpoint()?;
@@ -2564,42 +2804,51 @@ impl PermutationGroup {
             return Ok(Some(vec![]));
         }
         let mut images = p.images().to_vec();
-        let mut level_words: Vec<Vec<GeneratorId>> = Vec::with_capacity(self.levels.len());
+        // The tree word of each level (edge ids from the base down), all
+        // levels in one list; `ends[i]` closes level `i`'s word. The images
+        // are stripped by `Level::strip`, which uses cached rows, while the
+        // word is read off the tree: both are the same tree word.
+        let mut edges: Vec<GeneratorId> = Vec::new();
+        let mut ends: Vec<usize> = Vec::with_capacity(self.levels.len());
         for level in &self.levels {
             checkpoint()?;
             let point = images[level.base as usize];
             if !level.contains(point) {
                 return Ok(None);
             }
-            let mut path = Vec::new();
+            let start = edges.len();
             let mut cur = point;
             while cur != level.base {
-                checkpoint()?;
-                let id = level.edge_at(cur);
-                path.push(id);
-                multiply_images(&mut images, self.arena.get(self.arena.inverse(id)));
+                if (edges.len() - start) % 256 == 255 {
+                    checkpoint()?;
+                }
+                edges.push(level.edge_at(cur));
                 cur = level.parent[cur as usize];
             }
-            path.reverse();
-            level_words.push(path);
+            edges[start..].reverse();
+            ends.push(edges.len());
+            level.strip::<false>(&mut images, point, &self.arena);
         }
         checkpoint()?;
         if !is_identity(&images) {
             return Ok(None);
         }
+        // Signed 1-based index of each strong generator and its inverse
+        // (both orientations of an involution are the generator itself, as
+        // the first match was before).
+        let mut literal: MixMap<usize, isize> = MixMap::default();
+        for (idx, &s) in self.strong.iter().enumerate().rev() {
+            literal.insert(self.arena.inverse(s).0, -((idx as isize) + 1));
+        }
+        for (idx, &s) in self.strong.iter().enumerate().rev() {
+            literal.insert(s.0, (idx as isize) + 1);
+        }
         let mut word: Vec<isize> = Vec::new();
-        for path in level_words.into_iter().rev() {
+        for i in (0..self.levels.len()).rev() {
             checkpoint()?;
-            for id in path {
-                let lit = if let Some(idx) = self.strong.iter().position(|&s| s == id) {
-                    (idx as isize) + 1
-                } else if let Some(idx) = self
-                    .strong
-                    .iter()
-                    .position(|&s| self.arena.inverse(s) == id)
-                {
-                    -((idx as isize) + 1)
-                } else {
+            let start = if i == 0 { 0 } else { ends[i - 1] };
+            for &id in &edges[start..ends[i]] {
+                let Some(&lit) = literal.get(&id.0) else {
                     return Err(Error::Verification(
                         "Schreier tree edge missing from strong generating set".into(),
                     ));
@@ -2653,9 +2902,187 @@ impl PermutationGroup {
         jerrum_filter(self.degree, &gens)
     }
 
-    /// Construct the right coset `self * representative`.
+    /// Construct the right coset `self * representative`. The group is
+    /// copied once, into the coset; [`Self::right_coset_minimum`] gives its
+    /// canonical representative and witness without the copy.
     pub fn right_coset(&self, representative: Permutation) -> Result<RightCoset> {
-        RightCoset::new(self.clone(), representative)
+        let (canonical, witness) = self.right_coset_minimum(&representative)?;
+        Ok(RightCoset::from_parts(
+            self.clone(),
+            representative,
+            canonical,
+            witness,
+        ))
+    }
+
+    /// The lexicographically least element `c` of the right coset
+    /// `self * representative` and the element `g` of the group with
+    /// `g * representative == c` ([`RightCoset::canonical_representative`]
+    /// and [`RightCoset::witness`]), borrowing the group.
+    ///
+    /// Both are unique: `c` is the least of a set of distinct permutations,
+    /// and `g = c * representative^-1`. With `L = (l_0, l_1, …)` the
+    /// lexicographic base and `G_d` the pointwise stabilizer of `l_0..l_d`
+    /// (`G_{-1} = G`), let `c_d` be the least element of the coset `G_d c_{d-1}`,
+    /// starting from `c_{-1} = representative`. Every point `x < l_d` outside
+    /// `L` is fixed by the stabilizer of the points of `L` below `x`, which
+    /// contains `G_{d-1}`, as do the points `l_0..l_{d-1}`; so all elements
+    /// `h c_{d-1}` (`h ∈ G_{d-1}`) agree below `l_d`, and the least of them
+    /// has the least value `c_{d-1}[x]` over the orbit `x` of `l_d`. Taking
+    /// `t ∈ G_{d-1}` with `l_d^t = x` leaves the coset `G_d t c_{d-1}`, as
+    /// `h c_{d-1}` maps `l_d` there exactly when `h ∈ G_d t`. After the last
+    /// point `G_d = 1`, so `c` is the product, and `g = c * r^-1` the product
+    /// of the `t`. The chain for `L` is computed once per group object
+    /// (`LexMemo`); each call then costs `O(n)` per point of `L` plus its
+    /// orbit.
+    pub fn right_coset_minimum(
+        &self,
+        representative: &Permutation,
+    ) -> Result<(Permutation, Permutation)> {
+        self.validate_permutation(representative)?;
+        checkpoint()?;
+        let lex = self.lex_chain()?;
+        let chain = &lex.group;
+        let n = self.degree;
+        let mut rep_images = representative.images().to_vec();
+        let mut next_rep = vec![0u32; n];
+        let mut trans = Vec::with_capacity(n);
+        let mut path = Vec::new();
+        for level in &chain.levels[..lex.depth] {
+            checkpoint()?;
+            let best_x = *level
+                .orbit
+                .iter()
+                .min_by_key(|&&x| rep_images[x as usize])
+                .expect("nonempty orbit");
+            if best_x == level.base {
+                continue;
+            }
+            // (t * r)[i] = r[t[i]], with t the transversal element taking
+            // the base point to best_x. A cached inverse row gives t^-1, and
+            // t[t^-1[y]] = y scatters instead of gathering.
+            if let Some(inverse) = level.inverse_row(best_x) {
+                for (y, &i) in inverse.iter().enumerate() {
+                    next_rep[i as usize] = rep_images[y];
+                }
+            } else {
+                level.transversal(best_x, &chain.arena, &mut trans, &mut path);
+                for (next, &t_i) in next_rep.iter_mut().zip(&trans) {
+                    *next = rep_images[t_i as usize];
+                }
+            }
+            std::mem::swap(&mut rep_images, &mut next_rep);
+        }
+        let canonical = Permutation::new(rep_images)?;
+        // The product of the `t` is the unique `g` with `g * r = c`.
+        let witness = canonical.compose(&representative.inverse())?;
+        checkpoint()?;
+        Ok((canonical, witness))
+    }
+
+    /// The chain for the lexicographic base (see [`LexChain`]), built on
+    /// first use and then kept with the group (see [`LexMemo`]).
+    fn lex_chain(&self) -> Result<&LexChain> {
+        if let Some(chain) = self.lex.0.get() {
+            return Ok(chain);
+        }
+        let chain = self.build_lex_chain()?;
+        Ok(self.lex.0.get_or_init(|| Box::new(chain)))
+    }
+
+    /// From a copy of this chain, append each point `p = 0, 1, …` moved by
+    /// the stabilizer of the points chosen so far to the prefix and bring it
+    /// into the base (`rebase_raw`: adjacent swaps, or a conjugated tail).
+    /// A base change keeps the chain complete for the same group, so the
+    /// levels from `depth` on are a complete chain of the stabilizer `G^(depth)`
+    /// of the prefix, and `U = ⋃_{j ≥ depth} S_j` generates it: `<U> ≤ G^(depth)`,
+    /// and the orbit of `base[j]` under `<S_j>` lies in the basic orbit of
+    /// `<U>`, so `|G^(depth)| = ∏_{j ≥ depth} |orbit_j| ≤ |<U>|`. Hence `p` is
+    /// moved by `G^(depth)` exactly when some element of `U` moves it. The
+    /// copy is not shared until it is complete, so an interruption leaves
+    /// `self` and its cache unchanged.
+    fn build_lex_chain(&self) -> Result<LexChain> {
+        let mut chain = self.clone();
+        let mut prefix: Vec<u32> = Vec::new();
+        // `U = S_depth ∪ ⋃_{j > depth} D_j` with `D_j = S_j \ S_{j-1}`: an
+        // element of `S_j` not in `S_{j-1}` is in `D_j`, and otherwise in
+        // `S_{j-1}`, down to `S_depth`. Deeper levels mostly repeat their
+        // parents' generators, so this scans far fewer than all of `U`
+        // (measured: the scan was most of a first coset of `C2^30`). The
+        // `D_j` are computed only when level `depth` fixes the point, and
+        // again only after the next base change.
+        let mut fresh: Option<Vec<Vec<GeneratorId>>> = None;
+        for point in 0..self.degree as u32 {
+            checkpoint()?;
+            let depth = prefix.len();
+            let tail = &chain.levels[depth..];
+            // `G^(depth)` is trivial: every later point is fixed.
+            if tail.iter().all(|l| l.orbit.len() == 1) {
+                break;
+            }
+            let moves = |id: &GeneratorId| chain.arena.get(*id).images()[point as usize] != point;
+            let moved = tail[0].generators.iter().any(moves)
+                || fresh.get_or_insert_with(|| chain.level_differences())[depth + 1..]
+                    .iter()
+                    .flatten()
+                    .any(moves);
+            if moved {
+                prefix.push(point);
+                // The base starts with the old prefix; if it continues with
+                // `point` (as when it is lexicographic), it starts with the
+                // new one and nothing changes.
+                if chain.base.get(depth) != Some(&point) {
+                    chain.rebase_raw(&prefix)?;
+                    fresh = None;
+                }
+            }
+        }
+        // Only the levels and their trees are read; the strong list and the
+        // other bookkeeping of `finish_storage` are not needed. Conjugated
+        // tails add many arena entries, which `compact_arena` drops; swaps
+        // add only their few residues. From degree `CONJUGATION_DEGREE` on,
+        // the levels made by the base changes get rows (`settle_caches`) for
+        // later cosets; below it a tree path costs little and the rows cost
+        // more than they save on the first coset (measured on `M24`: the
+        // first coset took 1.7 times the instructions, later ones 0.9).
+        if chain.base != self.base {
+            if chain.stats.conjugated_tails > self.stats.conjugated_tails {
+                chain.compact_arena()?;
+            }
+            if self.degree >= CONJUGATION_DEGREE {
+                checkpoint()?;
+                chain.settle_caches();
+            }
+        }
+        Ok(LexChain {
+            group: chain,
+            depth: prefix.len(),
+        })
+    }
+
+    /// `D_j = S_j \ S_{j-1}` for every level `j` (`D_0 = S_0`), as arena ids.
+    fn level_differences(&self) -> Vec<Vec<GeneratorId>> {
+        let mut marked = vec![false; self.arena.permutations.len()];
+        let mut out = Vec::with_capacity(self.levels.len());
+        let mut previous: &[GeneratorId] = &[];
+        for level in &self.levels {
+            for id in previous {
+                marked[id.0] = true;
+            }
+            out.push(
+                level
+                    .generators
+                    .iter()
+                    .copied()
+                    .filter(|id| !marked[id.0])
+                    .collect(),
+            );
+            for id in previous {
+                marked[id.0] = false;
+            }
+            previous = &level.generators;
+        }
+        out
     }
 
     /// Evaluate a 1-based signed word over `strong_generators()`.
@@ -3390,79 +3817,24 @@ pub struct RightCoset {
 
 impl RightCoset {
     pub fn new(group: PermutationGroup, representative: Permutation) -> Result<Self> {
-        group.validate_permutation(&representative)?;
-        let n = group.degree;
-        let mut current = group.clone();
-        let mut rep_images = representative.images().to_vec();
-        let mut witness_images: Vec<u32> = (0..n as u32).collect();
-        let mut next_rep = vec![0u32; n];
-        let mut next_wit = vec![0u32; n];
-        let mut trans = Vec::with_capacity(n);
-        let mut path = Vec::new();
-        let mut depth = 0usize;
-        for point in 0..n as u32 {
-            checkpoint()?;
-            while depth < current.levels.len()
-                && current.levels[depth].orbit.len() == 1
-                && current.levels[depth].base != point
-            {
-                depth += 1;
-            }
-            let Some(level) = current.levels.get(depth) else {
-                break;
-            };
-            if level.generators.is_empty() {
-                break;
-            }
-            let moves_point = level
-                .generators
-                .iter()
-                .any(|&id| current.arena.get(id).images()[point as usize] != point);
-            if !moves_point {
-                if current.base[depth] == point {
-                    depth += 1;
-                }
-                continue;
-            }
-            let mut cur_idx = if let Some(i) = current.base.iter().position(|&p| p == point) {
-                i
-            } else {
-                current.base.push(point);
-                current.levels.push(Arc::new(Level::new(n, point)));
-                current.stats.level_allocations += 1;
-                current.base.len() - 1
-            };
-            while cur_idx > depth {
-                current.swap_adjacent_base(cur_idx - 1, false)?;
-                cur_idx -= 1;
-            }
-            let level = &current.levels[depth];
-            let best_x = *level
-                .orbit
-                .iter()
-                .min_by_key(|&&x| rep_images[x as usize])
-                .expect("nonempty orbit");
-            if best_x != point {
-                level.transversal(best_x, &current.arena, &mut trans, &mut path);
-                for i in 0..n {
-                    let t_i = trans[i] as usize;
-                    next_rep[i] = rep_images[t_i];
-                    next_wit[i] = witness_images[t_i];
-                }
-                std::mem::swap(&mut rep_images, &mut next_rep);
-                std::mem::swap(&mut witness_images, &mut next_wit);
-            }
-            depth += 1;
-        }
-        let canonical = Permutation::new(rep_images)?;
+        let (canonical, witness) = group.right_coset_minimum(&representative)?;
+        Ok(Self::from_parts(group, representative, canonical, witness))
+    }
+
+    fn from_parts(
+        group: PermutationGroup,
+        representative: Permutation,
+        canonical: Permutation,
+        witness: Permutation,
+    ) -> Self {
         let canonical_inverse = canonical.inverse();
-        Ok(Self {
+        Self {
             group,
             representative,
             canonical,
             canonical_inverse,
-            witness: Permutation::new(witness_images)?,
-        })
+            witness,
+        }
     }
 
     pub fn degree(&self) -> usize {
@@ -3559,3 +3931,7 @@ mod local_rebase_tests {
         group.verify().unwrap();
     }
 }
+#[cfg(test)]
+mod cache_tests;
+#[cfg(test)]
+mod coset_tests;
