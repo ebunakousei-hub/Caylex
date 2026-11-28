@@ -13,37 +13,59 @@
 //!
 //! **Shifts** (Weibel's convention, from my knowledge of it): `X[n]_k =
 //! X_{k+n}` with `d^{X[n]}_k = (−1)^n d_{k+n}`, and `f[n]_k = f_{k+n}`. The
-//! window moves to `[lowest − n, …)`. The signs square to `1`, so `X[n]` is a
-//! complex, and they cancel in the equation of a chain map. `H_k(X[n]) =
-//! H_{k+n}(X)` (a sign does not change kernels and images).
+//! window moves to `[lowest − n, …)`; a shift that would take a degree past
+//! `i64` is [`Error::OutOfRange`]. The signs square to `1`, so `X[n]` is a
+//! complex, and they cancel in the equation of a chain map. `H_k(X[n]) ≅
+//! H_{k+n}(X)` by the isomorphism the identity of `X_{k+n}` induces: a sign
+//! changes neither the kernel nor the image as a subobject. The computed
+//! objects are equal when kernels and cokernels depend only on the
+//! subobject (as the bases from the reduced row echelon form of
+//! [`crate::MatrixCategory`] do, and so those computed from them in each
+//! degree or at each object); with other choices they are only isomorphic.
 //!
-//! **Truncations** (in the same window), for a degree `n`:
+//! **Truncations** (in the same window), for any degree `n` of `i64`
+//! (compared with the degrees of the window in `i128`; below the window a
+//! truncation keeps all of `X` or none of it, and so above):
 //!
 //! - *brutal*, `σ_{≤n} X` (the degrees `≤ n` kept, the others zero) with
 //!   the inclusion `σ_{≤n} X → X`, and `σ_{≥n} X` with the projection `X →
 //!   σ_{≥n} X`. The inclusion commutes with the differentials as `d`
-//!   lowers the degree (the one square with a zero corner is `X_{n+1} = 0
-//!   → X_n`), and so does the projection (its square at `n` has `X_{n−1}
-//!   → 0`);
+//!   lowers the degree (the one square with a zero corner goes from
+//!   `(σ_{≤n} X)_{n+1} = 0` to `X_n`), and so does the projection (its
+//!   square at `n` ends at `(σ_{≥n} X)_{n−1} = 0`); `0 → σ_{≤n} X → X →
+//!   σ_{≥n+1} X → 0` is split exact in each degree;
 //! - *good*, `τ_{≥n} X = … → X_{n+1} –b→ Z_n → 0` with the inclusion `τ_{≥n}
 //!   X → X` (`ι: Z_n → X_n` at `n`): `b ; ι = d_{n+1}` and `ι ; d_n = 0`, so
-//!   it is a chain map, and it induces isomorphisms on `H_k` for `k ≥ n`
-//!   (equal complexes above `n`; at `n` both are `Z_n / im d_{n+1}`), with
-//!   `H_k(τ_{≥n} X) = 0` below; dually `τ_{≤n} X = 0 → Q_n –d'→ X_{n−1} → …`
-//!   with `Q_n = X_n / im d_{n+1}` and the projection `X → τ_{≤n} X` (`q` at
-//!   `n`, `d' ` the colift of `d_n`, `q ; d' = d_n`), inducing isomorphisms
-//!   on `H_k` for `k ≤ n`.
+//!   it is a chain map. It induces isomorphisms on `H_k` for `k ≥ n`: above
+//!   `n + 1` the complexes agree; at `n + 1` the differential out is `b`
+//!   instead of `d_{n+1}`, with the same kernel as `ι` is monic; at `n` both
+//!   are `Z_n / im d_{n+1}` (the cycles of `τ_{≥n} X` at `n` are all of
+//!   `Z_n`). And `H_k(τ_{≥n} X) = 0` below `n`. Dually `τ_{≤n} X = 0 → Q_n
+//!   –d'→ X_{n−1} → …` with `Q_n = X_n / im d_{n+1}` and the projection `X →
+//!   τ_{≤n} X` (`q` at `n`, `d'` the colift of `d_n`, `q ; d' = d_n`),
+//!   inducing isomorphisms on `H_k` for `k ≤ n`: at `n − 1`, `im d' = im d_n`
+//!   as `q` is epic; at `n`, `ker d' = q(ker d_n) ≅ ker d_n / im d_{n+1}`.
 //!
 //! **The mapping cone** of `f: X → Y` (in the window widened by one degree
-//! above): `Cone(f)_k = X_{k−1} ⊕ Y_k`, with the differential `(x, y) ↦ (−d
-//! x, f x + d y)`, as a matrix from summands to summands `[[−d, f], [0, d]]`.
-//! It squares to `(x, y) ↦ (d d x, −f d x + d f x + d d y) = 0`, as `f` is a
-//! chain map. The triangle `Y –i→ Cone(f) –p→ X[−1]` has `i(y) = (0, y)`
-//! and `p(x, y) = x`; both commute with the differentials (`X[−1]` has
-//! differential `−d`), and `0 → Y → Cone(f) → X[−1] → 0` is split exact in
-//! each degree. Its connecting morphism `H_k(X[−1]) = H_{k−1}(X) →
-//! H_{k−1}(Y)` is `H_{k−1}(f)`: a cycle `x` lifts to `(x, 0)`, whose
-//! differential `(0, f x)` is `i(f x)`.
+//! above, so [`Error::OutOfRange`] when the window ends at `i64::MAX`):
+//! `Cone(f)_k = X_{k−1} ⊕ Y_k`, with the differential
+//! `(x, y) ↦ (−d x, f x + d y)`, as a matrix from summands to summands
+//! `[[−d, f], [0, d]]`. It squares to `(x, y) ↦ (d d x, −f d x + d f x +
+//! d d y) = 0`, as `f` is a chain map. (Weibel's cone, from my knowledge of
+//! it, has `−f` for `f`; the two are isomorphic by `(x, y) ↦ (−x, y)`.) The
+//! triangle `Y –i→ Cone(f) –p→ X[−1]` has `i(y) = (0, y)` and `p(x, y) =
+//! x`; both commute with the differentials (`X[−1]` has differential `−d`),
+//! and `0 → Y → Cone(f) → X[−1] → 0` is split exact in each degree. Its
+//! connecting morphism `δ_k: H_k(X[−1]) → H_{k−1}(Y)` is `H_{k−1}(f)`
+//! through the canonical isomorphism `φ: H_k(X[−1]) → H_{k−1}(X)` induced
+//! by the identity of `X_{k−1}` (see the shifts): `δ_k = φ ; H_{k−1}(f)`,
+//! as a cycle `x` lifts to `(x, 0)`, whose differential `(0, f x)` is `i(f
+//! x)`. When kernels and cokernels depend only on the subobject (the
+//! matrices, see the shifts), `φ` is the identity and `δ_k = H_{k−1}(f)` as
+//! morphisms; otherwise they need not be equal (`tests/complexes_review.rs`
+//! has a category of matrices with other kernel bases where they differ).
+//! `f` is a homotopy equivalence if and only if its cone is contractible
+//! ([`super::homotopy`]).
 use super::{ChainComplex, ChainComplexes, ChainMap};
 use crate::additive::{HasCokernels, HasDirectSums, HasKernels, HasZeroObject, PreAdditive};
 use crate::category::Category;

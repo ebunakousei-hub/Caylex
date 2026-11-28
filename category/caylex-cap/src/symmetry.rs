@@ -7,11 +7,16 @@
 //! per object of `C` and one morphism per generator of `C` (in the order of
 //! [`caylex_fincat::ValidatedFinCat::generating_set`]), with the maps of
 //! `X` at the generators, and no equation (the data are those of `X`, so
-//! they satisfy every equation of `C` anyway). A bijection of the elements
-//! that commutes with the generators commutes with every morphism (each is
-//! a composite of generators), so the automorphisms of the two are the
-//! same; `caylex_cset` numbers the elements object by object, as
-//! [`crate::homsearch`] numbers its variables.
+//! they satisfy every equation of `C` anyway). The isomorphisms of
+//! `caylex_cset` are the bijections of each object that commute with every
+//! morphism of the schema and keep every attribute (its `encode` module). A
+//! bijection of the elements that commutes with the generators commutes
+//! with every morphism of `C` (each is an identity or a composite of
+//! generators), so the automorphisms of the two are the same;
+//! `caylex_cset` numbers the elements object by object, as
+//! [`crate::homsearch`] numbers its variables (the brute-force checks of
+//! `tests/review_search.rs` compare the groups on schemas with composites,
+//! loops, idempotents and many objects).
 //!
 //! **Orbit keys.** For natural maps `h, h': X ⇒ Y`, put `Z_h` the `C`-set
 //! over the schema with objects `X_c` and `Y_c` for each object `c`, the
