@@ -1087,30 +1087,6 @@ impl Representations {
     fn block_diagonal(&self, blocks: &[&Matrix]) -> Result<Matrix> {
         block_diagonal(&self.field, blocks)
     }
-    /// The matrix with the given blocks side by side (equal numbers of
-    /// rows `rows`).
-    fn side_by_side(&self, rows: usize, blocks: &[Matrix]) -> Result<Matrix> {
-        let cols: usize = blocks.iter().map(|b| b.cols()).sum();
-        let mut entries = vec![0u32; rows * cols];
-        let mut c0 = 0;
-        for b in blocks {
-            for i in 0..rows {
-                entries[i * cols + c0..i * cols + c0 + b.cols()].copy_from_slice(b.row(i));
-            }
-            c0 += b.cols();
-        }
-        self.field.matrix(rows, cols, entries)
-    }
-    /// The matrix with the given blocks stacked (equal numbers of columns
-    /// `cols`).
-    fn stacked(&self, cols: usize, blocks: &[Matrix]) -> Result<Matrix> {
-        let rows: usize = blocks.iter().map(|b| b.rows()).sum();
-        let mut entries = Vec::with_capacity(rows * cols);
-        for b in blocks {
-            entries.extend_from_slice(b.entries());
-        }
-        self.field.matrix(rows, cols, entries)
-    }
     /// The direct sum of representations, with block-diagonal matrices.
     fn sum_of(&self, summands: &[&Representation]) -> Result<Representation> {
         let dims = (0..self.objects())
@@ -2274,6 +2250,15 @@ impl HasEnoughInjectives for Representations {
 /// composites); for `BG`, the invariants `M^G`. It is right adjoint to the
 /// constant functor, `Hom(F_p, M) ≅ lim M`, so left exact; its right
 /// derived functors are `Ext^n(F_p, M)` (for `BG`, group cohomology).
+///
+/// *Computed as `Hom(F_p, M)`.* A morphism `φ: F_p → M` is the family of
+/// rows `m_c = φ_c`, laid out as `⊕_c M(c)`, and its naturality equations
+/// `φ_d − φ_c M(s) = 0` are those of the kernel: the two are the same
+/// subspace in the same coordinates, so the canonical basis of the kernel
+/// (the embedding of `lim M`) is the canonical basis of `Hom(F_p, M)`, by
+/// Yoneda when `M` is a sum of the `I(c)` (module documentation). `lim(φ)`
+/// is the matrix of `(m) ↦ (m_c φ_c)` in those bases: the image of the
+/// basis read off at the free columns, checked by one product.
 #[derive(Clone, Debug)]
 pub struct Limit {
     representations: Representations,
@@ -2283,6 +2268,16 @@ pub struct Limit {
 /// → ⊕_c M(c)`, `m ↦ m (at c) − m M(s) (at d)`; for `BG`, the coinvariants
 /// `M_G`. Left adjoint to the constant functor, so right exact; for `BG`
 /// its left derived functors are group homology.
+///
+/// *Computed with `Hom(M, F_p)`.* The projection of the cokernel has as
+/// columns the canonical basis of `{z : z_c = M(s) z_d}` (the vectors
+/// killed by the rows `e_i (at c) − e_i M(s) (at d)`), and a morphism `φ: M
+/// → F_p` is the family of columns `z_c = φ_c`, natural exactly when `M(s)
+/// φ_d = φ_c`: the same subspace in the same coordinates, so the projection
+/// is the transpose of the canonical basis of `Hom(M, F_p)`, by Yoneda when
+/// `M` is a sum of the `P(c)`. `colim(φ)` is the colift of `φ ; q`: its
+/// rows at the free positions of the source's basis, checked by one
+/// product.
 #[derive(Clone, Debug)]
 pub struct Colimit {
     representations: Representations,
@@ -2298,38 +2293,6 @@ impl Representations {
         Colimit {
             representations: self.clone(),
         }
-    }
-    /// The matrix `⊕_c M(c) → ⊕_{s: c → d} M(d)` of the limit (rows the
-    /// elements of `⊕ M(c)`, object after object).
-    fn limit_system(&self, m: &Representation) -> Result<Matrix> {
-        let cat = &*self.category;
-        let f = &self.field;
-        let total = m.dimension();
-        let mut start = Vec::with_capacity(self.objects());
-        let mut at = 0;
-        for &d in m.dims() {
-            start.push(at);
-            at += d;
-        }
-        let blocks = cat
-            .generating_set()
-            .iter()
-            .map(|&s| {
-                let (c, d) = (cat.dom(s) as usize, cat.cod(s) as usize);
-                let n = m.dims()[d];
-                let mut entries = vec![0u32; total * n];
-                for i in 0..m.dims()[c] {
-                    entries[(start[c] + i) * n..(start[c] + i + 1) * n]
-                        .copy_from_slice(m.map(s).row(i));
-                }
-                for j in 0..n {
-                    let e = &mut entries[(start[d] + j) * n + j];
-                    *e = f.field().reduce(i64::from(*e) - 1);
-                }
-                f.matrix(total, n, entries)
-            })
-            .collect::<Result<Vec<_>>>()?;
-        self.side_by_side(total, &blocks)
     }
     /// `⊕_c φ_c`.
     fn total(&self, phi: &RepMap) -> Result<Matrix> {
@@ -2350,15 +2313,29 @@ impl Functor for Limit {
     fn apply_object(&self, m: &Representation) -> Result<usize> {
         let r = &self.representations;
         r.owns(m)?;
-        Ok(r.field.kernel(&r.limit_system(m)?)?.vertex)
+        r.hom_dimension(&r.trivial(), m)
     }
     fn apply_morphism(&self, phi: &RepMap) -> Result<Matrix> {
         let r = &self.representations;
         r.owns_map(phi)?;
-        let (from, to) = (r.limit_system(&phi.source)?, r.limit_system(&phi.range)?);
-        let (kf, kt) = (r.field.kernel(&from)?, r.field.kernel(&to)?);
-        let through = r.field.pre_compose(single_leg(&kf)?, &r.total(phi)?)?;
-        r.field.kernel_lift(&to, &kt, &through)
+        let k = r.trivial();
+        let from = r.hom_basis(&k, &phi.source)?;
+        let to = r.hom_basis(&k, &phi.range)?;
+        let through = r.field.pre_compose(&from.basis, &r.total(phi)?)?;
+        let mut coordinates = Vec::with_capacity(through.rows() * to.pivots.len());
+        for i in 0..through.rows() {
+            let row = through.row(i);
+            coordinates.extend(to.pivots.iter().map(|&j| row[j]));
+        }
+        let coordinates = r
+            .field
+            .matrix(through.rows(), to.pivots.len(), coordinates)?;
+        if r.field.pre_compose(&coordinates, &to.basis)? != through {
+            return Err(Error::UniversalPropertyFails(
+                "the image of an invariant is not invariant",
+            ));
+        }
+        Ok(coordinates)
     }
 }
 
@@ -2374,54 +2351,27 @@ impl Functor for Colimit {
     fn apply_object(&self, m: &Representation) -> Result<usize> {
         let r = &self.representations;
         r.owns(m)?;
-        Ok(r.field.cokernel(&r.colimit_system(m)?)?.vertex)
+        r.hom_dimension(m, &r.trivial())
     }
     fn apply_morphism(&self, phi: &RepMap) -> Result<Matrix> {
         let r = &self.representations;
         r.owns_map(phi)?;
-        let (from, to) = (
-            r.colimit_system(&phi.source)?,
-            r.colimit_system(&phi.range)?,
-        );
-        let (qf, qt) = (r.field.cokernel(&from)?, r.field.cokernel(&to)?);
-        let onto = r.field.pre_compose(&r.total(phi)?, single_leg(&qt)?)?;
-        r.field.cokernel_colift(&from, &qf, &onto)
-    }
-}
-
-impl Representations {
-    /// The matrix `⊕_{s: c → d} M(c) → ⊕_c M(c)` of the colimit: the
-    /// transpose of [`Self::limit_system`] for the dual representation, so
-    /// built directly as the row `m ↦ (m at c) − (m M(s) at d)`.
-    fn colimit_system(&self, m: &Representation) -> Result<Matrix> {
-        let cat = &*self.category;
-        let f = &self.field;
-        let total = m.dimension();
-        let mut start = Vec::with_capacity(self.objects());
-        let mut at = 0;
-        for &d in m.dims() {
-            start.push(at);
-            at += d;
+        let k = r.trivial();
+        let from = r.hom_basis(&phi.source, &k)?;
+        let to = r.hom_basis(&phi.range, &k)?;
+        // `φ ; q` with `q` the transposed basis of `Hom(N, F_p)`, and its
+        // colift through the transposed basis of `Hom(M, F_p)`.
+        let onto = r.field.pre_compose(&r.total(phi)?, &to.basis.transpose())?;
+        let mut rows = Vec::with_capacity(from.pivots.len() * onto.cols());
+        for &j in &from.pivots {
+            rows.extend_from_slice(onto.row(j));
         }
-        let blocks = cat
-            .generating_set()
-            .iter()
-            .map(|&s| {
-                let (c, d) = (cat.dom(s) as usize, cat.cod(s) as usize);
-                let n = m.dims()[c];
-                let mut entries = vec![0u32; n * total];
-                for i in 0..n {
-                    entries[i * total + start[c] + i] = 1;
-                    for j in 0..m.dims()[d] {
-                        let e = &mut entries[i * total + start[d] + j];
-                        *e = f
-                            .field()
-                            .reduce(i64::from(*e) - i64::from(m.map(s).entry(i, j)));
-                    }
-                }
-                f.matrix(n, total, entries)
-            })
-            .collect::<Result<Vec<_>>>()?;
-        self.stacked(total, &blocks)
+        let colift = r.field.matrix(from.pivots.len(), onto.cols(), rows)?;
+        if r.field.pre_compose(&from.basis.transpose(), &colift)? != onto {
+            return Err(Error::UniversalPropertyFails(
+                "a map of representations does not pass to the coinvariants",
+            ));
+        }
+        Ok(colift)
     }
 }
