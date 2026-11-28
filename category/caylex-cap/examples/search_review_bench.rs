@@ -183,8 +183,10 @@ fn main() {
         ),
     ];
     for (name, x, y, options, symmetries) in &searches {
+        // The full list of `path10 -> K10` has 10 · 9⁹ maps: only the
+        // reduced one is timed.
         let all = format!("{name} all");
-        if all.contains(&filter) {
+        if all.contains(&filter) && !name.starts_with("path10") {
             report(
                 all,
                 median_ms(runs, || {
