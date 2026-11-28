@@ -58,7 +58,7 @@
 //!
 //! The match need not be monic: [`rewrite_match`] accepts any match that
 //! satisfies the gluing conditions (it may identify kept elements).
-//! [`matches`] and [`rewrite`] look for monic matches only.
+//! [`matches()`] and [`rewrite`] look for monic matches only.
 //!
 //! **Monic matches.** For a monic `m`, identification holds, and dangling
 //! holds if and only if `|G(f)⁻¹(m y)| = |L(f)⁻¹(y)|` for every deleted `y ∈
@@ -73,7 +73,7 @@
 //! - If the sets are equal and `g ∈ D(c)` had `G(f) g = m y` with `y`
 //!   deleted, then `g ∈ m(L(f)⁻¹(y)) ⊆ m(deleted)`, so `g ∉ D`.
 //!
-//! So [`matches`] searches for monic matches with this condition on the
+//! So [`matches()`] searches for monic matches with this condition on the
 //! value of each deleted element (a condition on one value, checked as
 //! soon as it is assigned), instead of listing every monic match and then
 //! testing the gluing conditions. The condition is necessary, so the
@@ -394,7 +394,7 @@ pub fn matches(
 }
 
 /// Rewrites `G` along its first monic match that satisfies the gluing
-/// conditions (the first of [`matches`]; Catlab's `rewrite`, from my
+/// conditions (the first of [`matches()`]; Catlab's `rewrite`, from my
 /// knowledge of it), or `None` if there is none; the match is returned with
 /// the rewrite. The search stops at the first match.
 pub fn rewrite(
