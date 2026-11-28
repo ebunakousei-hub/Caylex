@@ -1076,13 +1076,23 @@ impl CyclotomicReduction {
     /// denominator (then `a` is not `p`-integral and has no image).
     pub fn apply(&self, a: &CyclotomicNumber) -> Result<u32> {
         let f = self.field;
-        let p = i128::from(PrimeField::characteristic(f));
-        let to_field = |x: i128| x.rem_euclid(p) as u32;
+        let p = PrimeField::characteristic(f);
+        // `x mod p`, by a 64-bit division when `x` fits (the same residue).
+        let to_field = |x: i128| match i64::try_from(x) {
+            Ok(x) => x.rem_euclid(i64::from(p)) as u32,
+            Err(_) => x.rem_euclid(i128::from(p)) as u32,
+        };
         let mut acc = 0u32;
-        for (&c, &r) in a.numerator().iter().zip(&self.powers) {
-            acc = f.plus(&acc, &f.times(&to_field(c), &r)?)?;
+        if let Some((num, den)) = a.parts() {
+            for (&c, &r) in num.iter().zip(&self.powers) {
+                if c != 0 {
+                    acc = f.plus(&acc, &f.times(&to_field(c), &r)?)?;
+                }
+            }
+            return f.divide(&acc, &to_field(den));
         }
-        f.divide(&acc, &to_field(a.denominator()))
+        // Zero: `0 / 1`.
+        f.divide(&acc, &1)
     }
 }
 

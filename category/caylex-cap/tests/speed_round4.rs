@@ -1799,3 +1799,45 @@ fn mates_match_the_derived_ones() {
     let fib11 = fib.reduce(11, 3).unwrap();
     check_mates(&fib11, &mut rng, (3, 30), |r| (r.next_u64() % 11) as u32);
 }
+
+/// `ζ ↦ r` modulo `p`, as ea5adb1 computed it (every coefficient reduced
+/// by an `i128` remainder).
+fn old_reduction(f: PrimeField, powers: &[u32], a: &Num) -> Result<u32> {
+    let p = i128::from(f.characteristic());
+    let to_field = |x: i128| x.rem_euclid(p) as u32;
+    let mut acc = 0u32;
+    for (&c, &r) in a.0.iter().zip(powers) {
+        acc = f.plus(&acc, &f.times(&to_field(c), &r)?)?;
+    }
+    f.divide(&acc, &to_field(a.1))
+}
+
+#[test]
+fn reductions_match_the_first_version() {
+    let mut rng = Lcg(17);
+    for (n, p, root) in [
+        (16, 17, 3),
+        (5, 11, 3),
+        (4, 5, 2),
+        (3, 7, 2),
+        (20, 41, 2),
+        (1, 3, 1),
+    ] {
+        let k = Cyclotomic::new(n).unwrap();
+        let f = PrimeField::new(p).unwrap();
+        let reduction = k.reduction(f, root).unwrap();
+        let powers: Vec<u32> = (0..k.degree() as i64)
+            .map(|i| f.power(&root, i).unwrap())
+            .collect();
+        let mut xs = samples(&k, &mut rng, 80);
+        xs.push(k.rational(1, i64::from(p)).unwrap());
+        xs.push(k.rational(-5, 3 * i64::from(p)).unwrap());
+        for x in &xs {
+            assert_eq!(
+                reduction.apply(x),
+                old_reduction(f, &powers, &parts(x)),
+                "{x:?}"
+            );
+        }
+    }
+}
