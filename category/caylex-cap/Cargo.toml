@@ -15,6 +15,9 @@ publish.workspace = true
 # (see category/README.md).
 [dependencies]
 caylex-fincat = { path = "../caylex-fincat" }
+# Automorphism groups and canonical forms of C-sets, for the symmetry
+# reduction of the homomorphism search (`homsearch`).
+caylex-cset = { path = "../caylex-cset" }
 # The permutation-group engine, for the category of G-sets (`gsets`).
 caylex-core.workspace = true
 caylex-permutation.workspace = true
