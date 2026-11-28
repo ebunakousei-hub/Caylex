@@ -21,6 +21,10 @@
 //! equal, compared first by pointer, as for [`Representations`] itself).
 //! Read with the morphisms of another category, the matrices need not form
 //! a functor, nor have the number and shapes that the operations index by.
+//! A representation is shared, not copied, by its clones and by the
+//! morphisms that start or end at it (its matrices sit behind an [`Arc`]),
+//! and two clones compare equal by pointer before their matrices are
+//! compared.
 //!
 //! **Checks.** [`Representations::representation`] checks `M(id) = 1` and
 //! `M(f ; s) = M(f) · M(s)` for every morphism `f` and every generator `s`
@@ -38,7 +42,10 @@
 //! diagonal), kernels and cokernels are computed at each object, with the
 //! maps induced on kernels (the kernel lift of `ι_c · M(f)`, killed by
 //! `φ_d` by naturality) and on cokernels (the cokernel colift of `N(f) ·
-//! q_d`). These are the limits and colimits of the functor category,
+//! q_d`), at the generators, and at the other morphisms by products along
+//! words (the induced maps form a functor, and `ι` is monic, so `K(f ; s)
+//! = K(f) K(s)` is the one matrix with `K(f ; s) ι = ι M(f ; s)`; dually
+//! for `q`, epic). These are the limits and colimits of the functor category,
 //! computed pointwise; a morphism is monic, epic or invertible if and only
 //! if it is at every object. The kernel lift of `τ` through a cone `(K,
 //! ι)` is read off objectwise and is natural when `ι` is monic (followed by
@@ -55,8 +62,14 @@
 //! isomorphisms; the morphisms that [`crate::FiniteHomSets::morphisms`],
 //! `ν⁻¹` and the lifts give (combinations of solutions of the naturality
 //! equations); `ε` and `η`. Release builds skip their checks, debug builds
-//! run them (and check that `ε` is onto) and return their errors. The
-//! public constructors ([`Representations::representation`],
+//! run them (and check that `ε` is onto) and return their errors. So every
+//! representation and every morphism of representations is a functor and
+//! a natural map, by a check or by one of these proofs, and
+//! [`Category::is_well_defined_object`] and
+//! [`Category::is_well_defined_morphism`] check the category and the field
+//! in every build and the rest (functoriality, naturality) in debug builds
+//! only, as for [`crate::GSets`]. The public constructors
+//! ([`Representations::representation`],
 //! [`Representations::from_generators`], [`Representations::morphism`]) and
 //! the universal morphisms of the caller's cones are checked in every
 //! build.
@@ -68,8 +81,33 @@
 //! canonical basis of the solutions (the rows of the kernel of the system,
 //! [`MatrixCategory`]'s basis), and `H(α, β)` the matrix of `φ ↦ α ; φ ;
 //! β` in those bases. `ν` is linear and bijective, and natural by its
-//! definition, so lifts and colifts come from those of matrices
-//! ([`crate::hom_structure::derived`]).
+//! definition, so lifts and colifts come from those of matrices (as
+//! [`crate::hom_structure::derived`] derives them, with each basis computed
+//! once).
+//!
+//! *The canonical basis without the system.* The canonical basis of the
+//! solutions `W` (unknowns `x_0, …, x_{U−1}`) depends on `W` alone: its
+//! free columns are the positions `j` that are the last nonzero entry of
+//! some vector of `W` (column `j` of the system is a combination of the
+//! columns before it exactly when a solution ends at `j`), and the basis
+//! vector of the free column `j` is the one vector of `W` that is `1` at
+//! `j` and `0` at the other free columns (`W` projects isomorphically onto
+//! the free coordinates). So any basis of `W`, brought to reduced echelon
+//! form from the right (pivots taken from the last column down, each
+//! eliminated from every other row), gives the same vectors, in the order
+//! of their pivots. When `M = ⊕_j P(c_j)` was built as a sum of
+//! representables, Yoneda gives a basis of `Hom(M, N)` at once: for each
+//! `j` and each unit vector `e_t` of `N(c_j)`, `g ↦ e_t · N(g)` on the
+//! `j`-th summand (the row of `g` in `M(d)`) and `0` on the others; when
+//! `N = ⊕_j I(c_j)`, dually, for each `j` and coordinate `t` of `M(c_j)`,
+//! `m ↦ (g ↦ (m · M(g))_t)` into the `j`-th summand. Vectors of different
+//! summands have disjoint supports (rows, or columns, of the `φ_d`), so
+//! the reduction runs summand by summand. These replace the elimination of
+//! the system, of `Σ_s dim M(c) dim N(d)` equations, for the projectives
+//! and injectives of the resolutions (debug builds compare the two bases
+//! on small hom-spaces). `H(α, β)` is computed for all basis vectors at
+//! once, object by object (`α_c · φ_c · β_c`), and its coordinates are the
+//! entries at the free columns of the target, checked by one product.
 //!
 //! **Projectives** (Yoneda). `P(c) = F_p[Hom(c, −)]`, with the morphisms `g:
 //! c → d` as the basis of `P(c)(d)` and `P(c)(f): g ↦ g ; f`, is projective:
@@ -80,6 +118,9 @@
 //! generators greedily: the unit vectors of each `M(c)` in turn, each kept
 //! if it is not in the subrepresentation generated so far (spanned by the
 //! `v_j · M(g)`), so no generator is redundant at the moment it is chosen.
+//! The span at each object is kept in echelon form and grown by the images
+//! `v_j · M(g)` (rows of the matrices `M(g)`, as `v_j` is a unit vector), so
+//! each test is one reduction.
 //!
 //! **Injectives** (dually). `I(c) = F_p[Hom(−, c)]^*`, with the dual basis
 //! `δ_g` of the morphisms `g: d → c` in `I(c)(d)` and `I(c)(f): δ_g ↦ Σ_{f ;
@@ -95,15 +136,19 @@
 //! no kernel grows (the new kernel is the old one cut by the new columns),
 //! and the kernel at `d` loses `w`: the column of `g = id_d` sends `w` to
 //! `λ(w) ≠ 0`. So `Σ_d dim ker η_d` drops at each step, and the loop ends
-//! after at most `dim M` functionals with `η` monic.
+//! after at most `dim M` functionals with `η` monic. As kernels never grow,
+//! an object whose kernel is zero stays so, and the search for the first
+//! `d` resumes where the last one stopped; only the columns of `η` are
+//! kept between the steps, and `η` and its range are built once, at the
+//! end.
 use crate::additive::{
     Biproduct, BiproductOf, HasCokernels, HasDirectSums, HasKernels, HasZeroObject, PreAdditive,
 };
 use crate::category::{Category, same};
 use crate::error::{Error, Result};
 use crate::functor::Functor;
-use crate::hom_structure::{self, HasHomomorphismStructure};
-use crate::limits::{Cone, ConeOf, IsomorphismTests, single_leg};
+use crate::hom_structure::HasHomomorphismStructure;
+use crate::limits::{Cone, ConeOf, IsomorphismTests, defined, single_leg};
 use crate::matrices::{Matrix, MatrixCategory, PrimeField};
 use crate::resolutions::{HasEnoughInjectives, HasEnoughProjectives};
 use crate::structure::HasLifts;
@@ -132,27 +177,47 @@ impl PartialEq for Representations {
 /// when they are of the same category and field and have the same matrices.
 #[derive(Clone)]
 pub struct Representation {
+    data: Arc<RepData>,
+}
+
+struct RepData {
     category: Arc<ValidatedFinCat>,
     field: PrimeField,
     dims: Vec<usize>,
     maps: Vec<Matrix>,
+    /// How it was built, when that gives its hom-spaces by Yoneda (not part
+    /// of its value: equal representations may differ here).
+    shape: Shape,
+}
+
+/// See [`RepData::shape`].
+#[derive(Clone, Debug, PartialEq)]
+enum Shape {
+    Plain,
+    /// `⊕_j P(c_j)`, exactly as [`Representations::sum_of`] lays out the
+    /// representables `P(c_j)` of these objects.
+    Free(Vec<u32>),
+    /// `⊕_j I(c_j)`, likewise.
+    Cofree(Vec<u32>),
 }
 
 impl PartialEq for Representation {
     fn eq(&self, other: &Self) -> bool {
-        self.dims == other.dims
-            && self.field == other.field
-            && same(&self.category, &other.category)
-            && self.maps == other.maps
+        let (a, b) = (&*self.data, &*other.data);
+        Arc::ptr_eq(&self.data, &other.data)
+            || (a.dims == b.dims
+                && a.field == b.field
+                && same(&a.category, &b.category)
+                && a.maps == b.maps)
     }
 }
 
 impl std::fmt::Debug for Representation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Representation")
-            .field("p", &self.field.characteristic())
-            .field("dims", &self.dims)
-            .field("maps", &self.maps)
+            .field("p", &self.data.field.characteristic())
+            .field("dims", &self.data.dims)
+            .field("maps", &self.data.maps)
             .finish_non_exhaustive()
     }
 }
@@ -160,7 +225,7 @@ impl std::fmt::Debug for Representation {
 impl Representation {
     /// `dim M(c)` for each object.
     pub fn dims(&self) -> &[usize] {
-        &self.dims
+        &self.data.dims
     }
     /// `M(f)`.
     ///
@@ -168,19 +233,25 @@ impl Representation {
     ///
     /// If `f` is not a morphism of the category (as slice indexing does).
     pub fn map(&self, f: u32) -> &Matrix {
-        &self.maps[f as usize]
+        &self.data.maps[f as usize]
     }
     /// The total dimension `Σ_c dim M(c)`.
     pub fn dimension(&self) -> usize {
-        self.dims.iter().sum()
+        self.data.dims.iter().sum()
+    }
+    fn maps(&self) -> &[Matrix] {
+        &self.data.maps
+    }
+    fn shape(&self) -> &Shape {
+        &self.data.shape
     }
 }
 
 /// A morphism of representations: `components[c] = φ_c`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RepMap {
-    source: Arc<Representation>,
-    range: Arc<Representation>,
+    source: Representation,
+    range: Representation,
     components: Vec<Matrix>,
 }
 
@@ -194,6 +265,133 @@ impl RepMap {
     /// `φ_c` for each object.
     pub fn components(&self) -> &[Matrix] {
         &self.components
+    }
+}
+
+/// The canonical basis of `Hom(a, b)` (see the module documentation).
+struct HomBasis {
+    /// The unknowns of `φ_c` start at `offsets[c]` (entries row after row);
+    /// `offsets[objects]` is their number `U`.
+    offsets: Vec<usize>,
+    /// The basis vectors as rows (`H(a, b) × U`).
+    basis: Matrix,
+    /// The free column of each row, increasing: the basis is the identity
+    /// there, so these entries of a solution are its coordinates.
+    pivots: Vec<usize>,
+}
+
+/// `a · b` in `F_p`.
+fn mul(p: PrimeField, a: u32, b: u32) -> u32 {
+    (u64::from(a) * u64::from(b) % u64::from(p.characteristic())) as u32
+}
+
+/// `y += x · v` in `F_p`, entrywise.
+fn add_multiple(p: PrimeField, y: &mut [u32], x: u32, v: &[u32]) {
+    if p.characteristic() == 2 {
+        // `x = 1`.
+        for (a, &b) in y.iter_mut().zip(v) {
+            *a ^= b;
+        }
+        return;
+    }
+    let q = u64::from(p.characteristic());
+    for (a, &b) in y.iter_mut().zip(v) {
+        if b != 0 {
+            *a = ((u64::from(*a) + u64::from(x) * u64::from(b)) % q) as u32;
+        }
+    }
+}
+
+/// Bring the rows (independent vectors of length `len`) to reduced echelon
+/// form from the right: for each column from the last down, the first row
+/// not yet used that is nonzero there is scaled to `1` there and eliminated
+/// from every other row. Returns `(pivot column, row)` for every row. The
+/// rows not yet used are zero past the current column (their entries at
+/// later pivots were eliminated, and no unused row is nonzero at a later
+/// column without a pivot), so each row ends at its pivot and is zero at
+/// the other pivots.
+fn reduce_from_the_right(p: PrimeField, rows: &mut [Vec<u32>], len: usize) -> Vec<(usize, usize)> {
+    let mut used = vec![false; rows.len()];
+    let mut pivots = Vec::with_capacity(rows.len());
+    for col in (0..len).rev() {
+        if pivots.len() == rows.len() {
+            break;
+        }
+        let Some(r) = (0..rows.len()).find(|&r| !used[r] && rows[r][col] != 0) else {
+            continue;
+        };
+        used[r] = true;
+        let s = p.inv(rows[r][col]);
+        if s != 1 {
+            for x in rows[r][..=col].iter_mut() {
+                *x = mul(p, *x, s);
+            }
+        }
+        let pivot_row = std::mem::take(&mut rows[r]);
+        for (i, row) in rows.iter_mut().enumerate() {
+            if i != r && row[col] != 0 {
+                let x = p.neg(row[col]);
+                add_multiple(p, &mut row[..=col], x, &pivot_row[..=col]);
+            }
+        }
+        rows[r] = pivot_row;
+        pivots.push((col, r));
+    }
+    pivots
+}
+
+/// An echelon basis of a subspace of `F_p^n`, grown a vector at a time:
+/// rows with distinct pivots (their first nonzero entry, `1`), in increasing
+/// order of pivot. Reducing a vector by the rows in that order zeroes it at
+/// every pivot (a row is zero before its pivot, so later rows do not undo
+/// earlier ones), and the result is zero exactly when the vector lies in
+/// the span (a nonzero combination of the rows is nonzero at the least
+/// pivot among its terms).
+struct Span {
+    field: PrimeField,
+    rows: Vec<(usize, Vec<u32>)>,
+}
+
+impl Span {
+    fn new(field: PrimeField) -> Self {
+        Self {
+            field,
+            rows: Vec::new(),
+        }
+    }
+    fn reduce(&self, v: &mut [u32]) {
+        for (pivot, row) in &self.rows {
+            let x = v[*pivot];
+            if x != 0 {
+                add_multiple(
+                    self.field,
+                    &mut v[*pivot..],
+                    self.field.neg(x),
+                    &row[*pivot..],
+                );
+            }
+        }
+    }
+    fn contains_unit(&self, n: usize, t: usize) -> bool {
+        let mut v = vec![0u32; n];
+        v[t] = 1;
+        self.reduce(&mut v);
+        v.iter().all(|&x| x == 0)
+    }
+    fn insert(&mut self, v: &[u32]) {
+        let mut w = v.to_vec();
+        self.reduce(&mut w);
+        let Some(pivot) = w.iter().position(|&x| x != 0) else {
+            return;
+        };
+        let s = self.field.inv(w[pivot]);
+        if s != 1 {
+            for x in w[pivot..].iter_mut() {
+                *x = mul(self.field, *x, s);
+            }
+        }
+        let at = self.rows.partition_point(|(q, _)| *q < pivot);
+        self.rows.insert(at, (pivot, w));
     }
 }
 
@@ -247,18 +445,21 @@ impl Representations {
     }
     /// A representation of this category and field with these data (not
     /// checked: the callers check it or prove it).
-    fn value(&self, dims: Vec<usize>, maps: Vec<Matrix>) -> Representation {
+    fn value(&self, dims: Vec<usize>, maps: Vec<Matrix>, shape: Shape) -> Representation {
         Representation {
-            category: Arc::clone(&self.category),
-            field: self.field.field(),
-            dims,
-            maps,
+            data: Arc::new(RepData {
+                category: Arc::clone(&self.category),
+                field: self.field.field(),
+                dims,
+                maps,
+                shape,
+            }),
         }
     }
     /// [`Error::CategoryMismatch`] unless `m` is a representation of this
     /// category and field.
     fn owns(&self, m: &Representation) -> Result<()> {
-        if m.field == self.field.field() && same(&m.category, &self.category) {
+        if m.data.field == self.field.field() && same(&m.data.category, &self.category) {
             Ok(())
         } else {
             Err(Error::CategoryMismatch)
@@ -297,7 +498,7 @@ impl Representations {
     /// [`Error::NotWellDefined`] for an entry not below `p` or a failure of
     /// functoriality.
     pub fn representation(&self, dims: Vec<usize>, maps: Vec<Matrix>) -> Result<Representation> {
-        let m = self.value(dims, maps);
+        let m = self.value(dims, maps, Shape::Plain);
         self.check(&m)?;
         Ok(m)
     }
@@ -340,6 +541,18 @@ impl Representations {
                 return Err(Error::NotWellDefined("matrix of a representation"));
             }
         }
+        let maps = self.extend(&dims, &generators)?;
+        self.representation(dims, maps)
+    }
+    /// The matrices of every morphism from those of the generators (in the
+    /// order of [`ValidatedFinCat::generating_set`], of the right shapes):
+    /// the identities, then `M(f ; s) = M(f) · M(s)` along a search from the
+    /// identities. For a functor these are its matrices, whatever the path
+    /// (every morphism is a composite of generators, and `M` of a composite
+    /// is the product).
+    fn extend(&self, dims: &[usize], generators: &[Matrix]) -> Result<Vec<Matrix>> {
+        let cat = &*self.category;
+        let set = cat.generating_set();
         let mut maps: Vec<Option<Matrix>> = vec![None; cat.morphism_count()];
         let mut queue = Vec::new();
         for c in 0..self.objects() as u32 {
@@ -360,15 +573,13 @@ impl Representations {
                 }
             }
         }
-        let maps = maps
-            .into_iter()
+        maps.into_iter()
             .map(|m| {
                 m.ok_or(Error::UniversalPropertyFails(
                     "a morphism that is not a composite of generators",
                 ))
             })
-            .collect::<Result<Vec<_>>>()?;
-        self.representation(dims, maps)
+            .collect()
     }
     /// The constant representation `F_p` (every map the identity): for a
     /// group, the trivial module.
@@ -377,6 +588,7 @@ impl Representations {
         self.value(
             vec![1; self.objects()],
             vec![one; self.category.morphism_count()],
+            Shape::Plain,
         )
     }
     /// The projective `P(c) = F_p[Hom(c, −)]` (see the module
@@ -399,7 +611,7 @@ impl Representations {
             .collect::<Result<Vec<_>>>()?;
         let dims = bases.iter().map(Vec::len).collect();
         // Functorial: `g ; (f ; f') = (g ; f) ; f'`.
-        self.proven(dims, maps)
+        self.proven(dims, maps, Shape::Free(vec![c]))
     }
     /// The injective `I(c) = F_p[Hom(−, c)]^*` (see the module
     /// documentation; [`Error::OutOfRange`] unless `c` is an object).
@@ -423,12 +635,32 @@ impl Representations {
         let dims = bases.iter().map(Vec::len).collect();
         // Functorial: `I(f ; f')` and `I(f) I(f')` both send `δ_g` to the
         // sum of `δ_{g''}` with `f ; f' ; g'' = g`.
-        self.proven(dims, maps)
+        self.proven(dims, maps, Shape::Cofree(vec![c]))
+    }
+    /// `⊕_j P(c_j)` (or, with `dual`, `⊕_j I(c_j)`), each summand built
+    /// once per object.
+    fn sum_of_objects(&self, objects: &[u32], dual: bool) -> Result<Representation> {
+        let mut built: Vec<Option<Representation>> = vec![None; self.objects()];
+        for &c in objects {
+            if built[c as usize].is_none() {
+                built[c as usize] = Some(if dual {
+                    self.corepresentable_dual(c)?
+                } else {
+                    self.representable(c)?
+                });
+            }
+        }
+        let summands: Vec<&Representation> = objects
+            .iter()
+            .map(|&c| built[c as usize].as_ref().expect("built above"))
+            .collect();
+        // Shaped `Free(objects)` (or `Cofree`) by `sum_of`.
+        self.sum_of(&summands)
     }
     /// A representation whose functoriality holds by proof (stated at each
     /// call); debug builds check it.
-    fn proven(&self, dims: Vec<usize>, maps: Vec<Matrix>) -> Result<Representation> {
-        let m = self.value(dims, maps);
+    fn proven(&self, dims: Vec<usize>, maps: Vec<Matrix>, shape: Shape) -> Result<Representation> {
+        let m = self.value(dims, maps, shape);
         if cfg!(debug_assertions) {
             self.check(&m)?;
         }
@@ -439,23 +671,23 @@ impl Representations {
     fn check(&self, m: &Representation) -> Result<()> {
         let cat = &*self.category;
         let f = &self.field;
-        if m.dims.len() != self.objects() {
+        if m.dims().len() != self.objects() {
             return Err(Error::WrongLength {
                 what: "dimensions of a representation (one per object)",
                 expected: self.objects(),
-                actual: m.dims.len(),
+                actual: m.dims().len(),
             });
         }
-        if m.maps.len() != cat.morphism_count() {
+        if m.maps().len() != cat.morphism_count() {
             return Err(Error::WrongLength {
                 what: "matrices of a representation (one per morphism)",
                 expected: cat.morphism_count(),
-                actual: m.maps.len(),
+                actual: m.maps().len(),
             });
         }
-        for (g, a) in m.maps.iter().enumerate() {
+        for (g, a) in m.maps().iter().enumerate() {
             let (c, d) = (cat.dom(g as u32) as usize, cat.cod(g as u32) as usize);
-            if a.rows() != m.dims[c] || a.cols() != m.dims[d] {
+            if a.rows() != m.dims()[c] || a.cols() != m.dims()[d] {
                 return Err(Error::NotADiagram);
             }
             if !f.is_well_defined_morphism(a) {
@@ -463,15 +695,15 @@ impl Representations {
             }
         }
         for c in 0..self.objects() as u32 {
-            if m.maps[cat.identity(c) as usize] != f.identity_morphism(&m.dims[c as usize]) {
+            if *m.map(cat.identity(c)) != f.identity_morphism(&m.dims()[c as usize]) {
                 return Err(Error::NotWellDefined("representation (M(id) ≠ 1)"));
             }
         }
         for g in 0..cat.morphism_count() as u32 {
             for &s in cat.generating_set() {
                 if let Some(h) = cat.then(g, s) {
-                    let product = f.pre_compose(&m.maps[g as usize], &m.maps[s as usize])?;
-                    if product != m.maps[h as usize] {
+                    let product = f.pre_compose(m.map(g), m.map(s))?;
+                    if product != *m.map(h) {
                         return Err(Error::NotWellDefined(
                             "representation (M(f ; g) ≠ M(f) · M(g))",
                         ));
@@ -497,8 +729,8 @@ impl Representations {
         self.owns(source)?;
         self.owns(range)?;
         let phi = RepMap {
-            source: Arc::new(source.clone()),
-            range: Arc::new(range.clone()),
+            source: source.clone(),
+            range: range.clone(),
             components,
         };
         self.check_map(&phi)?;
@@ -517,7 +749,7 @@ impl Representations {
             });
         }
         for (c, a) in phi.components.iter().enumerate() {
-            if a.rows() != phi.source.dims[c] || a.cols() != phi.range.dims[c] {
+            if a.rows() != phi.source.dims()[c] || a.cols() != phi.range.dims()[c] {
                 return Err(Error::NotADiagram);
             }
             if !f.is_well_defined_morphism(a) {
@@ -528,8 +760,8 @@ impl Representations {
         }
         for &s in cat.generating_set() {
             let (c, d) = (cat.dom(s) as usize, cat.cod(s) as usize);
-            let left = f.pre_compose(&phi.source.maps[s as usize], &phi.components[d])?;
-            let right = f.pre_compose(&phi.components[c], &phi.range.maps[s as usize])?;
+            let left = f.pre_compose(phi.source.map(s), &phi.components[d])?;
+            let right = f.pre_compose(&phi.components[c], phi.range.map(s))?;
             if left != right {
                 return Err(Error::NotWellDefined(
                     "morphism of representations (not natural)",
@@ -542,8 +774,8 @@ impl Representations {
     /// debug builds check it.
     fn proven_map(
         &self,
-        source: Arc<Representation>,
-        range: Arc<Representation>,
+        source: Representation,
+        range: Representation,
         components: Vec<Matrix>,
     ) -> Result<RepMap> {
         let phi = RepMap {
@@ -563,8 +795,8 @@ impl Representations {
     /// `what`): its proof needs the cone to be the one this category built.
     fn universal_map(
         &self,
-        source: Arc<Representation>,
-        range: Arc<Representation>,
+        source: Representation,
+        range: Representation,
         components: Vec<Matrix>,
         what: &'static str,
     ) -> Result<RepMap> {
@@ -587,9 +819,8 @@ impl Representations {
         let (mut r0, mut c0) = (0, 0);
         for b in blocks {
             for i in 0..b.rows() {
-                for j in 0..b.cols() {
-                    entries[(r0 + i) * cols + c0 + j] = b.entry(i, j);
-                }
+                entries[(r0 + i) * cols + c0..(r0 + i) * cols + c0 + b.cols()]
+                    .copy_from_slice(b.row(i));
             }
             r0 += b.rows();
             c0 += b.cols();
@@ -604,9 +835,7 @@ impl Representations {
         let mut c0 = 0;
         for b in blocks {
             for i in 0..rows {
-                for j in 0..b.cols() {
-                    entries[i * cols + c0 + j] = b.entry(i, j);
-                }
+                entries[i * cols + c0..i * cols + c0 + b.cols()].copy_from_slice(b.row(i));
             }
             c0 += b.cols();
         }
@@ -625,52 +854,93 @@ impl Representations {
     /// The direct sum of representations, with block-diagonal matrices.
     fn sum_of(&self, summands: &[&Representation]) -> Result<Representation> {
         let dims = (0..self.objects())
-            .map(|c| summands.iter().map(|m| m.dims[c]).sum())
+            .map(|c| summands.iter().map(|m| m.dims()[c]).sum())
             .collect();
         let maps = (0..self.category.morphism_count())
             .map(|f| {
-                let blocks: Vec<&Matrix> = summands.iter().map(|m| &m.maps[f]).collect();
+                let blocks: Vec<&Matrix> = summands.iter().map(|m| &m.maps()[f]).collect();
                 self.block_diagonal(&blocks)
             })
             .collect::<Result<Vec<_>>>()?;
-        // Functorial blockwise.
-        self.proven(dims, maps)
+        // Functorial blockwise. A sum of sums of representables (or of
+        // their duals) is the sum of all of them, as a block-diagonal
+        // matrix of block-diagonal matrices is block diagonal.
+        let shape = if summands.is_empty() {
+            Shape::Plain
+        } else if summands.iter().all(|m| matches!(m.shape(), Shape::Free(_))) {
+            Shape::Free(
+                summands
+                    .iter()
+                    .flat_map(|m| match m.shape() {
+                        Shape::Free(objects) => objects.clone(),
+                        _ => Vec::new(),
+                    })
+                    .collect(),
+            )
+        } else if summands
+            .iter()
+            .all(|m| matches!(m.shape(), Shape::Cofree(_)))
+        {
+            Shape::Cofree(
+                summands
+                    .iter()
+                    .flat_map(|m| match m.shape() {
+                        Shape::Cofree(objects) => objects.clone(),
+                        _ => Vec::new(),
+                    })
+                    .collect(),
+            )
+        } else {
+            Shape::Plain
+        };
+        self.proven(dims, maps, shape)
     }
 
-    /// The layout of the unknowns of `Hom(a, b)`: the entries of each `φ_c`,
-    /// object after object, row after row.
-    fn hom_system(&self, a: &Representation, b: &Representation) -> Result<(Vec<usize>, Matrix)> {
-        let cat = &*self.category;
+    /// The offsets of the unknowns of `Hom(a, b)`: the entries of each
+    /// `φ_c`, object after object, row after row.
+    fn hom_offsets(&self, a: &Representation, b: &Representation) -> Result<Vec<usize>> {
         let mut offsets = Vec::with_capacity(self.objects() + 1);
         let mut total = 0usize;
         for c in 0..self.objects() {
             offsets.push(total);
             total = total
-                .checked_add(a.dims[c].checked_mul(b.dims[c]).ok_or(Error::TooLarge)?)
+                .checked_add(
+                    a.dims()[c]
+                        .checked_mul(b.dims()[c])
+                        .ok_or(Error::TooLarge)?,
+                )
                 .ok_or(Error::TooLarge)?;
         }
         offsets.push(total);
+        Ok(offsets)
+    }
+    /// The linear system of `Hom(a, b)`, laid out by [`Self::hom_offsets`].
+    fn hom_system(&self, a: &Representation, b: &Representation) -> Result<(Vec<usize>, Matrix)> {
+        let cat = &*self.category;
+        let offsets = self.hom_offsets(a, b)?;
+        let total = offsets[self.objects()];
         // One equation per generator `s: c → d` and entry `(i, j')` of `M(s)
         // φ_d − φ_c N(s)` (`dim M(c) × dim N(d)`); the system is `x · E = 0`
         // with `x` the unknowns.
         let mut columns: Vec<Vec<(usize, u32)>> = Vec::new();
         let p = self.field.field();
+        let (ad, bd) = (a.dims(), b.dims());
         for &s in cat.generating_set() {
             let (c, d) = (cat.dom(s) as usize, cat.cod(s) as usize);
-            let (ms, ns) = (&a.maps[s as usize], &b.maps[s as usize]);
-            for i in 0..a.dims[c] {
-                for j in 0..b.dims[d] {
+            let (ms, ns) = (a.map(s), b.map(s));
+            for i in 0..ad[c] {
+                for j in 0..bd[d] {
                     let mut column = Vec::new();
-                    for t in 0..a.dims[d] {
+                    for t in 0..ad[d] {
                         let x = ms.entry(i, t);
                         if x != 0 {
-                            column.push((offsets[d] + t * b.dims[d] + j, x));
+                            column.push((offsets[d] + t * bd[d] + j, x));
                         }
                     }
-                    for t in 0..b.dims[c] {
+                    for t in 0..bd[c] {
                         let x = ns.entry(t, j);
                         if x != 0 {
-                            column.push((offsets[c] + i * b.dims[c] + t, p.reduce(-i64::from(x))));
+                            column.push((offsets[c] + i * bd[c] + t, p.reduce(-i64::from(x))));
                         }
                     }
                     columns.push(column);
@@ -687,12 +957,254 @@ impl Representations {
         }
         Ok((offsets, self.field.matrix(total, cols, entries)?))
     }
-    /// The basis of `Hom(a, b)`: its vectors of unknowns as the rows of a
-    /// matrix (`H(a, b) × unknowns`), and the layout.
-    fn hom_basis(&self, a: &Representation, b: &Representation) -> Result<(Vec<usize>, Matrix)> {
+    /// The canonical basis of `Hom(a, b)` from its linear system.
+    fn hom_basis_by_system(&self, a: &Representation, b: &Representation) -> Result<HomBasis> {
         let (offsets, system) = self.hom_system(a, b)?;
         let kernel = self.field.kernel(&system)?;
-        Ok((offsets, single_leg(&kernel)?.clone()))
+        let basis = single_leg(&kernel)?.clone();
+        // A row is `1` at its free column and zero past it (the pivot
+        // columns past it are zero, as the RREF is), so its free column is
+        // its last nonzero entry.
+        let pivots = (0..basis.rows())
+            .map(|i| {
+                basis
+                    .row(i)
+                    .iter()
+                    .rposition(|&x| x != 0)
+                    .expect("a basis vector is nonzero")
+            })
+            .collect();
+        Ok(HomBasis {
+            offsets,
+            basis,
+            pivots,
+        })
+    }
+    /// The canonical basis of `Hom(a, b)` (see the module documentation):
+    /// by Yoneda when `a` is a sum of representables or `b` one of their
+    /// duals, else from the system.
+    fn hom_basis(&self, a: &Representation, b: &Representation) -> Result<HomBasis> {
+        let yoneda = match (a.shape(), b.shape()) {
+            (Shape::Free(objects), _) => Some(self.hom_basis_by_yoneda(a, b, objects, false)?),
+            (_, Shape::Cofree(objects)) => Some(self.hom_basis_by_yoneda(a, b, objects, true)?),
+            _ => None,
+        };
+        let Some(basis) = yoneda else {
+            return self.hom_basis_by_system(a, b);
+        };
+        if cfg!(debug_assertions) {
+            // The two bases agree (module documentation); compared where the
+            // system is small.
+            let unknowns = basis.offsets[self.objects()];
+            if unknowns <= 400 {
+                let other = self.hom_basis_by_system(a, b)?;
+                if other.basis != basis.basis || other.pivots != basis.pivots {
+                    return Err(Error::UniversalPropertyFails(
+                        "the Yoneda basis of a hom-space is not the canonical one",
+                    ));
+                }
+            }
+        }
+        Ok(basis)
+    }
+    /// The canonical basis of `Hom(a, b)` for `a = ⊕_j P(c_j)` (or, with
+    /// `dual`, for `b = ⊕_j I(c_j)`), the `c_j` being `objects`: the Yoneda
+    /// vectors of each summand, reduced from the right, merged in the order
+    /// of their pivots (module documentation).
+    fn hom_basis_by_yoneda(
+        &self,
+        a: &Representation,
+        b: &Representation,
+        objects: &[u32],
+        dual: bool,
+    ) -> Result<HomBasis> {
+        let offsets = self.hom_offsets(a, b)?;
+        let total = offsets[self.objects()];
+        let p = self.field.field();
+        // The rows (or columns, dually) that earlier summands take at each
+        // object.
+        let mut before = vec![0usize; self.objects()];
+        // `(pivot, summand, values)` for every basis vector, and the
+        // positions of each summand's unknowns.
+        let mut vectors: Vec<(usize, usize, Vec<u32>)> = Vec::new();
+        let mut supports: Vec<Vec<usize>> = Vec::with_capacity(objects.len());
+        for (j, &c) in objects.iter().enumerate() {
+            // The positions of this summand's unknowns, increasing, and its
+            // vectors there.
+            let n = if dual { a.dims() } else { b.dims() }[c as usize];
+            let mut positions = Vec::new();
+            let mut rows: Vec<Vec<u32>> = vec![Vec::new(); n];
+            for d in 0..self.objects() {
+                let bd = b.dims()[d];
+                if dual {
+                    // Column `before[d] + i` of `φ_d` is `δ_g` for the `i`-th
+                    // `g: d → c`; `φ_d(e_r)` there is `(e_r · M(g))_t`.
+                    let homs = self.hom(d as u32, c);
+                    for r in 0..a.dims()[d] {
+                        for (i, &g) in homs.iter().enumerate() {
+                            positions.push(offsets[d] + r * bd + before[d] + i);
+                            let m = a.map(g);
+                            for (t, row) in rows.iter_mut().enumerate() {
+                                row.push(m.entry(r, t));
+                            }
+                        }
+                    }
+                    before[d] += homs.len();
+                } else {
+                    // Row `before[d] + i` of `φ_d` is the `i`-th `g: c → d`,
+                    // sent to `e_t · N(g)`.
+                    let homs = self.hom(c, d as u32);
+                    for (i, &g) in homs.iter().enumerate() {
+                        let start = offsets[d] + (before[d] + i) * bd;
+                        positions.extend(start..start + bd);
+                        let m = b.map(g);
+                        for (t, row) in rows.iter_mut().enumerate() {
+                            row.extend_from_slice(m.row(t));
+                        }
+                    }
+                    before[d] += homs.len();
+                }
+            }
+            let len = positions.len();
+            let pivots = reduce_from_the_right(p, &mut rows, len);
+            if pivots.len() != n {
+                return Err(Error::UniversalPropertyFails(
+                    "the Yoneda vectors of a hom-space are not independent",
+                ));
+            }
+            for (col, r) in pivots {
+                vectors.push((positions[col], j, std::mem::take(&mut rows[r])));
+            }
+            supports.push(positions);
+        }
+        vectors.sort_by_key(|v| v.0);
+        let h = vectors.len();
+        let mut entries = vec![0u32; h.checked_mul(total).ok_or(Error::TooLarge)?];
+        for (i, (_, j, values)) in vectors.iter().enumerate() {
+            let row = &mut entries[i * total..(i + 1) * total];
+            for (&at, &x) in supports[*j].iter().zip(values) {
+                row[at] = x;
+            }
+        }
+        Ok(HomBasis {
+            offsets,
+            basis: self.field.matrix(h, total, entries)?,
+            pivots: vectors.iter().map(|v| v.0).collect(),
+        })
+    }
+    /// `H(a, b)`: by Yoneda, `Σ_j dim b(c_j)` for `a = ⊕_j P(c_j)` and `Σ_j
+    /// dim a(c_j)` for `b = ⊕_j I(c_j)`; else the number of basis vectors.
+    fn hom_dimension(&self, a: &Representation, b: &Representation) -> Result<usize> {
+        let count = match (a.shape(), b.shape()) {
+            (Shape::Free(objects), _) => objects.iter().map(|&c| b.dims()[c as usize]).sum(),
+            (_, Shape::Cofree(objects)) => objects.iter().map(|&c| a.dims()[c as usize]).sum(),
+            _ => return Ok(self.hom_basis_by_system(a, b)?.basis.rows()),
+        };
+        if cfg!(debug_assertions) && count != self.hom_basis(a, b)?.basis.rows() {
+            return Err(Error::UniversalPropertyFails(
+                "the Yoneda dimension of a hom-space",
+            ));
+        }
+        Ok(count)
+    }
+    /// The coordinates `ν(φ)` of a morphism in a basis of its hom-space: its
+    /// entries at the free columns, checked to reproduce it
+    /// ([`Error::NotWellDefined`] if it is not natural).
+    fn coordinates(&self, basis: &HomBasis, phi: &RepMap) -> Result<Matrix> {
+        let flat = self.flatten(phi)?;
+        let x = flat.entries();
+        let y = self.field.matrix(
+            1,
+            basis.pivots.len(),
+            basis.pivots.iter().map(|&j| x[j]).collect(),
+        )?;
+        if self.field.pre_compose(&y, &basis.basis)? != flat {
+            return Err(Error::NotWellDefined(
+                "morphism of representations (not natural)",
+            ));
+        }
+        Ok(y)
+    }
+    /// The matrix of `φ ↦ α ; φ ; β` from the basis `from` of `Hom(a, b)`
+    /// to the coordinates in the basis `to` of `Hom(a2, b2)`, for `α: a2 →
+    /// a` and `β: b → b2` (`None` for identities): for every basis vector at
+    /// once, `α_c · φ_c · β_c` object by object (the blocks `φ_c` of all
+    /// vectors stacked for `β_c`, then side by side for `α_c`), and the
+    /// coordinates at the free columns of `to`, checked by one product.
+    #[allow(clippy::too_many_arguments)]
+    fn transport(
+        &self,
+        from: &HomBasis,
+        (a, b): (&Representation, &Representation),
+        to: &HomBasis,
+        (a2, b2): (&Representation, &Representation),
+        alpha: Option<&RepMap>,
+        beta: Option<&RepMap>,
+    ) -> Result<Matrix> {
+        let f = &self.field;
+        let h = from.basis.rows();
+        let total = to.offsets[self.objects()];
+        let mut image = vec![0u32; h.checked_mul(total).ok_or(Error::TooLarge)?];
+        for c in 0..self.objects() {
+            let (ac, bc) = (a.dims()[c], b.dims()[c]);
+            let (a2c, b2c) = (a2.dims()[c], b2.dims()[c]);
+            if h == 0 || ac * bc == 0 || a2c * b2c == 0 {
+                continue;
+            }
+            let (start, end) = (from.offsets[c], from.offsets[c + 1]);
+            let mut blocks = Vec::with_capacity(h * ac * bc);
+            for i in 0..h {
+                blocks.extend_from_slice(&from.basis.row(i)[start..end]);
+            }
+            // Rows `(i, r)`: row `r` of `φ^{(i)}_c`, then of `φ^{(i)}_c ; β_c`.
+            let mut y = f.matrix(h * ac, bc, blocks)?;
+            if let Some(beta) = beta {
+                y = f.pre_compose(&y, &beta.components[c])?;
+            }
+            let at = to.offsets[c];
+            match alpha {
+                Some(alpha) => {
+                    // `[Y_0 | … | Y_{h−1}]`, then `α_c ·` it.
+                    let width = h * b2c;
+                    let mut side = vec![0u32; ac * width];
+                    for i in 0..h {
+                        for r in 0..ac {
+                            side[r * width + i * b2c..r * width + (i + 1) * b2c]
+                                .copy_from_slice(y.row(i * ac + r));
+                        }
+                    }
+                    let z = f.pre_compose(&alpha.components[c], &f.matrix(ac, width, side)?)?;
+                    for i in 0..h {
+                        for r in 0..a2c {
+                            let out = i * total + at + r * b2c;
+                            image[out..out + b2c]
+                                .copy_from_slice(&z.row(r)[i * b2c..(i + 1) * b2c]);
+                        }
+                    }
+                }
+                None => {
+                    for i in 0..h {
+                        let out = i * total + at;
+                        image[out..out + ac * b2c]
+                            .copy_from_slice(&y.entries()[i * ac * b2c..(i + 1) * ac * b2c]);
+                    }
+                }
+            }
+        }
+        let image = f.matrix(h, total, image)?;
+        let k = to.pivots.len();
+        let mut coordinates = Vec::with_capacity(h * k);
+        for i in 0..h {
+            let row = image.row(i);
+            coordinates.extend(to.pivots.iter().map(|&j| row[j]));
+        }
+        let coordinates = f.matrix(h, k, coordinates)?;
+        if f.pre_compose(&coordinates, &to.basis)? != image {
+            return Err(Error::UniversalPropertyFails(
+                "a composite of morphisms of representations is not natural",
+            ));
+        }
+        Ok(coordinates)
     }
     /// The unknowns of `φ` (its entries, object after object).
     fn flatten(&self, phi: &RepMap) -> Result<Matrix> {
@@ -714,11 +1226,11 @@ impl Representations {
         let components = (0..self.objects())
             .map(|c| {
                 let part = x.entries()[offsets[c]..offsets[c + 1]].to_vec();
-                self.field.matrix(a.dims[c], b.dims[c], part)
+                self.field.matrix(a.dims()[c], b.dims()[c], part)
             })
             .collect::<Result<Vec<_>>>()?;
         // A combination of solutions of the naturality equations.
-        self.proven_map(Arc::new(a.clone()), Arc::new(b.clone()), components)
+        self.proven_map(a.clone(), b.clone(), components)
     }
 }
 
@@ -726,21 +1238,20 @@ impl Category for Representations {
     type Object = Representation;
     type Morphism = RepMap;
     fn source(&self, f: &RepMap) -> Representation {
-        (*f.source).clone()
+        f.source.clone()
     }
     fn range(&self, f: &RepMap) -> Representation {
-        (*f.range).clone()
+        f.range.clone()
     }
     fn identity_morphism(&self, a: &Representation) -> RepMap {
-        let a = Arc::new(a.clone());
         RepMap {
             components: a
-                .dims
+                .dims()
                 .iter()
                 .map(|d| self.field.identity_morphism(d))
                 .collect(),
-            source: Arc::clone(&a),
-            range: a,
+            source: a.clone(),
+            range: a.clone(),
         }
     }
     fn pre_compose(&self, f: &RepMap, g: &RepMap) -> Result<RepMap> {
@@ -757,22 +1268,28 @@ impl Category for Representations {
             .collect::<Result<Vec<_>>>()?;
         // Natural: the squares of `f` and `g` side by side.
         Ok(RepMap {
-            source: Arc::clone(&f.source),
-            range: Arc::clone(&g.range),
+            source: f.source.clone(),
+            range: g.range.clone(),
             components,
         })
     }
     fn is_equal_for_morphisms(&self, f: &RepMap, g: &RepMap) -> bool {
         f == g
     }
+    /// The category and field in every build; functoriality in debug builds
+    /// only (every representation is a functor by a check or a proof: see
+    /// the module documentation).
     fn is_well_defined_object(&self, a: &Representation) -> bool {
-        self.owns(a).is_ok() && self.check(a).is_ok()
+        self.owns(a).is_ok() && (!cfg!(debug_assertions) || self.check(a).is_ok())
     }
+    /// The category and field of both ends in every build; functoriality
+    /// and naturality in debug builds only (module documentation).
     fn is_well_defined_morphism(&self, f: &RepMap) -> bool {
         self.owns_map(f).is_ok()
-            && self.check(&f.source).is_ok()
-            && self.check(&f.range).is_ok()
-            && self.check_map(f).is_ok()
+            && (!cfg!(debug_assertions)
+                || (self.check(&f.source).is_ok()
+                    && self.check(&f.range).is_ok()
+                    && self.check_map(f).is_ok()))
     }
 }
 
@@ -787,8 +1304,8 @@ impl crate::category::FiniteHomSets for Representations {
     ) -> Result<Vec<RepMap>> {
         self.owns(a)?;
         self.owns(b)?;
-        let (offsets, basis) = self.hom_basis(a, b)?;
-        let n = basis.rows();
+        let hom = self.hom_basis(a, b)?;
+        let n = hom.basis.rows();
         let p = self.field.field().characteristic() as usize;
         let count = u32::try_from(n)
             .ok()
@@ -799,8 +1316,8 @@ impl crate::category::FiniteHomSets for Representations {
         let mut coordinates = vec![0u32; n];
         for _ in 0..count {
             let x = self.field.matrix(1, n, coordinates.clone())?;
-            let flat = self.field.pre_compose(&x, &basis)?;
-            out.push(self.unflatten(a, b, &offsets, &flat)?);
+            let flat = self.field.pre_compose(&x, &hom.basis)?;
+            out.push(self.unflatten(a, b, &hom.offsets, &flat)?);
             for x in coordinates.iter_mut().rev() {
                 *x += 1;
                 if (*x as usize) < p {
@@ -818,14 +1335,14 @@ impl PreAdditive for Representations {
         self.owns(a)?;
         self.owns(b)?;
         let components = a
-            .dims
+            .dims()
             .iter()
-            .zip(&b.dims)
+            .zip(b.dims())
             .map(|(x, y)| self.field.zero_morphism(x, y))
             .collect::<Result<Vec<_>>>()?;
         Ok(RepMap {
-            source: Arc::new(a.clone()),
-            range: Arc::new(b.clone()),
+            source: a.clone(),
+            range: b.clone(),
             components,
         })
     }
@@ -841,8 +1358,8 @@ impl PreAdditive for Representations {
             .map(|(a, b)| self.field.addition_for_morphisms(a, b))
             .collect::<Result<Vec<_>>>()?;
         Ok(RepMap {
-            source: Arc::clone(&f.source),
-            range: Arc::clone(&f.range),
+            source: f.source.clone(),
+            range: f.range.clone(),
             components,
         })
     }
@@ -854,8 +1371,8 @@ impl PreAdditive for Representations {
             .map(|a| self.field.additive_inverse_for_morphisms(a))
             .collect::<Result<Vec<_>>>()?;
         Ok(RepMap {
-            source: Arc::clone(&f.source),
-            range: Arc::clone(&f.range),
+            source: f.source.clone(),
+            range: f.range.clone(),
             components,
         })
     }
@@ -867,6 +1384,7 @@ impl HasZeroObject for Representations {
         Ok(self.value(
             vec![0; self.objects()],
             vec![zero; self.category.morphism_count()],
+            Shape::Plain,
         ))
     }
     fn universal_morphism_into_zero_object(&self, a: &Representation) -> Result<RepMap> {
@@ -883,32 +1401,31 @@ impl HasDirectSums for Representations {
             self.owns(m)?;
         }
         let refs: Vec<&Representation> = summands.iter().collect();
-        let sum = Arc::new(self.sum_of(&refs)?);
+        let sum = self.sum_of(&refs)?;
         let mut injections = Vec::with_capacity(summands.len());
         let mut projections = Vec::with_capacity(summands.len());
         let mut before = vec![0usize; self.objects()];
         for m in summands {
             let mut ins = Vec::with_capacity(self.objects());
             let mut outs = Vec::with_capacity(self.objects());
-            for c in 0..self.objects() {
-                let (n, total, at) = (m.dims[c], sum.dims[c], before[c]);
+            for (c, at) in before.iter_mut().enumerate() {
+                let (n, total) = (m.dims()[c], sum.dims()[c]);
                 let mut entries = vec![0u32; n * total];
                 for i in 0..n {
-                    entries[i * total + at + i] = 1;
+                    entries[i * total + *at + i] = 1;
                 }
                 let inj = self.field.matrix(n, total, entries)?;
                 outs.push(inj.transpose());
                 ins.push(inj);
-                before[c] += n;
+                *at += n;
             }
-            let m = Arc::new(m.clone());
             // The block inclusions and projections commute with the
             // block-diagonal maps.
-            injections.push(self.proven_map(Arc::clone(&m), Arc::clone(&sum), ins)?);
-            projections.push(self.proven_map(Arc::clone(&sum), m, outs)?);
+            injections.push(self.proven_map(m.clone(), sum.clone(), ins)?);
+            projections.push(self.proven_map(sum.clone(), m.clone(), outs)?);
         }
         Ok(Biproduct {
-            vertex: (*sum).clone(),
+            vertex: sum,
             projections,
             injections,
         })
@@ -966,8 +1483,13 @@ impl HasKernels for Representations {
             .iter()
             .map(|m| self.field.kernel(m))
             .collect::<Result<Vec<_>>>()?;
-        let maps = (0..cat.morphism_count() as u32)
-            .map(|f| {
+        // `K(s)` at the generators, the other matrices by products: `K` is
+        // a functor (module documentation), so `K(f ; s) = K(f) K(s)`, the
+        // only matrix with `K(f ; s) ι = ι M(f ; s)` (`ι` is monic).
+        let generators = cat
+            .generating_set()
+            .iter()
+            .map(|&f| {
                 let (c, d) = (cat.dom(f) as usize, cat.cod(f) as usize);
                 let through = self
                     .field
@@ -976,17 +1498,18 @@ impl HasKernels for Representations {
                     .kernel_lift(&phi.components[d], &cones[d], &through)
             })
             .collect::<Result<Vec<_>>>()?;
-        let dims = cones.iter().map(|k| k.vertex).collect();
+        let dims: Vec<usize> = cones.iter().map(|k| k.vertex).collect();
+        let maps = self.extend(&dims, &generators)?;
         // The kernel of the functor category, pointwise (module
         // documentation).
-        let k = Arc::new(self.proven(dims, maps)?);
+        let k = self.proven(dims, maps, Shape::Plain)?;
         let legs = cones
             .iter()
             .map(|k| single_leg(k).cloned())
             .collect::<Result<Vec<_>>>()?;
-        let iota = self.proven_map(Arc::clone(&k), Arc::clone(&phi.source), legs)?;
+        let iota = self.proven_map(k.clone(), phi.source.clone(), legs)?;
         Ok(Cone {
-            vertex: (*k).clone(),
+            vertex: k,
             legs: vec![iota],
         })
     }
@@ -1002,7 +1525,7 @@ impl HasKernels for Representations {
         let components = (0..self.objects())
             .map(|c| {
                 let cone = Cone {
-                    vertex: kernel.vertex.dims[c],
+                    vertex: kernel.vertex.dims()[c],
                     legs: vec![iota.components[c].clone()],
                 };
                 self.field
@@ -1014,8 +1537,8 @@ impl HasKernels for Representations {
         // built; but the cone is the caller's, so the result is checked in
         // every build.
         self.universal_map(
-            Arc::clone(&tau.source),
-            Arc::new(kernel.vertex.clone()),
+            tau.source.clone(),
+            kernel.vertex.clone(),
             components,
             "kernel cone (the lift is not natural: the leg is not monic)",
         )
@@ -1031,8 +1554,11 @@ impl HasCokernels for Representations {
             .iter()
             .map(|m| self.field.cokernel(m))
             .collect::<Result<Vec<_>>>()?;
-        let maps = (0..cat.morphism_count() as u32)
-            .map(|f| {
+        // `Q(s)` at the generators, the others by products (`q` is epic).
+        let generators = cat
+            .generating_set()
+            .iter()
+            .map(|&f| {
                 let (c, d) = (cat.dom(f) as usize, cat.cod(f) as usize);
                 let onto = self
                     .field
@@ -1041,16 +1567,17 @@ impl HasCokernels for Representations {
                     .cokernel_colift(&phi.components[c], &cones[c], &onto)
             })
             .collect::<Result<Vec<_>>>()?;
-        let dims = cones.iter().map(|k| k.vertex).collect();
+        let dims: Vec<usize> = cones.iter().map(|k| k.vertex).collect();
+        let maps = self.extend(&dims, &generators)?;
         // The cokernel of the functor category, pointwise.
-        let q = Arc::new(self.proven(dims, maps)?);
+        let q = self.proven(dims, maps, Shape::Plain)?;
         let legs = cones
             .iter()
             .map(|k| single_leg(k).cloned())
             .collect::<Result<Vec<_>>>()?;
-        let projection = self.proven_map(Arc::clone(&phi.range), Arc::clone(&q), legs)?;
+        let projection = self.proven_map(phi.range.clone(), q.clone(), legs)?;
         Ok(Cone {
-            vertex: (*q).clone(),
+            vertex: q,
             legs: vec![projection],
         })
     }
@@ -1071,7 +1598,7 @@ impl HasCokernels for Representations {
         let components = (0..self.objects())
             .map(|c| {
                 let cone = Cone {
-                    vertex: cokernel.vertex.dims[c],
+                    vertex: cokernel.vertex.dims()[c],
                     legs: vec![q.components[c].clone()],
                 };
                 self.field
@@ -1082,8 +1609,8 @@ impl HasCokernels for Representations {
         // are those of `tau`); the cocone is the caller's, so the result is
         // checked in every build.
         self.universal_map(
-            Arc::new(cokernel.vertex.clone()),
-            Arc::clone(&tau.range),
+            cokernel.vertex.clone(),
+            tau.range.clone(),
             components,
             "cokernel cocone (the colift is not natural: the leg is not epic)",
         )
@@ -1120,7 +1647,7 @@ impl IsomorphismTests for Representations {
             .map(|m| self.field.inverse(m))
             .collect::<Result<Vec<_>>>()?;
         // The inverse of a natural isomorphism is natural.
-        self.proven_map(Arc::clone(&f.range), Arc::clone(&f.source), components)
+        self.proven_map(f.range.clone(), f.source.clone(), components)
     }
 }
 
@@ -1135,38 +1662,22 @@ impl HasHomomorphismStructure for Representations {
     fn hom_structure_on_objects(&self, a: &Representation, b: &Representation) -> Result<usize> {
         self.owns(a)?;
         self.owns(b)?;
-        Ok(self.hom_basis(a, b)?.1.rows())
+        self.hom_dimension(a, b)
     }
     fn hom_structure_on_morphisms(&self, alpha: &RepMap, beta: &RepMap) -> Result<Matrix> {
         self.owns_map(alpha)?;
         self.owns_map(beta)?;
         // `H(a, b) → H(a', b')` for `alpha: a' → a`, `beta: b → b'`.
-        let (a, b) = (&*alpha.range, &*beta.source);
-        let (a2, b2) = (&*alpha.source, &*beta.range);
-        let (offsets, basis) = self.hom_basis(a, b)?;
-        let (_, target) = self.hom_basis(a2, b2)?;
-        let rows = (0..basis.rows())
-            .map(|i| {
-                let row = self.field.matrix(1, basis.cols(), basis.row(i).to_vec())?;
-                let phi = self.unflatten(a, b, &offsets, &row)?;
-                let image = self.pre_compose(&self.pre_compose(alpha, &phi)?, beta)?;
-                self.field.lift(&self.flatten(&image)?, &target)?.ok_or(
-                    Error::UniversalPropertyFails(
-                        "a composite of morphisms of representations is not natural",
-                    ),
-                )
-            })
-            .collect::<Result<Vec<_>>>()?;
-        self.stacked(target.rows(), &rows)
+        let (a, b) = (&alpha.range, &beta.source);
+        let (a2, b2) = (&alpha.source, &beta.range);
+        let from = self.hom_basis(a, b)?;
+        let to = self.hom_basis(a2, b2)?;
+        self.transport(&from, (a, b), &to, (a2, b2), Some(alpha), Some(beta))
     }
     fn interpret_morphism(&self, f: &RepMap) -> Result<Matrix> {
         self.owns_map(f)?;
-        let (_, basis) = self.hom_basis(&f.source, &f.range)?;
-        self.field
-            .lift(&self.flatten(f)?, &basis)?
-            .ok_or(Error::NotWellDefined(
-                "morphism of representations (not natural)",
-            ))
+        let basis = self.hom_basis(&f.source, &f.range)?;
+        self.coordinates(&basis, f)
     }
     fn interpret_as_morphism(
         &self,
@@ -1176,8 +1687,8 @@ impl HasHomomorphismStructure for Representations {
     ) -> Result<RepMap> {
         self.owns(a)?;
         self.owns(b)?;
-        let (offsets, basis) = self.hom_basis(a, b)?;
-        if x.rows() != 1 || x.cols() != basis.rows() {
+        let hom = self.hom_basis(a, b)?;
+        if x.rows() != 1 || x.cols() != hom.basis.rows() {
             return Err(Error::NotADiagram);
         }
         if !self.field.is_well_defined_morphism(x) {
@@ -1185,21 +1696,59 @@ impl HasHomomorphismStructure for Representations {
                 "interpretation of a morphism (an entry not below p)",
             ));
         }
-        let flat = self.field.pre_compose(x, &basis)?;
-        self.unflatten(a, b, &offsets, &flat)
+        let flat = self.field.pre_compose(x, &hom.basis)?;
+        self.unflatten(a, b, &hom.offsets, &flat)
     }
 }
 
+/// The lifts and colifts of [`crate::hom_structure::derived`], with each
+/// hom-space's basis computed once: the same matrices `ν(α)` and `H(id,
+/// β)` (or `H(β, id)`) go to the same lift of matrices, so the results are
+/// those of the derivation.
 impl HasLifts for Representations {
+    /// `l` with `l ; beta = alpha`: the lift of `ν(alpha)` along `H(id_A,
+    /// beta): H(A, B) → H(A, C)`, interpreted.
     fn lift(&self, alpha: &RepMap, beta: &RepMap) -> Result<Option<RepMap>> {
         self.owns_map(alpha)?;
         self.owns_map(beta)?;
-        hom_structure::derived::lift(self, alpha, beta)
+        defined(self, [alpha, beta])?;
+        if alpha.range != beta.range {
+            return Err(Error::NotADiagram);
+        }
+        let (a, b, c) = (&alpha.source, &beta.source, &beta.range);
+        let from = self.hom_basis(a, b)?;
+        let to = self.hom_basis(a, c)?;
+        let along = self.transport(&from, (a, b), &to, (a, c), None, Some(beta))?;
+        let nu = self.coordinates(&to, alpha)?;
+        self.field
+            .lift(&nu, &along)?
+            .map(|x| {
+                let flat = self.field.pre_compose(&x, &from.basis)?;
+                self.unflatten(a, b, &from.offsets, &flat)
+            })
+            .transpose()
     }
+    /// `l` with `beta ; l = alpha`: the lift of `ν(alpha)` along `H(beta,
+    /// id_C): H(B, C) → H(A, C)`, interpreted.
     fn colift(&self, alpha: &RepMap, beta: &RepMap) -> Result<Option<RepMap>> {
         self.owns_map(alpha)?;
         self.owns_map(beta)?;
-        hom_structure::derived::colift(self, alpha, beta)
+        defined(self, [alpha, beta])?;
+        if alpha.source != beta.source {
+            return Err(Error::NotADiagram);
+        }
+        let (a, b, c) = (&beta.source, &beta.range, &alpha.range);
+        let from = self.hom_basis(b, c)?;
+        let to = self.hom_basis(a, c)?;
+        let along = self.transport(&from, (b, c), &to, (a, c), Some(beta), None)?;
+        let nu = self.coordinates(&to, alpha)?;
+        self.field
+            .lift(&nu, &along)?
+            .map(|x| {
+                let flat = self.field.pre_compose(&x, &from.basis)?;
+                self.unflatten(b, c, &from.offsets, &flat)
+            })
+            .transpose()
     }
 }
 
@@ -1208,55 +1757,41 @@ impl HasEnoughProjectives for Representations {
     fn epimorphism_from_projective(&self, m: &Representation) -> Result<RepMap> {
         self.owns(m)?;
         let cat = &*self.category;
-        let f = &self.field;
-        // The subrepresentation generated so far, as spanning rows.
-        let mut span: Vec<Vec<Vec<u32>>> = vec![Vec::new(); self.objects()];
-        let rank = |rows: &[Vec<u32>], n: usize| -> Result<usize> {
-            let entries: Vec<u32> = rows.concat();
-            Ok(f.rank(&f.matrix(rows.len(), n, entries)?))
-        };
-        let mut generators: Vec<(u32, Vec<u32>)> = Vec::new();
+        let field = self.field.field();
+        // The subrepresentation generated so far, in echelon form at each
+        // object.
+        let mut spans: Vec<Span> = (0..self.objects()).map(|_| Span::new(field)).collect();
+        let mut generators: Vec<(u32, usize)> = Vec::new();
         for c in 0..self.objects() as u32 {
-            let n = m.dims[c as usize];
+            let n = m.dims()[c as usize];
             for t in 0..n {
-                let mut v = vec![0u32; n];
-                v[t] = 1;
-                let before = rank(&span[c as usize], n)?;
-                let mut with = span[c as usize].clone();
-                with.push(v.clone());
-                if rank(&with, n)? == before {
+                if spans[c as usize].contains_unit(n, t) {
                     continue;
                 }
-                let row = f.matrix(1, n, v.clone())?;
+                // `e_t · M(g)` is row `t` of `M(g)`.
                 for &g in cat.leaving(c) {
-                    let image = f.pre_compose(&row, m.map(g))?;
-                    span[cat.cod(g) as usize].push(image.entries().to_vec());
+                    spans[cat.cod(g) as usize].insert(m.map(g).row(t));
                 }
-                generators.push((c, v));
+                generators.push((c, t));
             }
         }
-        let summands = generators
-            .iter()
-            .map(|&(c, _)| self.representable(c))
-            .collect::<Result<Vec<_>>>()?;
-        let refs: Vec<&Representation> = summands.iter().collect();
-        let p = Arc::new(self.sum_of(&refs)?);
+        let objects: Vec<u32> = generators.iter().map(|&(c, _)| c).collect();
+        let p = self.sum_of_objects(&objects, false)?;
         let components = (0..self.objects() as u32)
             .map(|d| {
-                let rows = generators
-                    .iter()
-                    .flat_map(|(c, v)| self.hom(*c, d).into_iter().map(move |g| (v.clone(), g)))
-                    .map(|(v, g)| {
-                        let row = f.matrix(1, v.len(), v)?;
-                        f.pre_compose(&row, m.map(g))
-                    })
-                    .collect::<Result<Vec<_>>>()?;
-                self.stacked(m.dims[d as usize], &rows)
+                let n = m.dims()[d as usize];
+                let mut entries = Vec::with_capacity(p.dims()[d as usize] * n);
+                for &(c, t) in &generators {
+                    for g in self.hom(c, d) {
+                        entries.extend_from_slice(m.map(g).row(t));
+                    }
+                }
+                self.field.matrix(p.dims()[d as usize], n, entries)
             })
             .collect::<Result<Vec<_>>>()?;
         // Natural by Yoneda: `g ↦ v_j · M(g)` sends `g ; f` to `v_j M(g)
         // M(f)`.
-        let epsilon = self.proven_map(p, Arc::new(m.clone()), components)?;
+        let epsilon = self.proven_map(p, m.clone(), components)?;
         if cfg!(debug_assertions) && !self.is_epimorphism(&epsilon)? {
             return Err(Error::UniversalPropertyFails(
                 "the greedy generators do not generate",
@@ -1274,67 +1809,55 @@ impl HasEnoughInjectives for Representations {
     fn monomorphism_into_injective(&self, m: &Representation) -> Result<RepMap> {
         self.owns(m)?;
         let f = &self.field;
-        let mut functionals: Vec<(u32, usize)> = Vec::new();
+        let objects = self.objects();
+        // The columns of `η_d` so far: `columns[d][r]` is row `r`.
+        let mut columns: Vec<Vec<Vec<u32>>> = (0..objects)
+            .map(|d| vec![Vec::new(); m.dims()[d]])
+            .collect();
+        let mut width = vec![0usize; objects];
+        let mut functionals: Vec<u32> = Vec::new();
+        // Objects before `first` have a zero kernel, and keep it.
+        let mut first = 0;
         loop {
-            let eta = self.coembedding(m, &functionals)?;
             let mut found = None;
-            for (d, component) in eta.components.iter().enumerate() {
-                let kernel = f.kernel(component)?;
-                let iota = single_leg(&kernel)?;
-                if iota.rows() > 0 {
-                    let w = iota.row(0);
-                    let t = w
-                        .iter()
-                        .position(|&x| x != 0)
-                        .expect("a basis vector is nonzero");
-                    found = Some((d as u32, t));
-                    break;
+            while first < objects {
+                let n = m.dims()[first];
+                if n > 0 {
+                    let eta = f.matrix(n, width[first], columns[first].concat())?;
+                    let kernel = f.kernel(&eta)?;
+                    let iota = single_leg(&kernel)?;
+                    if iota.rows() > 0 {
+                        let t = iota
+                            .row(0)
+                            .iter()
+                            .position(|&x| x != 0)
+                            .expect("a basis vector is nonzero");
+                        found = Some((first as u32, t));
+                        break;
+                    }
                 }
+                first += 1;
             }
-            match found {
-                Some(next) => functionals.push(next),
-                None => return Ok(eta),
+            let Some((c, t)) = found else { break };
+            functionals.push(c);
+            // Column `g ∈ Hom(d, c)` of `η_d`: column `t` of `M(g)`.
+            for d in 0..objects {
+                let homs = self.hom(d as u32, c);
+                for (r, row) in columns[d].iter_mut().enumerate() {
+                    row.extend(homs.iter().map(|&g| m.map(g).entry(r, t)));
+                }
+                width[d] += homs.len();
             }
         }
+        let i = self.sum_of_objects(&functionals, true)?;
+        let components = (0..objects)
+            .map(|d| f.matrix(m.dims()[d], width[d], columns[d].concat()))
+            .collect::<Result<Vec<_>>>()?;
+        // Natural (module documentation).
+        self.proven_map(m.clone(), i, components)
     }
     fn injective_colift(&self, alpha: &RepMap, mono: &RepMap) -> Result<RepMap> {
         self.colift(alpha, mono)?.ok_or(Error::NoLift)
-    }
-}
-
-impl Representations {
-    /// `η: M → ⊕_j I(c_j)` for the coordinate functionals `(c_j, t_j)`
-    /// (`λ_j(x) = x_{t_j}` on `M(c_j)`).
-    fn coembedding(&self, m: &Representation, functionals: &[(u32, usize)]) -> Result<RepMap> {
-        let f = &self.field;
-        let summands = functionals
-            .iter()
-            .map(|&(c, _)| self.corepresentable_dual(c))
-            .collect::<Result<Vec<_>>>()?;
-        let refs: Vec<&Representation> = summands.iter().collect();
-        let i = Arc::new(self.sum_of(&refs)?);
-        let components = (0..self.objects() as u32)
-            .map(|d| {
-                let n = m.dims[d as usize];
-                let blocks = functionals
-                    .iter()
-                    .map(|&(c, t)| {
-                        // Column `g ∈ Hom(d, c)`: column `t` of `M(g)`.
-                        let hom = self.hom(d, c);
-                        let mut entries = vec![0u32; n * hom.len()];
-                        for (j, &g) in hom.iter().enumerate() {
-                            for r in 0..n {
-                                entries[r * hom.len() + j] = m.map(g).entry(r, t);
-                            }
-                        }
-                        f.matrix(n, hom.len(), entries)
-                    })
-                    .collect::<Result<Vec<_>>>()?;
-                self.side_by_side(n, &blocks)
-            })
-            .collect::<Result<Vec<_>>>()?;
-        // Natural (module documentation).
-        self.proven_map(Arc::new(m.clone()), i, components)
     }
 }
 
@@ -1377,7 +1900,7 @@ impl Representations {
         let total = m.dimension();
         let mut start = Vec::with_capacity(self.objects());
         let mut at = 0;
-        for &d in &m.dims {
+        for &d in m.dims() {
             start.push(at);
             at += d;
         }
@@ -1386,12 +1909,11 @@ impl Representations {
             .iter()
             .map(|&s| {
                 let (c, d) = (cat.dom(s) as usize, cat.cod(s) as usize);
-                let n = m.dims[d];
+                let n = m.dims()[d];
                 let mut entries = vec![0u32; total * n];
-                for i in 0..m.dims[c] {
-                    for j in 0..n {
-                        entries[(start[c] + i) * n + j] = m.map(s).entry(i, j);
-                    }
+                for i in 0..m.dims()[c] {
+                    entries[(start[c] + i) * n..(start[c] + i + 1) * n]
+                        .copy_from_slice(m.map(s).row(i));
                 }
                 for j in 0..n {
                     let e = &mut entries[(start[d] + j) * n + j];
@@ -1470,7 +1992,7 @@ impl Representations {
         let total = m.dimension();
         let mut start = Vec::with_capacity(self.objects());
         let mut at = 0;
-        for &d in &m.dims {
+        for &d in m.dims() {
             start.push(at);
             at += d;
         }
@@ -1479,11 +2001,11 @@ impl Representations {
             .iter()
             .map(|&s| {
                 let (c, d) = (cat.dom(s) as usize, cat.cod(s) as usize);
-                let n = m.dims[c];
+                let n = m.dims()[c];
                 let mut entries = vec![0u32; n * total];
                 for i in 0..n {
                     entries[i * total + start[c] + i] = 1;
-                    for j in 0..m.dims[d] {
+                    for j in 0..m.dims()[d] {
                         let e = &mut entries[i * total + start[d] + j];
                         *e = f
                             .field()
