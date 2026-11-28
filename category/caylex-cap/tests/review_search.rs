@@ -230,7 +230,18 @@ fn schemas() -> Vec<(&'static str, Arc<ValidatedFinCat>, Generator)> {
         ("walking iso", walking_iso(), random_iso),
         ("12 discrete objects", discrete, random_cset),
         ("11 parallel arrows", parallel, random_cset),
+        ("successor", successor(4), random_cset),
     ]
+}
+
+/// The monoid `{1, s, …, s^k}` with `s^{k+1} = s^k`: its `C`-sets are the
+/// sets with a map whose only cycles are fixed points, reached in at most
+/// `k` steps (long paths of one generator).
+fn successor(k: u32) -> Arc<ValidatedFinCat> {
+    let table: Vec<Vec<u32>> = (0..=k)
+        .map(|i| (0..=k).map(|j| (i + j).min(k)).collect())
+        .collect();
+    monoid(&table)
 }
 
 /// Naturality at every morphism.
@@ -1240,4 +1251,146 @@ fn budgets_and_foreign_sets() {
             );
         }
     }
+}
+
+/// Long paths of generators: the dangling elements of a deletion are
+/// removed one per round when the paths are numbered upward, which makes
+/// the shrinking of SqPO and SPO finish by its worklist.
+#[test]
+fn long_dangling_paths() {
+    let n = 24u32;
+    let c = successor(2 * n);
+    let cs = Copresheaves::new(Arc::clone(&c));
+    // Two paths `0 → 1 → … → n−1` and `n → … → 2n−1`, each ending at a
+    // fixed point.
+    let next: Vec<u32> = (0..2 * n)
+        .map(|i| {
+            if i == n - 1 || i == 2 * n - 1 {
+                i
+            } else {
+                i + 1
+            }
+        })
+        .collect();
+    let g: CSet = Arc::new(
+        Copresheaf::extend(
+            Arc::clone(&c),
+            vec![2 * n as usize],
+            c.generating_set(),
+            vec![next],
+        )
+        .unwrap(),
+    );
+    // Delete a fixed point (`K = R = ∅`), matched at the end of the first
+    // path: everything on it dangles.
+    let point: CSet = Arc::new(
+        Copresheaf::extend(Arc::clone(&c), vec![1], c.generating_set(), vec![vec![0]]).unwrap(),
+    );
+    let empty: CSet = Arc::new(
+        Copresheaf::extend(Arc::clone(&c), vec![0], c.generating_set(), vec![vec![]]).unwrap(),
+    );
+    let rule = Rule::new(
+        &cs,
+        NaturalMap::new(Arc::clone(&empty), Arc::clone(&point), vec![vec![]]).unwrap(),
+        cs.identity_morphism(&empty),
+    )
+    .unwrap();
+    let m = NaturalMap::new(Arc::clone(&point), Arc::clone(&g), vec![vec![n - 1]]).unwrap();
+    let second: Vec<u32> = (n..2 * n).collect();
+    for semantics in [Semantics::Sqpo, Semantics::Spo] {
+        let out = rewriting::rewrite_match_with(&cs, &rule, &m, semantics).unwrap();
+        assert_eq!(out.context_into_target.components()[0], second);
+        assert_eq!(out.result.sizes(), &[n as usize]);
+    }
+    // A rule that keeps the end of the second path and adds a loop-free
+    // element mapping to it in `R`, with the conflict at the first path's
+    // end: SPO deletes the first path, and `R` keeps its new element.
+    let kept: CSet = point.clone();
+    let two: CSet = Arc::new(
+        Copresheaf::extend(
+            Arc::clone(&c),
+            vec![2],
+            c.generating_set(),
+            vec![vec![0, 0]],
+        )
+        .unwrap(),
+    );
+    let both: CSet = Arc::new(
+        Copresheaf::extend(
+            Arc::clone(&c),
+            vec![2],
+            c.generating_set(),
+            vec![vec![0, 1]],
+        )
+        .unwrap(),
+    );
+    let rule = Rule::new(
+        &cs,
+        NaturalMap::new(Arc::clone(&kept), Arc::clone(&both), vec![vec![0]]).unwrap(),
+        NaturalMap::new(Arc::clone(&kept), Arc::clone(&two), vec![vec![0]]).unwrap(),
+    )
+    .unwrap();
+    // Both fixed points of `L` onto the end of the first path: a conflict.
+    let m = NaturalMap::new(Arc::clone(&both), Arc::clone(&g), vec![vec![n - 1, n - 1]]).unwrap();
+    let spo = rewriting::rewrite_match_with(&cs, &rule, &m, Semantics::Spo).unwrap();
+    assert_eq!(spo.context_into_target.components()[0], second);
+    assert_eq!(spo.kept_replacement.source().sizes(), &[0]);
+    assert_eq!(spo.result.sizes(), &[n as usize]);
+    // Without the conflict (the kept point at the second path's end, the
+    // deleted one at the first's): the second path survives with the new
+    // element of `R` glued to its end.
+    let m = NaturalMap::new(
+        Arc::clone(&both),
+        Arc::clone(&g),
+        vec![vec![2 * n - 1, n - 1]],
+    )
+    .unwrap();
+    for semantics in [Semantics::Sqpo, Semantics::Spo] {
+        let out = rewriting::rewrite_match_with(&cs, &rule, &m, semantics).unwrap();
+        assert_eq!(out.context_into_target.components()[0], second);
+        assert_eq!(out.result.sizes(), &[n as usize + 1]);
+    }
+}
+
+/// A conflict whose deletion travels back and forth through `K` (by
+/// elements that `r` and `m` identify), against the order in which `K` is
+/// read: SPO deletes everything.
+#[test]
+fn spo_deletion_through_the_interface() {
+    let c = successor(1);
+    let cs = Copresheaves::new(Arc::clone(&c));
+    let points = |n: usize| -> CSet {
+        Arc::new(
+            Copresheaf::extend(
+                Arc::clone(&c),
+                vec![n],
+                c.generating_set(),
+                vec![(0..n as u32).collect()],
+            )
+            .unwrap(),
+        )
+    };
+    let (k, l, r, g) = (points(4), points(5), points(2), points(3));
+    let rule = Rule::new(
+        &cs,
+        NaturalMap::new(Arc::clone(&k), Arc::clone(&l), vec![vec![0, 1, 2, 3]]).unwrap(),
+        NaturalMap::new(Arc::clone(&k), Arc::clone(&r), vec![vec![0, 0, 1, 1]]).unwrap(),
+    )
+    .unwrap();
+    // `m(l κ3) = m(x)` (the conflict), `m(l κ1) = m(l κ2)`, while `r κ0 =
+    // r κ1` and `r κ2 = r κ3`: κ3 → κ2 → κ1 → κ0 lose their images in turn.
+    let m = NaturalMap::new(Arc::clone(&l), Arc::clone(&g), vec![vec![0, 1, 1, 2, 2]]).unwrap();
+    let spo = rewriting::rewrite_match_with(&cs, &rule, &m, Semantics::Spo).unwrap();
+    assert_eq!(spo.context.sizes(), &[0]);
+    assert_eq!(spo.kept_interface.source().sizes(), &[0]);
+    assert_eq!(spo.kept_replacement.source().sizes(), &[0]);
+    assert_eq!(spo.result.sizes(), &[0]);
+    // Without the conflict (`x` alone at a new point), only `x` goes, and
+    // the pushout glues the three points of `D` and the two of `R` into one
+    // (`0 ~ r κ0 = r κ1 ~ 1 ~ r κ2 = r κ3 ~ 2`).
+    let g = points(4);
+    let m = NaturalMap::new(Arc::clone(&l), Arc::clone(&g), vec![vec![0, 1, 1, 2, 3]]).unwrap();
+    let spo = rewriting::rewrite_match_with(&cs, &rule, &m, Semantics::Spo).unwrap();
+    assert_eq!(spo.context.sizes(), &[3]);
+    assert_eq!(spo.result.sizes(), &[1]);
 }
