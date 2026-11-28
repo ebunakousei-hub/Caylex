@@ -78,10 +78,63 @@
 //!
 //! Every found map is built by [`NaturalMap::new`], which checks naturality
 //! again, and its constraints are checked again before it is returned.
+//!
+//! **Symmetry reduction** ([`homomorphisms_up_to`]; architecture.md §7-4:
+//! the orbit representatives of the action of `Aut` on the solutions, the
+//! least in lexicographic order as for `canonical_tuple`). The group `G` is
+//! `Aut(X)` acting by `α · h = α⁻¹ ; h`, `Aut(Y)` acting by `β · h = h ;
+//! β`, or their product, each restricted to the automorphisms fixing the
+//! elements named in `initial` (of `X`, and of `Y`) pointwise. Write `h <
+//! h'` for the lexicographic order of the values `(h(π_1), …, h(π_n))` in
+//! the search order `π` ([`search_order`]), values compared as numbers
+//! (each `π_k` has its object, kept by every automorphism, so only values
+//! in one set are compared).
+//!
+//! 1. *The group keeps the solutions.* Composing with automorphisms keeps
+//!    natural maps natural, injective maps injective and surjective maps
+//!    surjective at every object, and with `α(x) = x`, `β(y) = y` the
+//!    value `h(x) = y` is kept: `(α⁻¹ ; h ; β)(x) = β(h(x)) = y`. So each
+//!    orbit of a solution consists of solutions, and has a least member.
+//! 2. *The least member is the first one found.* [`homomorphisms`] lists
+//!    the solutions in increasing order (above), so the first member of an
+//!    orbit in that list is its least member. The representatives are the
+//!    subsequence of that list keeping the first member of each orbit.
+//! 3. *Pruning by `Aut(Y)`.* For `H ≤ Aut(Y)` (acting on values), `h` is
+//!    the least of its `H`-orbit if and only if, for every `k`, `h(π_k)` is
+//!    the least point of its orbit under the stabilizer `H_k` of the values
+//!    `h(π_1), …, h(π_{k−1})`. If `β · h < h` for some `β ∈ H`, let `k` be
+//!    the first position where they differ: `β` fixes the earlier values,
+//!    so `β ∈ H_k`, and `β(h(π_k)) < h(π_k)`. Conversely, if `β ∈ H_k` has
+//!    `β(h(π_k)) < h(π_k)`, then `β · h < h`. The condition at position `k`
+//!    depends on the values at positions up to `k` only, so the search
+//!    checks it as soon as positions `1..k` are all assigned, and drops the
+//!    branch when it fails: a necessary condition for being least under `G
+//!    ≥ H` (a least member of a `G`-orbit is least in its `H`-orbit), and
+//!    monotone (more assignments do not change it), as the search of
+//!    `caylex_fincat::families` requires. With `G = Aut(Y)` it is also
+//!    sufficient, so nothing more is checked.
+//! 4. *`Aut(X)` by orbit keys.* When `Aut(X)` acts, a found map is kept if
+//!    and only if no member of its orbit was kept before, which by 2 keeps
+//!    exactly the least members. Orbit membership is decided by a complete
+//!    invariant: the canonical form of the `C`-set `Z_h` that puts `X`, `Y`
+//!    and `h` together (`symmetry`, module documentation: `Z_h ≅ Z_h'` if and
+//!    only if `h' ∈ G · h`). Before computing it, a map with `h ∘ a < h`
+//!    for a generator `a` of the acting subgroup of `Aut(X)` (or its
+//!    inverse) is dropped: it is not least, so its orbit's least member came
+//!    before it.
+//!
+//! So [`homomorphisms_up_to`] returns, in increasing order, one solution per
+//! orbit, the least. Under `Aut(Y)` alone it does not compute canonical
+//! forms; under `Aut(X)`, one per solution that passes the generator test.
 use crate::copresheaves::{CSet, Copresheaves, NaturalMap};
 use crate::error::{Error, Result};
+use crate::symmetry::{OrbitKeys, automorphisms};
+use caylex_bsgs::PermutationGroup;
+pub use caylex_cset::Budget;
 use caylex_fincat::ValidatedFinCat;
 use caylex_fincat::families::{ArcMaps, Problem, Prune, Search};
+use std::collections::HashSet;
+use std::rc::Rc;
 use std::sync::Arc;
 
 /// The constraints of a homomorphism search (all off by default).
@@ -180,6 +233,8 @@ struct Constraints<'a> {
     /// element `x ∈ X(c)`.
     object: Vec<u32>,
     offsets: Vec<usize>,
+    /// The global number of the first element of `Y(c)` (object by object).
+    offsets_y: Vec<usize>,
     monic: bool,
     epic: bool,
     /// For `monic`: the preimage counts of `X` and of `Y`.
@@ -190,6 +245,8 @@ struct Constraints<'a> {
     unassigned: Vec<usize>,
     untaken: Vec<usize>,
     allowed: Option<Allowed<'a>>,
+    /// The symmetry reduction by the automorphisms of the range, if asked.
+    range_least: Option<RangeLeast>,
 }
 
 impl Constraints<'_> {
@@ -242,7 +299,13 @@ impl Prune for Constraints<'_> {
             *taken += 1;
         }
         self.unassigned[a] -= 1;
-        !(self.epic && self.unassigned[a] < self.untaken[a])
+        if self.epic && self.unassigned[a] < self.untaken[a] {
+            return false;
+        }
+        match &mut self.range_least {
+            Some(least) => least.assigned(self.offsets_y[a] + v as usize, var),
+            None => true,
+        }
     }
     #[inline]
     fn unassigned(&mut self, var: usize, v: u32) {
@@ -255,9 +318,116 @@ impl Prune for Constraints<'_> {
             }
         }
         self.unassigned[a] += 1;
+        if let Some(least) = &mut self.range_least {
+            least.unassigned(var);
+        }
     }
     fn complete(&self) -> bool {
         !self.epic || self.untaken.iter().all(|&u| u == 0)
+    }
+}
+
+/// A level of [`RangeLeast`]: the stabilizer in the acting group of the
+/// values at the positions before it, with the least point of each orbit,
+/// or `None` once the stabilizer is trivial.
+struct Level {
+    orbits: Option<(PermutationGroup, Vec<u32>, Vec<bool>)>,
+}
+
+impl Level {
+    fn of(group: PermutationGroup) -> Self {
+        if group.is_trivial() {
+            return Self { orbits: None };
+        }
+        let degree = group.degree();
+        let (mut least, mut alone) = (vec![0u32; degree], vec![false; degree]);
+        for orbit in group.orbits() {
+            for &p in &orbit {
+                least[p as usize] = orbit[0];
+                alone[p as usize] = orbit.len() == 1;
+            }
+        }
+        Self {
+            orbits: Some((group, least, alone)),
+        }
+    }
+}
+
+/// The pruning by the automorphisms of the range (see the module
+/// documentation, *Symmetry reduction*): the values at the positions
+/// `0..checked` of the search order are assigned, and each is the least
+/// point of its orbit under the stabilizer of the values before it,
+/// `levels[k]` being that stabilizer for position `k`.
+struct RangeLeast {
+    order: Vec<usize>,
+    position: Vec<usize>,
+    /// The global value of each variable (`u32::MAX` if unassigned).
+    value: Vec<u32>,
+    checked: usize,
+    levels: Vec<Rc<Level>>,
+    error: Option<Error>,
+}
+
+impl RangeLeast {
+    fn new(order: Vec<usize>, group: PermutationGroup) -> Self {
+        let mut position = vec![0; order.len()];
+        for (k, &var) in order.iter().enumerate() {
+            position[var] = k;
+        }
+        Self {
+            value: vec![u32::MAX; order.len()],
+            position,
+            order,
+            checked: 0,
+            levels: vec![Rc::new(Level::of(group))],
+            error: None,
+        }
+    }
+    /// Records `var = global` and checks the positions that became a
+    /// prefix; `false` if one of them is not the least of its orbit (or the
+    /// engine failed, recorded in `error`).
+    fn assigned(&mut self, global: usize, var: usize) -> bool {
+        self.value[var] = global as u32;
+        if self.error.is_some() {
+            return false;
+        }
+        while self.checked < self.order.len() {
+            let g = self.value[self.order[self.checked]];
+            if g == u32::MAX {
+                break;
+            }
+            let top = Rc::clone(self.levels.last().expect("a level per checked position"));
+            let next = match &top.orbits {
+                None => Rc::clone(&top),
+                Some((group, least, alone)) => {
+                    if least[g as usize] != g {
+                        return false;
+                    }
+                    if alone[g as usize] {
+                        Rc::clone(&top)
+                    } else {
+                        match group.point_stabilizer(g) {
+                            Ok(stabilizer) => Rc::new(Level::of(stabilizer)),
+                            Err(e) => {
+                                self.error = Some(e.into());
+                                return false;
+                            }
+                        }
+                    }
+                }
+            };
+            self.levels.push(next);
+            self.checked += 1;
+        }
+        true
+    }
+    fn unassigned(&mut self, var: usize) {
+        self.value[var] = u32::MAX;
+        let k = self.position[var];
+        if k < self.checked {
+            self.checked = k;
+            self.levels.truncate(k + 1);
+        }
     }
 }
 
@@ -278,15 +448,61 @@ fn prepare(c: &Copresheaves, x: &CSet, y: &CSet, options: &SearchOptions) -> Res
     Ok(())
 }
 
+/// The arcs `(c, x) → (d, X(f) x)` of the elements of `x` (numbered
+/// `offsets[c] + x`), labelled by the position of `f` in the generating
+/// set, in the order of the generators, then of the elements.
+fn element_arcs<'a>(
+    category: &'a ValidatedFinCat,
+    x: &'a CSet,
+    offsets: &'a [usize],
+) -> impl Iterator<Item = (usize, usize, u32)> + Clone + 'a {
+    let generators = category.generating_set();
+    generators.iter().enumerate().flat_map(move |(i, &s)| {
+        let (from, to) = (
+            offsets[category.dom(s) as usize],
+            offsets[category.cod(s) as usize],
+        );
+        x.map(s)
+            .iter()
+            .enumerate()
+            .map(move |(e, &t)| (from + e, to + t as usize, i as u32))
+    })
+}
+
+/// The first element of each object of `x` in the numbering of the
+/// variables (object by object), and the total, as `offsets[objects]`.
+fn element_offsets(x: &CSet, objects: usize) -> Vec<usize> {
+    let mut offsets = Vec::with_capacity(objects + 1);
+    let mut total = 0;
+    for a in 0..objects {
+        offsets.push(total);
+        total += x.size(a as u32);
+    }
+    offsets.push(total);
+    offsets
+}
+
+/// What [`search`] passes to its caller with each natural map: the values
+/// of the variables (`offsets[c] + x` for `x ∈ X(c)`) and the search order.
+struct Found<'s> {
+    map: NaturalMap,
+    values: &'s [u32],
+    order: &'s [usize],
+}
+
 /// Calls `found` on each natural map `x ⇒ y` satisfying `options` (and
 /// `allowed`, if given), in the search order, until it returns `false`.
+/// With `range`, a subgroup of `Aut(y)` (on the elements of `y` numbered
+/// object by object), only the maps that are the least of their orbit
+/// under it, in the search order, are found (see the module documentation).
 fn search(
     c: &Copresheaves,
     x: &CSet,
     y: &CSet,
     options: &SearchOptions,
     allowed: Option<Allowed<'_>>,
-    found: &mut dyn FnMut(NaturalMap) -> Result<bool>,
+    range: Option<PermutationGroup>,
+    found: &mut dyn FnMut(Found<'_>) -> Result<bool>,
 ) -> Result<()> {
     prepare(c, x, y, options)?;
     let monic = options.monic || options.iso;
@@ -308,18 +524,7 @@ fn search(
     }
     offsets.push(object.len());
     let generators = category.generating_set();
-    // The arcs `(c, x) → (d, X(f) x)` with the maps `Y(f)`, in the order of
-    // the generators, then of the elements.
-    let arcs = generators.iter().enumerate().flat_map(|(i, &s)| {
-        let (from, to) = (
-            offsets[category.dom(s) as usize],
-            offsets[category.cod(s) as usize],
-        );
-        x.map(s)
-            .iter()
-            .enumerate()
-            .map(move |(e, &t)| (from + e, to + t as usize, i as u32))
-    });
+    let arcs = element_arcs(category, x, &offsets);
     let maps = ArcMaps::new(
         generators
             .iter()
@@ -338,11 +543,21 @@ fn search(
             }
         })
         .collect();
+    let order = problem.breadth_first_order();
+    let offsets_y: Vec<usize> = range_sizes
+        .iter()
+        .scan(0, |start, &m| {
+            let here = *start;
+            *start += m;
+            Some(here)
+        })
+        .collect();
     let constraints = Constraints {
         unassigned: (0..objects as u32).map(|a| x.size(a)).collect(),
         untaken: range_sizes,
         object,
         offsets: offsets.clone(),
+        offsets_y,
         monic,
         epic,
         degrees: monic.then(|| {
@@ -353,26 +568,37 @@ fn search(
         }),
         taken,
         allowed,
+        range_least: range.map(|group| RangeLeast::new(order.clone(), group)),
     };
-    let mut s = Search::new(&problem, problem.breadth_first_order(), constraints);
-    for &(a, e, v) in &options.initial {
-        if !s.assign(offsets[a as usize] + e as usize, v) {
-            return Ok(());
-        }
+    let mut s = Search::new(&problem, order.clone(), constraints);
+    let mut ran = Ok(());
+    if options
+        .initial
+        .iter()
+        .all(|&(a, e, v)| s.assign(offsets[a as usize] + e as usize, v))
+    {
+        ran = s.try_run(|values| {
+            let components = offsets
+                .windows(2)
+                .map(|w| values[w[0]..w[1]].to_vec())
+                .collect();
+            let map = NaturalMap::new(Arc::clone(x), Arc::clone(y), components)?;
+            if !satisfies(&map, monic, epic, options) {
+                return Err(Error::UniversalPropertyFails(
+                    "a found homomorphism violates its constraints",
+                ));
+            }
+            found(Found {
+                map,
+                values,
+                order: &order,
+            })
+        });
     }
-    s.try_run(|values| {
-        let components = offsets
-            .windows(2)
-            .map(|w| values[w[0]..w[1]].to_vec())
-            .collect();
-        let map = NaturalMap::new(Arc::clone(x), Arc::clone(y), components)?;
-        if !satisfies(&map, monic, epic, options) {
-            return Err(Error::UniversalPropertyFails(
-                "a found homomorphism violates its constraints",
-            ));
-        }
-        found(map)
-    })
+    if let Some(e) = s.prune().range_least.as_ref().and_then(|l| l.error.clone()) {
+        return Err(e);
+    }
+    ran
 }
 
 /// Whether a natural map satisfies the constraints (checked again on each
@@ -423,8 +649,8 @@ pub(crate) fn first(
     allowed: Option<Allowed<'_>>,
 ) -> Result<Option<NaturalMap>> {
     let mut out = None;
-    search(c, x, y, options, allowed, &mut |map| {
-        out = Some(map);
+    search(c, x, y, options, allowed, None, &mut |found| {
+        out = Some(found.map);
         Ok(false)
     })?;
     Ok(out)
@@ -454,12 +680,12 @@ pub(crate) fn collect(
 ) -> Result<Vec<NaturalMap>> {
     let mut out = Vec::new();
     let mut overflow = false;
-    search(c, x, y, options, allowed, &mut |map| {
+    search(c, x, y, options, allowed, None, &mut |found| {
         if out.len() == limit {
             overflow = true;
             return Ok(false);
         }
-        out.push(map);
+        out.push(found.map);
         Ok(true)
     })?;
     if overflow {
@@ -481,4 +707,162 @@ pub fn is_homomorphic(
 /// An isomorphism `x ≅ y`, or `None` (the search with `iso`).
 pub fn isomorphism(c: &Copresheaves, x: &CSet, y: &CSet) -> Result<Option<NaturalMap>> {
     homomorphism(c, x, y, &SearchOptions::iso())
+}
+
+/// The order in which the search visits the elements of `x` (see the module
+/// documentation, *Order*), as pairs `(c, x)` with `x ∈ X(c)`: the
+/// solutions of [`homomorphisms`] come in increasing lexicographic order of
+/// their values listed in this order, and the representatives of
+/// [`homomorphisms_up_to`] are the least of their orbits in it. It depends
+/// on `x` only. [`Error::CategoryMismatch`] unless `x` is a `C`-set of `c`.
+pub fn search_order(c: &Copresheaves, x: &CSet) -> Result<Vec<(u32, u32)>> {
+    c.check(x)?;
+    let category = &**c.category();
+    let objects = category.object_count();
+    let offsets = element_offsets(x, objects);
+    let maps = ArcMaps::new(
+        category
+            .generating_set()
+            .iter()
+            .map(|&s| (x.map(s), x.size(category.cod(s)))),
+    );
+    let sizes = (0..objects)
+        .flat_map(|a| std::iter::repeat_n(x.size(a as u32), x.size(a as u32)))
+        .collect();
+    let problem = Problem::new(sizes, &maps, element_arcs(category, x, &offsets));
+    let object_of = |var: usize| offsets.partition_point(|&start| start <= var) - 1;
+    Ok(problem
+        .breadth_first_order()
+        .into_iter()
+        .map(|var| {
+            let a = object_of(var);
+            (a as u32, (var - offsets[a]) as u32)
+        })
+        .collect())
+}
+
+/// Which automorphisms act on the natural maps `h: X ⇒ Y` in
+/// [`homomorphisms_up_to`] (see the module documentation, *Symmetry
+/// reduction*).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Symmetry {
+    /// `Aut(X)`, by `α · h = α⁻¹ ; h` (renaming the elements of `X`).
+    Domain,
+    /// `Aut(Y)`, by `β · h = h ; β`.
+    Range,
+    /// `Aut(X) × Aut(Y)`, by `(α, β) · h = α⁻¹ ; h ; β`.
+    Both,
+}
+
+/// Whether `h ∘ a` (the map `x ↦ h(a(x))`, for a permutation `a` of the
+/// elements of `X`) precedes `h` in the lexicographic order of the values in
+/// the search order.
+fn precedes(values: &[u32], order: &[usize], a: &caylex_permutation::Permutation) -> bool {
+    let images = a.images();
+    for &var in order {
+        let (moved, here) = (values[images[var] as usize], values[var]);
+        if moved != here {
+            return moved < here;
+        }
+    }
+    false
+}
+
+/// One natural map `x ⇒ y` satisfying `options` from each orbit of the
+/// automorphisms named by `symmetry` (restricted to those fixing, pointwise,
+/// the elements of `x` and of `y` named in `options.initial`): the least
+/// member of the orbit in the order of [`search_order`], which is the first
+/// member of the orbit in the list of [`homomorphisms`]; so the result is the
+/// subsequence of that list keeping the first member of each orbit (see the
+/// module documentation). [`Error::LimitExceeded`] if there are more than
+/// `limit` orbits; the automorphism groups and the orbit keys are computed
+/// within `budget`, whose errors are returned.
+pub fn homomorphisms_up_to(
+    c: &Copresheaves,
+    x: &CSet,
+    y: &CSet,
+    options: &SearchOptions,
+    symmetry: Symmetry,
+    budget: &Budget,
+    limit: usize,
+) -> Result<Vec<NaturalMap>> {
+    prepare(c, x, y, options)?;
+    let category = &**c.category();
+    let objects = category.object_count();
+    let marks = |z: &CSet| -> Vec<Vec<bool>> {
+        (0..objects)
+            .map(|a| vec![false; z.size(a as u32)])
+            .collect()
+    };
+    let (mut fixed_x, mut fixed_y) = (marks(x), marks(y));
+    for &(a, e, v) in &options.initial {
+        fixed_x[a as usize][e as usize] = true;
+        fixed_y[a as usize][v as usize] = true;
+    }
+    let globals = |z: &CSet, fixed: &[Vec<bool>]| -> Vec<u32> {
+        let offsets = element_offsets(z, objects);
+        fixed
+            .iter()
+            .enumerate()
+            .flat_map(|(a, f)| {
+                let start = offsets[a];
+                f.iter()
+                    .enumerate()
+                    .filter(|&(_, &f)| f)
+                    .map(move |(i, _)| (start + i) as u32)
+            })
+            .collect()
+    };
+    let acts_on_range = matches!(symmetry, Symmetry::Range | Symmetry::Both);
+    let acts_on_domain = matches!(symmetry, Symmetry::Domain | Symmetry::Both);
+    let range = if acts_on_range {
+        Some(automorphisms(category, y, budget)?.pointwise_stabilizer(&globals(y, &fixed_y))?)
+    } else {
+        None
+    };
+    let domain = if acts_on_domain {
+        let group =
+            automorphisms(category, x, budget)?.pointwise_stabilizer(&globals(x, &fixed_x))?;
+        let mut generators: Vec<caylex_permutation::Permutation> =
+            group.generators().cloned().collect();
+        generators.extend(group.generators().map(|a| a.inverse()));
+        // Without the range acting, every element of `Y` is fixed.
+        if !acts_on_range {
+            for f in &mut fixed_y {
+                f.fill(true);
+            }
+        }
+        let keys = OrbitKeys::new(category, x, y, &fixed_x, &fixed_y, budget)?;
+        Some((generators, keys))
+    } else {
+        None
+    };
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    let mut overflow = false;
+    search(c, x, y, options, None, range, &mut |found| {
+        if let Some((generators, keys)) = &domain {
+            // A map with a smaller image is not the least of its orbit; the
+            // least was found before it (see the module documentation).
+            if generators
+                .iter()
+                .any(|a| precedes(found.values, found.order, a))
+            {
+                return Ok(true);
+            }
+            if !seen.insert(keys.key(found.map.components())?) {
+                return Ok(true);
+            }
+        }
+        if out.len() == limit {
+            overflow = true;
+            return Ok(false);
+        }
+        out.push(found.map);
+        Ok(true)
+    })?;
+    if overflow {
+        return Err(Error::LimitExceeded { limit });
+    }
+    Ok(out)
 }

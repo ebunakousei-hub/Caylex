@@ -145,6 +145,7 @@ pub mod rewriting;
 pub mod search;
 pub mod structure;
 pub mod subobjects;
+mod symmetry;
 
 pub use additive::{
     Biproduct, BiproductOf, HasCokernels, HasDirectSums, HasKernels, HasZeroObject, PreAdditive,
