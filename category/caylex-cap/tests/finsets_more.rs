@@ -1444,3 +1444,76 @@ fn larger_inputs_match_the_first_version() {
         assert_eq!(FinSets.subobject(&none).unwrap().source(), 0);
     }
 }
+
+/// Regression: before the review of round 5, `cartesian_lambda` read the
+/// elements of `X × A` by the computed numbering whatever product cone it
+/// was given, so along a product cone with its vertex permuted it returned
+/// a map that is not the transpose. Along `(V, s ; p, s ; q)` for a
+/// bijection `s`, the transpose of `f` is that of `s⁻¹ ; f` along the
+/// computed cone, and `(λf × id_A) ; ev = f` holds along the given cone.
+#[test]
+fn transpose_along_any_product_cone() {
+    let mut rng = Rng(0x5eed_0005);
+    for _ in 0..200 {
+        let (x, a, b) = (rng.size(5), rng.size(4), rng.size(4));
+        let n = x * a;
+        let product = FinSets.direct_product(&[x, a]).unwrap();
+        let Some(f) = rng.map(n, b) else { continue };
+        // A random bijection `s` of the vertex, by swaps.
+        let mut s: Vec<u32> = (0..n as u32).collect();
+        for i in (1..n).rev() {
+            s.swap(i, rng.size(i + 1));
+        }
+        let s = FinMap::new(n, n, s).unwrap();
+        let mut inverse = vec![0u32; n];
+        for (v, &w) in s.images().iter().enumerate() {
+            inverse[w as usize] = v as u32;
+        }
+        let inverse = FinMap::new(n, n, inverse).unwrap();
+        let other = Cone {
+            vertex: n,
+            legs: product
+                .legs
+                .iter()
+                .map(|leg| FinSets.pre_compose(&s, leg).unwrap())
+                .collect(),
+        };
+        let lambda = FinSets.cartesian_lambda(&other, &b, &f).unwrap();
+        let expected = FinSets
+            .cartesian_lambda(&product, &b, &FinSets.pre_compose(&inverse, &f).unwrap())
+            .unwrap();
+        assert_eq!(lambda, expected);
+        // `(λf × id_A) ; ev = f` along the given cone: `f(v) = λf(p'(v))
+        // evaluated at q'(v)`.
+        let flat = FinSets
+            .cartesian_lambda_elimination(&a, &b, &lambda)
+            .unwrap();
+        for v in 0..n {
+            let (xi, i) = (other.legs[0].images()[v], other.legs[1].images()[v]);
+            assert_eq!(flat.images()[xi as usize * a + i as usize], f.images()[v]);
+        }
+    }
+    // Legs that do not pair the vertex bijectively with `X × A`.
+    let product = FinSets.direct_product(&[2, 2]).unwrap();
+    let collapse = FinMap::new(4, 4, vec![0, 0, 2, 3]).unwrap();
+    let not_a_product = Cone {
+        vertex: 4,
+        legs: product
+            .legs
+            .iter()
+            .map(|leg| FinSets.pre_compose(&collapse, leg).unwrap())
+            .collect(),
+    };
+    let f = FinMap::new(4, 2, vec![0, 1, 1, 0]).unwrap();
+    assert_eq!(
+        FinSets.cartesian_lambda(&not_a_product, &2, &f),
+        Err(Error::NotWellDefined("product cone"))
+    );
+    // A leg whose source is not the vertex.
+    let mut wrong = FinSets.direct_product(&[2, 2]).unwrap();
+    wrong.legs[0] = FinMap::new(3, 2, vec![0, 0, 1]).unwrap();
+    assert_eq!(
+        FinSets.cartesian_lambda(&wrong, &2, &f),
+        Err(Error::NotWellDefined("product cone"))
+    );
+}
