@@ -1250,14 +1250,22 @@ fn up_to(
     };
     let acts_on_range = matches!(symmetry, Symmetry::Range | Symmetry::Both);
     let acts_on_domain = matches!(symmetry, Symmetry::Domain | Symmetry::Both);
-    let range = if acts_on_range {
-        Some(automorphisms(category, y, budget)?.pointwise_stabilizer(&globals(y, &fixed_y))?)
+    let aut_y = if acts_on_range {
+        Some(automorphisms(category, y, budget)?)
     } else {
         None
     };
+    let range = match &aut_y {
+        Some(group) => Some(group.pointwise_stabilizer(&globals(y, &fixed_y))?),
+        None => None,
+    };
     let domain_group = if acts_on_domain {
-        let group =
-            automorphisms(category, x, budget)?.pointwise_stabilizer(&globals(x, &fixed_x))?;
+        // `Aut(X)` once when `X = Y` (endomorphisms up to both sides).
+        let aut_x = match aut_y {
+            Some(group) if x == y => group,
+            _ => automorphisms(category, x, budget)?,
+        };
+        let group = aut_x.pointwise_stabilizer(&globals(x, &fixed_x))?;
         // A trivial group has one-point orbits: the orbits of the product
         // are those of the range group, which the pruning already decides.
         (!group.is_trivial()).then_some(group)
