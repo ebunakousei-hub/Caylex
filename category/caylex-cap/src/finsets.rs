@@ -1289,25 +1289,59 @@ impl CartesianClosed for FinSets {
     }
     /// `λf(ξ) = Σ_i f(ξ, i) · |B|^{|A|-1-i}`, by Horner's rule on the
     /// images `f(ξ, 0), …, f(ξ, |A| - 1)`, which are consecutive.
+    ///
+    /// `product` may be any product cone of `[X, A]`, not only the computed
+    /// one: the element over `(ξ, i)` is the one its legs send to `ξ` and
+    /// `i`. When the legs are the computed projections (`v ↦ (v / |A|, v mod
+    /// |A|)`), that element is `ξ · |A| + i` and `f` is read as it stands;
+    /// otherwise `f` is first renumbered along the legs. A cone whose legs
+    /// do not pair its vertex bijectively with `X × A` is not a product, and
+    /// gives [`Error::NotWellDefined`] (the transpose along it is not
+    /// defined: `(λf × id_A) ; ev` is computed on the product).
     fn cartesian_lambda(&self, product: &ConeOf<Self>, &b: &usize, f: &FinMap) -> Result<FinMap> {
         check_len("factors", 2, product.legs.len())?;
-        let (x, a) = (product.legs[0].range, product.legs[1].range);
+        let (p, q) = (&product.legs[0], &product.legs[1]);
+        let (x, a) = (p.range, q.range);
         let xa = product_size(&[x, a])?;
-        if product.vertex != xa {
+        if product.vertex != xa || p.source != xa || q.source != xa {
             return Err(Error::NotWellDefined("product cone"));
         }
         if f.source != xa || f.range != b {
             return Err(Error::NotADiagram);
         }
         let e = self.exponential(&a, &b)?;
-        let images = if a == 0 {
+        if a == 0 {
             // `B^0 = 1`.
-            vec![0; x]
+            return Ok(FinMap::raw(x, e, vec![0; x]));
+        }
+        let horner = |phi: &[u32]| phi.iter().fold(0usize, |acc, &d| acc * b + d as usize) as u32;
+        // The legs are the computed ones iff `p(v) · |A| + q(v) = v` for
+        // every `v`: as `q(v) < |A|`, that says `(p(v), q(v)) = (v / |A|, v
+        // mod |A|)`. Every term is below `|X × A| ≤ u32::MAX`. (A fold, not
+        // a search that stops early, so that it vectorizes.)
+        let width = a as u32;
+        let computed = p
+            .images
+            .iter()
+            .zip(&q.images)
+            .zip(0u32..)
+            .fold(true, |ok, ((&i, &j), v)| ok & (i * width + j == v));
+        let images = if computed {
+            f.images.chunks_exact(a).map(horner).collect()
         } else {
-            f.images
-                .chunks_exact(a)
-                .map(|phi| phi.iter().fold(0usize, |acc, &d| acc * b + d as usize) as u32)
-                .collect()
+            // Another product cone: `values[ξ · |A| + i] = f(v)` for the `v`
+            // over `(ξ, i)`. The legs are injective into `X × A`, which has
+            // `|vertex|` elements, so they are bijective.
+            let mut seen = vec![false; xa];
+            let mut values = vec![0u32; xa];
+            for (v, (&i, &j)) in p.images.iter().zip(&q.images).enumerate() {
+                let t = i as usize * a + j as usize;
+                if std::mem::replace(&mut seen[t], true) {
+                    return Err(Error::NotWellDefined("product cone"));
+                }
+                values[t] = f.images[v];
+            }
+            values.chunks_exact(a).map(horner).collect()
         };
         Ok(FinMap::raw(x, e, images))
     }

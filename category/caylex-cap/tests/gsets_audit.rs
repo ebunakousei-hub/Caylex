@@ -26,13 +26,14 @@
 use caylex_bsgs::PermutationGroup;
 use caylex_cap::gsets::{Induction, InductionCounit, InductionUnit, Restriction};
 use caylex_cap::{
-    CartesianClosed, Category, Equivariant, Error, FiniteHomSets, Functor, GSet, GSets,
+    CartesianClosed, Category, Cone, Equivariant, Error, FiniteHomSets, Functor, GSet, GSets,
     HasCoequalizers, HasCoproducts, HasDirectProducts, HasEqualizers, HasFiberProducts, HasImages,
     HasInitialObject, HasLifts, HasPushouts, HasSubobjectClassifier, HasSubobjectLattice,
     HasTerminalObject, IsomorphismTests, NaturalTransformation,
 };
 use caylex_permutation::Permutation;
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
 
 const LIMIT: usize = 1 << 16;
 
@@ -1246,4 +1247,45 @@ fn subobjects_of_a_product() {
             assert_eq!(g.lift(m, n).unwrap(), reference_lift(&g, m, n));
         }
     }
+}
+
+/// Regression: `cartesian_lambda` passes the underlying cone to
+/// `FinSets`, which read `X × A` by the computed numbering whatever cone it
+/// was given. Along the product of `[X, X]` with its legs exchanged (a
+/// product cone, the legs being equivariant), the transpose of `f` is that
+/// of `swap ; f` along the computed cone; a cone whose legs do not pair the
+/// vertex bijectively is refused.
+#[test]
+fn transpose_along_another_product_cone() {
+    let g = GSets::new(3, symmetric(3)).unwrap();
+    let x = g.natural();
+    let product = g.direct_product(&[Arc::clone(&x), Arc::clone(&x)]).unwrap();
+    let (p, q) = (product.legs[0].clone(), product.legs[1].clone());
+    let other = Cone {
+        vertex: Arc::clone(&product.vertex),
+        legs: vec![q.clone(), p.clone()],
+    };
+    let swap = g
+        .universal_morphism_into_direct_product(&product, &product.vertex, &[q.clone(), p.clone()])
+        .unwrap();
+    let lambda = g.cartesian_lambda(&other, &x, &p).unwrap();
+    let expected = g
+        .cartesian_lambda(&product, &x, &g.pre_compose(&swap, &p).unwrap())
+        .unwrap();
+    assert_eq!(lambda, expected);
+    // Along `other`, `p` is "evaluate at the second leg": every point goes
+    // to the identity map, not to a constant one as along `product`.
+    assert_ne!(lambda, g.cartesian_lambda(&product, &x, &p).unwrap());
+    let flat = g.cartesian_lambda_elimination(&x, &x, &lambda).unwrap();
+    assert_eq!(flat, q);
+    // Legs that do not pair the vertex with `X × X` bijectively: both
+    // legs the first projection (equivariant, but not a product cone).
+    let diagonal = Cone {
+        vertex: Arc::clone(&product.vertex),
+        legs: vec![p.clone(), p.clone()],
+    };
+    assert_eq!(
+        g.cartesian_lambda(&diagonal, &x, &p),
+        Err(Error::NotWellDefined("product cone"))
+    );
 }
