@@ -11,27 +11,45 @@
 //! `e_{k−1}`, as `κ_{k−1}` is monic): `… → P_1 → P_0 → A → 0` is exact, as
 //! the image of `d_k` is `K_{k−1}`, the kernel of `d_{k−1}` (of `ε` for `k
 //! = 1`). A resolution of length `n` keeps `P_0, …, P_{n−1}` as a complex of
-//! the window `[0, n)`; its homology is `A` at `0` (through `ε`), zero in
-//! degrees `1, …, n − 2`, and the cycles `K_{n−1}` at the top, where the
-//! resolution is cut.
+//! the window `[0, n)`; for `n ≥ 2` its homology is `A` at `0` (through
+//! `ε`), zero in degrees `1, …, n − 2`, and the cycles `K_{n−1}` at the top,
+//! where the resolution is cut (for `n = 1` it is `P_0`, the cycles of the
+//! only degree).
 //!
 //! **Comparison** ([`ProjectiveResolution::lift`]). For `α: A → B` and
 //! resolutions `P → A`, `Q → B`: `α_0` is the projective lift of `ε_A ; α`
 //! along `ε_B`; for `k ≥ 1`, `t = d_k ; α_{k−1}` is killed by `d_{k−1}^Q`
 //! (by `ε_B` for `k = 1`: `d_1 ; α_0 ; ε_B = d_1 ; ε_A ; α = 0`), so it lifts
 //! to `s: P_k → K_{k−1}(Q)`, and `α_k` is the projective lift of `s` along
-//! `e_{k−1}`, so `α_k ; d_k^Q = s ; κ = t`. This is a chain map over `α`;
-//! any two are chain homotopic (the comparison theorem), so they induce the
-//! same maps on the homology of any additive functor applied to them.
+//! `e_{k−1}`, so `α_k ; d_k^Q = s ; κ = t`. This is a chain map over `α`.
+//! Any two chain maps `f, g: P → Q` over `α` are chain homotopic in the
+//! window below its top (the comparison theorem, which needs no more of `Q`
+//! than the window holds): `f_0 − g_0` is killed by `ε_B`, so it lifts
+//! through the epimorphism `Q_1 → K_0(Q)` to `h_0: P_0 → Q_1` with `h_0 ;
+//! d_1 = f_0 − g_0`; and for `1 ≤ k ≤ n − 2`, `r = f_k − g_k − d_k ;
+//! h_{k−1}` is killed by `d_k^Q` (followed by it, `r` is `d_k ; (f_{k−1} −
+//! g_{k−1} − h_{k−1} ; d_k^Q) = d_k ; d_{k−1} ; h_{k−2} = 0`), so it lifts
+//! through `Q_{k+1} → K_k(Q)` to `h_k: P_k → Q_{k+1}` with `h_k ; d_{k+1}^Q
+//! = r` (`h_{−1} = 0`). Then `f_k − g_k = d_k ; h_{k−1} + h_k ; d_{k+1}^Q`
+//! for `k ≤ n − 2`, every term in the window. An additive functor keeps
+//! this identity, so `F f_k` and `F g_k` induce the same map `H_k(F P) →
+//! H_k(F Q)` for `k ≤ n − 2`: with `ι` the cycles of `F P` at `k`, `ι ; F
+//! d_k = 0`, and `ι ; F h_k ; F d_{k+1}^Q` factors through the boundaries.
 //!
 //! **Left derived functors** ([`LeftDerived`]). `L_i F(A) = H_i(F(P))` for a
 //! projective resolution of length `i + 2` (enough for `H_i`: it uses `P_{i+1},
-//! P_i, P_{i−1}`), and `L_i F(α) = H_i(F(α_•))`. `F` must be additive (else
-//! `F(P)` need not be a complex: [`crate::complexes::ChainComplexes::complex`]
-//! checks it). The resolutions are fixed functions of the objects (the
-//! choices of [`HasEnoughProjectives`] are deterministic), and by the
-//! comparison theorem `L_i F(id) = id` and `L_i F(β ∘ α) = L_i F(β) ∘ L_i
-//! F(α)` exactly, as maps between the computed homology objects.
+//! P_i, P_{i−1}`), and `L_i F(α) = H_i(F(α_•))`. `F` must be additive: else
+//! `F(P)` need not be a complex ([`crate::complexes::ChainComplexes::complex`]
+//! checks that), and even when it is, the laws below need `F(f − g) = F f −
+//! F g`, which nothing checks. The resolutions are fixed functions of the
+//! objects (the choices of [`HasEnoughProjectives`] are deterministic, so
+//! the resolutions of `A` computed for `α` and for `β` are equal), and
+//! homology is a functor on chain maps (its maps are the unique ones
+//! through the cycles and the homology projection), so by the comparison
+//! theorem in the window (`i = n − 2` is below its top) `L_i F(id) = id`
+//! and `L_i F(α ; β) = L_i F(α) ; L_i F(β)` exactly, as maps between the
+//! computed homology objects: `id` and `α_• ; β_•` are chain maps over `id`
+//! and `α ; β`, homotopic to the comparison maps computed for them.
 //!
 //! **Injective resolutions and right derived functors** are dual:
 //! `η: A → I^0` a monomorphism into an injective, `q_0: I^0 → Q^0` its
@@ -39,6 +57,10 @@
 //! m_k`, `q_{k+1}` the cokernel of `d^k`. As a complex (homological grading)
 //! `I^k` sits in degree `−k`: the window `[−(n − 1), 0]`. `R^i F(A) =
 //! H_{−i}(F(I))`; comparison maps by injective colifts.
+//!
+//! **Degrees.** A degree whose resolution length `degree + 2` is past
+//! `usize::MAX` or `i64::MAX` is [`Error::OutOfRange`] (for the derived
+//! functors and for [`ext_dimensions`]).
 //!
 //! **`Ext`** ([`ext_dimensions`]). For a category with a linear
 //! homomorphism structure in matrices, `Ext^n(A, B) = H^n(Hom(P, B))`, the
@@ -347,6 +369,18 @@ impl<F> LeftDerived<F> {
 /// The complexes of a window and one complex of it.
 type Applied<C> = (ChainComplexes<C>, ChainComplex<C>);
 
+/// The length `degree + 2` of the resolution for a derived functor of this
+/// degree, and the degree as an `i64` ([`Error::OutOfRange`] past either).
+fn window_for(degree: usize) -> Result<(usize, i64)> {
+    let out = || Error::OutOfRange {
+        what: "degree of a derived functor or of Ext",
+        index: degree,
+    };
+    let n = degree.checked_add(2).ok_or_else(out)?;
+    let n_i64 = i64::try_from(n).map_err(|_| out())?;
+    Ok((n, n_i64 - 2))
+}
+
 /// `F` applied degreewise to a complex of the window `[lowest, lowest + n)`.
 fn apply_to_complex<F>(
     functor: &F,
@@ -411,20 +445,21 @@ where
     }
     fn apply_object(&self, a: &ObjectOf<F::Source>) -> Result<ObjectOf<F::Range>> {
         let c = self.functor.source_category();
-        let p = projective_resolution(c, a, self.degree + 2)?;
+        let (n, degree) = window_for(self.degree)?;
+        let p = projective_resolution(c, a, n)?;
         let (complexes, image) = apply_to_complex(&self.functor, &p.complex, 0)?;
-        complexes.homology_object(&image, self.degree as i64)
+        complexes.homology_object(&image, degree)
     }
     fn apply_morphism(&self, alpha: &MorphismOf<F::Source>) -> Result<MorphismOf<F::Range>> {
         let c = self.functor.source_category();
-        let n = self.degree + 2;
+        let (n, degree) = window_for(self.degree)?;
         let p = projective_resolution(c, &c.source(alpha), n)?;
         let q = projective_resolution(c, &c.range(alpha), n)?;
         let lifted = p.lift(alpha, &q)?;
         let (complexes, from) = apply_to_complex(&self.functor, &p.complex, 0)?;
         let (_, to) = apply_to_complex(&self.functor, &q.complex, 0)?;
         let image = apply_to_map(&self.functor, &complexes, &from, &to, &lifted)?;
-        complexes.homology_morphism(&image, self.degree as i64)
+        complexes.homology_morphism(&image, degree)
     }
 }
 
@@ -457,15 +492,15 @@ where
     }
     fn apply_object(&self, a: &ObjectOf<F::Source>) -> Result<ObjectOf<F::Range>> {
         let c = self.functor.source_category();
-        let n = self.degree + 2;
+        let (n, degree) = window_for(self.degree)?;
         let i = injective_resolution(c, a, n)?;
         let lowest = i.complexes.lowest_degree();
         let (complexes, image) = apply_to_complex(&self.functor, &i.complex, lowest)?;
-        complexes.homology_object(&image, -(self.degree as i64))
+        complexes.homology_object(&image, -degree)
     }
     fn apply_morphism(&self, alpha: &MorphismOf<F::Source>) -> Result<MorphismOf<F::Range>> {
         let c = self.functor.source_category();
-        let n = self.degree + 2;
+        let (n, degree) = window_for(self.degree)?;
         let from = injective_resolution(c, &c.source(alpha), n)?;
         let to = injective_resolution(c, &c.range(alpha), n)?;
         let lifted = from.lift(alpha, &to)?;
@@ -473,12 +508,13 @@ where
         let (complexes, a) = apply_to_complex(&self.functor, &from.complex, lowest)?;
         let (_, b) = apply_to_complex(&self.functor, &to.complex, lowest)?;
         let image = apply_to_map(&self.functor, &complexes, &a, &b, &lifted)?;
-        complexes.homology_morphism(&image, -(self.degree as i64))
+        complexes.homology_morphism(&image, -degree)
     }
 }
 
 /// `dim Ext^n(a, b)` for `n = 0, …, up_to` (see the module documentation),
-/// from one projective resolution of `a`.
+/// from one projective resolution of `a` ([`Error::OutOfRange`] for an
+/// `up_to` past `usize::MAX − 2` or `i64::MAX − 2`).
 pub fn ext_dimensions<C>(c: &C, a: &C::Object, b: &C::Object, up_to: usize) -> Result<Vec<usize>>
 where
     C: HasEnoughProjectives
@@ -488,7 +524,7 @@ where
         + Clone
         + PartialEq,
 {
-    let n = up_to + 2;
+    let (n, _) = window_for(up_to)?;
     let p = projective_resolution(c, a, n)?;
     let v = c.hom_structure_category();
     let id_b = c.identity_morphism(b);
@@ -505,6 +541,7 @@ where
             c.hom_structure_on_morphisms(d, &id_b)
         })
         .collect::<Result<Vec<_>>>()?;
+    // `n ≤ i64::MAX` (`window_for`), so `1 − n` does not overflow.
     let lowest = 1 - n as i64;
     let complexes = ChainComplexes::new(*v, lowest, n)?;
     let cochains = complexes.complex(objects, differentials)?;
