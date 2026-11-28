@@ -1139,8 +1139,8 @@ fn a_trivial_subgroup_of_another_degree() {
 
 /// A unit `Id → Res' Ind` whose restriction goes to another subgroup
 /// (`⟨(1 2)⟩` instead of `⟨(0 1)⟩`), and a counit whose induction goes to
-/// another group: fa69d4b accepted both, and the unit's components were
-/// "maps" between sets of two different groups.
+/// another group: fa69d4b accepted both (and the unit's components would be
+/// "maps" between sets of two different groups).
 #[test]
 fn units_and_counits_of_mismatched_functors() {
     let g = GSets::new(3, symmetric(3)).unwrap();
