@@ -328,7 +328,7 @@ impl FiniteHomSets for FinRel {
 impl DaggerCategory for FinRel {
     /// The converse, by blocks of `64 × 64` bits: word `w` of the rows
     /// `64 b, …, 64 b + 63` of `R` is transposed into word `b` of the rows
-    /// `64 w, …` of `R†` ([`transpose64`]), or, for a block with few pairs,
+    /// `64 w, …` of `R†` (`transpose64`), or, for a block with few pairs,
     /// its pairs are inserted one by one. Bits past the source or range are
     /// zero on both sides.
     fn dagger(&self, f: &Relation) -> Result<Relation> {

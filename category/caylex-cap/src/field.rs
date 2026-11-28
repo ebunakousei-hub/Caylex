@@ -997,7 +997,7 @@ impl Field for Cyclotomic {
     /// `β / N(α)` with `β` the product of the other Galois conjugates (see
     /// the module documentation), checked. A rational `α` is inverted
     /// directly; otherwise `β` is computed along a polycyclic generating
-    /// sequence of the Galois group ([`Cyclotomic::inverse_by_chain`]),
+    /// sequence of the Galois group (`Cyclotomic::inverse_by_chain`),
     /// and, if that overflows, one conjugate at a time as in the first
     /// version (so that every input the first version inverted is still
     /// inverted; the inverse is unique and so is its normal form).
