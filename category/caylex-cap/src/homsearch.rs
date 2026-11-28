@@ -766,22 +766,46 @@ fn element_offsets(x: &CSet, objects: usize) -> Vec<usize> {
 /// What [`search`] passes to its caller with each natural map: the values
 /// of the variables (`offsets[c] + x` for `x ∈ X(c)`) and the search order.
 struct Found<'s> {
-    /// Builds the natural map, checking naturality ([`NaturalMap::new`]) and
-    /// the constraints ([`satisfies`]) again: called for every map returned
-    /// (a map the caller drops is not built).
-    map: &'s dyn Fn() -> Result<NaturalMap>,
     values: &'s [u32],
-    /// The first variable of each object (`offsets[objects]` the total).
-    offsets: &'s [usize],
-    order: &'s [usize],
     /// With a range group: the levels of [`RangeLeast`] for this map (`k`
     /// the stabilizer of its values at the positions before `k`).
     levels: Option<&'s [Rc<Level>]>,
+    /// What does not change from one map to the next.
+    at: &'s Context<'s>,
+}
+
+/// The parts of a [`Found`] that are the same for every map of a search.
+struct Context<'s> {
+    x: &'s CSet,
+    y: &'s CSet,
+    options: &'s SearchOptions,
+    monic: bool,
+    epic: bool,
+    /// The first variable of each object (`offsets[objects]` the total).
+    offsets: Vec<usize>,
+    order: Vec<usize>,
     /// The object of each variable, and the global number of the first
     /// element of each `Y(c)` (the global value of `var` is
     /// `offsets_y[object[var]] + values[var]`).
-    object: &'s [u32],
-    offsets_y: &'s [usize],
+    object: Vec<u32>,
+    offsets_y: Vec<usize>,
+}
+
+impl Found<'_> {
+    /// Builds the natural map, checking naturality ([`NaturalMap::new`]) and
+    /// the constraints ([`satisfies`]) again: called for every map returned
+    /// (a map the caller drops is not built).
+    fn map(&self) -> Result<NaturalMap> {
+        let at = self.at;
+        let components = components(&at.offsets, self.values);
+        let map = NaturalMap::new(Arc::clone(at.x), Arc::clone(at.y), components)?;
+        if !satisfies(&map, at.monic, at.epic, at.options) {
+            return Err(Error::UniversalPropertyFails(
+                "a found homomorphism violates its constraints",
+            ));
+        }
+        Ok(map)
+    }
 }
 
 /// Calls `found` on each natural map `x ⇒ y` satisfying `options` (and the
@@ -853,7 +877,17 @@ fn search(
         .collect();
     let range_least = range.map(|group| RangeLeast::new(order.clone(), group));
     let levels = range_least.as_ref().map(|least| Rc::clone(&least.levels));
-    let (object_of, offsets_of) = (object.clone(), offsets_y.clone());
+    let at = Context {
+        x,
+        y,
+        options,
+        monic,
+        epic,
+        offsets: offsets.clone(),
+        order: order.clone(),
+        object: object.clone(),
+        offsets_y: offsets_y.clone(),
+    };
     let constraints = Constraints {
         unassigned: (0..objects as u32).map(|a| x.size(a)).collect(),
         untaken: range_sizes,
@@ -886,25 +920,11 @@ fn search(
         .all(|&(a, e, v)| s.assign(offsets[a as usize] + e as usize, v))
     {
         ran = s.try_run(|values| {
-            let map = || {
-                let map =
-                    NaturalMap::new(Arc::clone(x), Arc::clone(y), components(&offsets, values))?;
-                if !satisfies(&map, monic, epic, options) {
-                    return Err(Error::UniversalPropertyFails(
-                        "a found homomorphism violates its constraints",
-                    ));
-                }
-                Ok(map)
-            };
             let levels = levels.as_ref().map(|levels| levels.borrow());
             found(Found {
-                map: &map,
                 values,
-                offsets: &offsets,
-                order: &order,
                 levels: levels.as_deref().map(Vec::as_slice),
-                object: &object_of,
-                offsets_y: &offsets_of,
+                at: &at,
             })
         });
     }
@@ -972,7 +992,7 @@ pub(crate) fn first(
 ) -> Result<Option<NaturalMap>> {
     let mut out = None;
     search(c, x, y, options, hooks, &mut |found| {
-        out = Some((found.map)()?);
+        out = Some(found.map()?);
         Ok(false)
     })?;
     Ok(out)
@@ -1007,7 +1027,7 @@ pub(crate) fn collect(
             overflow = true;
             return Ok(false);
         }
-        out.push((found.map)()?);
+        out.push(found.map()?);
         Ok(true)
     })?;
     if overflow {
@@ -1113,11 +1133,11 @@ fn precedes(values: &[u32], order: &[usize], a: &[u32], start: usize) -> bool {
 /// starts at `start`.
 fn precedes_up_to_range(found: &Found<'_>, levels: &[Rc<Level>], a: &[u32], start: usize) -> bool {
     let global = |var: usize| {
-        (found.offsets_y[found.object[var] as usize] + found.values[var] as usize) as u32
+        (found.at.offsets_y[found.at.object[var] as usize] + found.values[var] as usize) as u32
     };
     // `γ` as the steps `(k, z_k)`: apply `w_{z_k}` of level `k`, in order.
     let mut steps: Vec<(usize, u32)> = Vec::new();
-    for (k, &var) in found.order.iter().enumerate().skip(start) {
+    for (k, &var) in found.at.order.iter().enumerate().skip(start) {
         // `a` keeps objects, so `a(var)` is an element of the object of
         // `var`, and its global value is one of `Y` there.
         let mut z = global(a[var] as usize);
@@ -1303,6 +1323,7 @@ fn up_to(
                     // of the tests changes no answer.
                     let start = |a: &[u32]| {
                         found
+                            .at
                             .order
                             .iter()
                             .position(|&var| a[var] as usize != var)
@@ -1316,7 +1337,7 @@ fn up_to(
                     None => elements
                         .iter()
                         .zip(starts.iter())
-                        .any(|(a, &start)| precedes(found.values, found.order, a, start)),
+                        .any(|(a, &start)| precedes(found.values, &found.at.order, a, start)),
                     Some(levels) => elements
                         .iter()
                         .zip(starts.iter())
@@ -1331,11 +1352,11 @@ fn up_to(
                 // the least was found before it (module documentation, 4).
                 if generators
                     .iter()
-                    .any(|a| precedes(found.values, found.order, a, 0))
+                    .any(|a| precedes(found.values, &found.at.order, a, 0))
                 {
                     return Ok(true);
                 }
-                if !seen.insert(keys.key(&components(found.offsets, found.values))?) {
+                if !seen.insert(keys.key(&components(&found.at.offsets, found.values))?) {
                     return Ok(true);
                 }
             }
@@ -1344,7 +1365,7 @@ fn up_to(
             overflow = true;
             return Ok(false);
         }
-        out.push((found.map)()?);
+        out.push(found.map()?);
         Ok(true)
     })?;
     if overflow {
