@@ -11,20 +11,63 @@ use caylex_core::resources::checkpoint;
 use caylex_core::{Error, GroupOrder, Result, validate_degree};
 use caylex_permutation::Permutation;
 pub use slp::{InputGeneratorSlp, SlpInstruction};
-use std::collections::{HashMap, hash_map::DefaultHasher};
-use std::hash::{Hash, Hasher};
+use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 use std::mem::size_of;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 pub use verify::{VerificationMethod, VerificationReport};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct GeneratorId(usize);
 
+/// A multiplicative hasher for keys this crate computes itself (arena ids,
+/// instruction indices, image hashes), never adversarial input. The
+/// default SipHash was a fifth to a quarter of base changes by conjugation
+/// and most of extracting long programs (measured with callgrind). The high
+/// bits of the product are folded into the low bits the tables index by.
+#[derive(Clone, Copy, Default)]
+struct MixHasher(u64);
+impl Hasher for MixHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.write_u64(b as u64);
+        }
+    }
+    fn write_u64(&mut self, x: u64) {
+        self.0 = (self.0 ^ x).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    }
+    fn write_usize(&mut self, x: usize) {
+        self.write_u64(x as u64);
+    }
+    fn finish(&self) -> u64 {
+        self.0 ^ (self.0 >> 29)
+    }
+}
+type MixMap<K, V> = HashMap<K, V, BuildHasherDefault<MixHasher>>;
+
+/// Hash of the images of a permutation, the key of the arena's buckets
+/// (equal images are then compared exactly, so the hash only spreads them).
+/// Two points per multiplication; SipHash cost several times as much per
+/// point (measured).
+fn hash_images(images: &[u32]) -> u64 {
+    const K: u64 = 0x9E37_79B9_7F4A_7C15;
+    let mut h = (images.len() as u64).wrapping_mul(K);
+    let mut pairs = images.chunks_exact(2);
+    for pair in &mut pairs {
+        let word = pair[0] as u64 | (pair[1] as u64) << 32;
+        h = (h.rotate_left(23) ^ word).wrapping_mul(K);
+    }
+    if let [last] = pairs.remainder() {
+        h = (h.rotate_left(23) ^ *last as u64).wrapping_mul(K);
+    }
+    h ^ (h >> 32)
+}
+
 #[derive(Clone, Debug, Default)]
 struct GeneratorArena {
     permutations: Vec<Permutation>,
     inverses: Vec<GeneratorId>,
-    buckets: HashMap<u64, GeneratorId>,
+    buckets: MixMap<u64, GeneratorId>,
     next_in_bucket: Vec<GeneratorId>,
     expressions: Vec<usize>,
     recipes: Vec<SlpInstruction>,
@@ -37,9 +80,7 @@ impl GeneratorArena {
         self.inverses[id.0]
     }
     fn find_images(&self, images: &[u32]) -> (u64, Option<GeneratorId>) {
-        let mut h = DefaultHasher::new();
-        images.hash(&mut h);
-        let hash = h.finish();
+        let hash = hash_images(images);
         let mut cur = self
             .buckets
             .get(&hash)
@@ -78,11 +119,9 @@ impl GeneratorArena {
             self.inverses.push(id);
         } else {
             let inv = GeneratorId(self.permutations.len());
-            let mut h = DefaultHasher::new();
-            inverse.images().hash(&mut h);
             let prev_inv = self
                 .buckets
-                .insert(h.finish(), inv)
+                .insert(hash_images(inverse.images()), inv)
                 .unwrap_or(GeneratorId(usize::MAX));
             self.next_in_bucket.push(prev_inv);
             self.permutations.push(inverse);
@@ -726,6 +765,44 @@ pub struct PermutationGroup {
     stats: BuildStats,
     options: BuildOptions,
     cyclic: Option<RegularCyclic>,
+    /// The chain for the lexicographic base, once a right coset needed it.
+    lex: LexMemo,
+}
+
+/// A chain of the same group whose base begins with the lexicographic base
+/// (see [`PermutationGroup::lex_chain`]), computed once per group object.
+///
+/// It is a cache of a function of the group as a set, never of its base or
+/// generators, so it stays valid while the group is the same set. Cloning
+/// does not copy it: a clone may be turned into a different group (a
+/// stabilizer, an extension), and the methods that change a group in place
+/// (`adjoin_generator`, `rebase`, `refresh_transversal_caches`) drop it
+/// first. Dropping it also releases its share of the arena and levels, so
+/// their copy-on-write is not triggered by the cache. It is set only after it
+/// is complete, so an interrupted computation leaves no cache.
+#[derive(Default)]
+struct LexMemo(OnceLock<Box<LexChain>>);
+impl Clone for LexMemo {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+impl std::fmt::Debug for LexMemo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.0.get().is_some() {
+            "LexMemo(cached)"
+        } else {
+            "LexMemo(empty)"
+        })
+    }
+}
+/// A complete chain whose first `depth` base points are the lexicographic
+/// base `L` of its group: `p` is in `L` exactly when the pointwise stabilizer
+/// of the points of `L` below `p` moves `p`. The stabilizer of all of `L` is
+/// trivial.
+struct LexChain {
+    group: PermutationGroup,
+    depth: usize,
 }
 
 /// Coordinates for any regular cyclic action, including conjugated n-cycles.
@@ -800,6 +877,7 @@ impl PermutationGroup {
             },
             options,
             cyclic: None,
+            lex: LexMemo::default(),
         })
     }
     pub fn with_base_and_options(
@@ -1622,6 +1700,8 @@ impl PermutationGroup {
     /// A resource-limit error restores the original complete group.
     pub fn adjoin_generator(&mut self, p: Permutation) -> Result<bool> {
         checkpoint()?;
+        // The group may grow (see `LexMemo`).
+        self.lex = LexMemo::default();
         // The arena is append-only and ids are stable, so the old chain stays
         // valid over the grown arena: the backup leaves it out. Sharing it
         // would make the insertion below deep-copy every stored permutation.
@@ -1949,6 +2029,8 @@ impl PermutationGroup {
         if self.base.starts_with(prefix) {
             return Ok(());
         }
+        // Release the cache's share of the arena and levels (see `LexMemo`).
+        self.lex = LexMemo::default();
         self.rebase_raw(prefix)?;
         self.compact_arena()?;
         self.finish_storage()
@@ -1956,6 +2038,8 @@ impl PermutationGroup {
     /// Rebuild the dense transversal caches of levels not shared with other
     /// groups, within the construction budget (see [`BuildOptions`]).
     pub fn refresh_transversal_caches(&mut self) -> Result<()> {
+        // Levels shared with the cache would be skipped (see `LexMemo`).
+        self.lex = LexMemo::default();
         self.refresh_caches_where(true);
         self.finish_storage()
     }
@@ -2653,9 +2737,139 @@ impl PermutationGroup {
         jerrum_filter(self.degree, &gens)
     }
 
-    /// Construct the right coset `self * representative`.
+    /// Construct the right coset `self * representative`. The group is
+    /// copied once, into the coset; [`Self::right_coset_minimum`] gives its
+    /// canonical representative and witness without the copy.
     pub fn right_coset(&self, representative: Permutation) -> Result<RightCoset> {
-        RightCoset::new(self.clone(), representative)
+        let (canonical, witness) = self.right_coset_minimum(&representative)?;
+        Ok(RightCoset::from_parts(
+            self.clone(),
+            representative,
+            canonical,
+            witness,
+        ))
+    }
+
+    /// The lexicographically least element `c` of the right coset
+    /// `self * representative` and the element `g` of the group with
+    /// `g * representative == c` ([`RightCoset::canonical_representative`]
+    /// and [`RightCoset::witness`]), borrowing the group.
+    ///
+    /// Both are unique: `c` is the least of a set of distinct permutations,
+    /// and `g = c * representative^-1`. With `L = (l_0, l_1, …)` the
+    /// lexicographic base and `G_d` the pointwise stabilizer of `l_0..l_d`
+    /// (`G_{-1} = G`), let `c_d` be the least element of the coset `G_d c_{d-1}`,
+    /// starting from `c_{-1} = representative`. Every point `x < l_d` outside
+    /// `L` is fixed by the stabilizer of the points of `L` below `x`, which
+    /// contains `G_{d-1}`, as do the points `l_0..l_{d-1}`; so all elements
+    /// `h c_{d-1}` (`h ∈ G_{d-1}`) agree below `l_d`, and the least of them
+    /// has the least value `c_{d-1}[x]` over the orbit `x` of `l_d`. Taking
+    /// `t ∈ G_{d-1}` with `l_d^t = x` leaves the coset `G_d t c_{d-1}`, as
+    /// `h c_{d-1}` maps `l_d` there exactly when `h ∈ G_d t`. After the last
+    /// point `G_d = 1`, so `c` is the product, and `g` the product of the
+    /// `t`. The chain for `L` is computed once per group object
+    /// (`LexMemo`); each call then costs `O(n)` per point of `L` plus its
+    /// orbit.
+    pub fn right_coset_minimum(
+        &self,
+        representative: &Permutation,
+    ) -> Result<(Permutation, Permutation)> {
+        self.validate_permutation(representative)?;
+        checkpoint()?;
+        let lex = self.lex_chain()?;
+        let chain = &lex.group;
+        let n = self.degree;
+        let mut rep_images = representative.images().to_vec();
+        let mut witness_images: Vec<u32> = (0..n as u32).collect();
+        let mut next_rep = vec![0u32; n];
+        let mut next_wit = vec![0u32; n];
+        let mut trans = Vec::with_capacity(n);
+        let mut path = Vec::new();
+        for level in &chain.levels[..lex.depth] {
+            checkpoint()?;
+            let best_x = *level
+                .orbit
+                .iter()
+                .min_by_key(|&&x| rep_images[x as usize])
+                .expect("nonempty orbit");
+            if best_x == level.base {
+                continue;
+            }
+            // (t * r)[i] = r[t[i]], with t the transversal element taking
+            // the base point to best_x. A cached inverse row gives t^-1, and
+            // t[t^-1[y]] = y scatters instead of gathering.
+            if let Some(inverse) = level.inverse_row(best_x) {
+                for (y, &i) in inverse.iter().enumerate() {
+                    next_rep[i as usize] = rep_images[y];
+                    next_wit[i as usize] = witness_images[y];
+                }
+            } else {
+                level.transversal(best_x, &chain.arena, &mut trans, &mut path);
+                for i in 0..n {
+                    let t_i = trans[i] as usize;
+                    next_rep[i] = rep_images[t_i];
+                    next_wit[i] = witness_images[t_i];
+                }
+            }
+            std::mem::swap(&mut rep_images, &mut next_rep);
+            std::mem::swap(&mut witness_images, &mut next_wit);
+        }
+        let canonical = Permutation::new(rep_images)?;
+        let witness = Permutation::new(witness_images)?;
+        checkpoint()?;
+        Ok((canonical, witness))
+    }
+
+    /// The chain for the lexicographic base (see [`LexChain`]), built on
+    /// first use and then kept with the group (see [`LexMemo`]).
+    fn lex_chain(&self) -> Result<&LexChain> {
+        if let Some(chain) = self.lex.0.get() {
+            return Ok(chain);
+        }
+        let chain = self.build_lex_chain()?;
+        Ok(self.lex.0.get_or_init(|| Box::new(chain)))
+    }
+
+    /// From a copy of this chain, append each point `p = 0, 1, …` moved by
+    /// the stabilizer of the points chosen so far to the prefix and bring it
+    /// into the base (`rebase_raw`: adjacent swaps, or a conjugated tail).
+    /// A base change keeps the chain complete for the same group, so the
+    /// levels from `depth` on are a complete chain of the stabilizer `G^(depth)`
+    /// of the prefix, and `U = ⋃_{j ≥ depth} S_j` generates it: `<U> ≤ G^(depth)`,
+    /// and the orbit of `base[j]` under `<S_j>` lies in the basic orbit of
+    /// `<U>`, so `|G^(depth)| = ∏_{j ≥ depth} |orbit_j| ≤ |<U>|`. Hence `p` is
+    /// moved by `G^(depth)` exactly when some element of `U` moves it. The
+    /// copy is not shared until it is complete, so an interruption leaves
+    /// `self` and its cache unchanged.
+    fn build_lex_chain(&self) -> Result<LexChain> {
+        let mut chain = self.clone();
+        let mut prefix: Vec<u32> = Vec::new();
+        for point in 0..self.degree as u32 {
+            checkpoint()?;
+            let tail = &chain.levels[prefix.len()..];
+            // `G^(depth)` is trivial: every later point is fixed.
+            if tail.iter().all(|l| l.orbit.len() == 1) {
+                break;
+            }
+            let moved = tail.iter().any(|l| {
+                l.generators
+                    .iter()
+                    .any(|&id| chain.arena.get(id).images()[point as usize] != point)
+            });
+            if moved {
+                prefix.push(point);
+                chain.rebase_raw(&prefix)?;
+            }
+        }
+        if chain.base != self.base {
+            chain.compact_arena()?;
+            chain.refresh_caches_where(true);
+            chain.finish_storage()?;
+        }
+        Ok(LexChain {
+            group: chain,
+            depth: prefix.len(),
+        })
     }
 
     /// Evaluate a 1-based signed word over `strong_generators()`.
@@ -3390,79 +3604,24 @@ pub struct RightCoset {
 
 impl RightCoset {
     pub fn new(group: PermutationGroup, representative: Permutation) -> Result<Self> {
-        group.validate_permutation(&representative)?;
-        let n = group.degree;
-        let mut current = group.clone();
-        let mut rep_images = representative.images().to_vec();
-        let mut witness_images: Vec<u32> = (0..n as u32).collect();
-        let mut next_rep = vec![0u32; n];
-        let mut next_wit = vec![0u32; n];
-        let mut trans = Vec::with_capacity(n);
-        let mut path = Vec::new();
-        let mut depth = 0usize;
-        for point in 0..n as u32 {
-            checkpoint()?;
-            while depth < current.levels.len()
-                && current.levels[depth].orbit.len() == 1
-                && current.levels[depth].base != point
-            {
-                depth += 1;
-            }
-            let Some(level) = current.levels.get(depth) else {
-                break;
-            };
-            if level.generators.is_empty() {
-                break;
-            }
-            let moves_point = level
-                .generators
-                .iter()
-                .any(|&id| current.arena.get(id).images()[point as usize] != point);
-            if !moves_point {
-                if current.base[depth] == point {
-                    depth += 1;
-                }
-                continue;
-            }
-            let mut cur_idx = if let Some(i) = current.base.iter().position(|&p| p == point) {
-                i
-            } else {
-                current.base.push(point);
-                current.levels.push(Arc::new(Level::new(n, point)));
-                current.stats.level_allocations += 1;
-                current.base.len() - 1
-            };
-            while cur_idx > depth {
-                current.swap_adjacent_base(cur_idx - 1, false)?;
-                cur_idx -= 1;
-            }
-            let level = &current.levels[depth];
-            let best_x = *level
-                .orbit
-                .iter()
-                .min_by_key(|&&x| rep_images[x as usize])
-                .expect("nonempty orbit");
-            if best_x != point {
-                level.transversal(best_x, &current.arena, &mut trans, &mut path);
-                for i in 0..n {
-                    let t_i = trans[i] as usize;
-                    next_rep[i] = rep_images[t_i];
-                    next_wit[i] = witness_images[t_i];
-                }
-                std::mem::swap(&mut rep_images, &mut next_rep);
-                std::mem::swap(&mut witness_images, &mut next_wit);
-            }
-            depth += 1;
-        }
-        let canonical = Permutation::new(rep_images)?;
+        let (canonical, witness) = group.right_coset_minimum(&representative)?;
+        Ok(Self::from_parts(group, representative, canonical, witness))
+    }
+
+    fn from_parts(
+        group: PermutationGroup,
+        representative: Permutation,
+        canonical: Permutation,
+        witness: Permutation,
+    ) -> Self {
         let canonical_inverse = canonical.inverse();
-        Ok(Self {
+        Self {
             group,
             representative,
             canonical,
             canonical_inverse,
-            witness: Permutation::new(witness_images)?,
-        })
+            witness,
+        }
     }
 
     pub fn degree(&self) -> usize {
@@ -3559,3 +3718,5 @@ mod local_rebase_tests {
         group.verify().unwrap();
     }
 }
+#[cfg(test)]
+mod coset_tests;

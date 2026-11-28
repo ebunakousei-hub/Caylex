@@ -150,12 +150,34 @@ impl Permutation {
         Ok(())
     }
 
+    /// `out <- self * rhs`, reusing `out`'s storage. A product of bijections
+    /// of `0..degree` is one, so `out` stays a valid permutation. All three
+    /// must have the same degree; on a degree error, `out` is unchanged.
+    pub fn compose_to(&self, rhs: &Self, out: &mut Self) -> Result<()> {
+        self.check_same_degree(rhs)?;
+        self.check_same_degree(out)?;
+        for (o, &x) in out.images.iter_mut().zip(self.images.iter()) {
+            *o = rhs.images[x as usize];
+        }
+        Ok(())
+    }
+
     pub fn inverse(&self) -> Self {
         let mut images = vec![0; self.degree()];
         for (point, &image) in self.images.iter().enumerate() {
             images[image as usize] = point as u32;
         }
         Self::from_valid_images(images)
+    }
+
+    /// `out <- self^-1`, reusing `out`'s storage. Every point is written
+    /// once, as `self` is a bijection. On a degree error, `out` is unchanged.
+    pub fn inverse_to(&self, out: &mut Self) -> Result<()> {
+        self.check_same_degree(out)?;
+        for (point, &image) in self.images.iter().enumerate() {
+            out.images[image as usize] = point as u32;
+        }
+        Ok(())
     }
 
     pub fn pow(&self, exponent: i64) -> Self {
