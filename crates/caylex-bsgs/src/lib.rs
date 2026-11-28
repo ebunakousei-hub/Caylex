@@ -512,18 +512,32 @@ impl Level {
         if point == self.base {
             return false;
         }
+        // A one-edge representative is already in the shared generator arena.
+        if self.parent[point as usize] == self.base {
+            return strip_images::<CHECK_IDENTITY>(
+                images,
+                arena.get(arena.inverse(self.edge_at(point))).images(),
+            );
+        }
+        if let Some(inverse) = self.inverse_row(point) {
+            return strip_images::<CHECK_IDENTITY>(images, inverse);
+        }
+        // Levels without rows (most of those of a chain under construction)
+        // skip the row lookups of the ancestors.
+        let cached = !self.cache.inverse.is_empty();
         loop {
-            let parent = self.parent[point as usize];
-            // A one-edge representative is already in the shared generator arena.
-            let edge_inverse = arena.get(arena.inverse(self.edge_at(point))).images();
-            if parent == self.base {
-                return strip_images::<CHECK_IDENTITY>(images, edge_inverse);
+            let id = self.edge_at(point);
+            point = self.parent[point as usize];
+            let inverse = arena.get(arena.inverse(id));
+            if point == self.base {
+                return strip_images::<CHECK_IDENTITY>(images, inverse.images());
             }
-            if let Some(inverse) = self.inverse_row(point) {
-                return strip_images::<CHECK_IDENTITY>(images, inverse);
+            multiply_images(images, inverse);
+            if cached {
+                if let Some(row) = self.inverse_row(point) {
+                    return strip_images::<CHECK_IDENTITY>(images, row);
+                }
             }
-            strip_images::<false>(images, edge_inverse);
-            point = parent;
         }
     }
     /// Tree depth of each orbit point, by orbit index (the base has depth
@@ -2335,6 +2349,20 @@ impl PermutationGroup {
             .map(|l| l.cache.bytes())
             .sum();
         for (&i, depth) in candidates.iter().zip(&depths) {
+            // Every point of depth at least 2 is selected and the compacted
+            // layout (which holds only such points) already has a row for
+            // each: nothing to rebuild. Most small chains end here.
+            let deep = depth.iter().filter(|&&d| d >= 2).count();
+            let level_deepest = depth.iter().copied().max().unwrap_or(0) as usize;
+            let cache = &self.levels[i].cache;
+            if level_deepest <= max_depth
+                && cache.forward.is_empty()
+                && !cache.inverse_rows.is_empty()
+                && cache.inverse.len() == deep * n
+            {
+                used += cache.bytes();
+                continue;
+            }
             let selected: Vec<usize> = (0..depth.len())
                 .filter(|&k| {
                     let d = depth[k] as usize;
