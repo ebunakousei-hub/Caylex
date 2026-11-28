@@ -33,10 +33,10 @@ impl PermutationGroup {
         level.transversal(point, &self.arena, &mut t, &mut path);
         let mut word = Vec::new();
         level.append_word(point, false, &self.arena, &mut word);
-        let mut t_inverse = vec![0u32; n];
-        for (x, &y) in t.iter().enumerate() {
-            t_inverse[y as usize] = x as u32;
-        }
+        // A product of generators, so a bijection; its conjugates need no
+        // validation (`Permutation::conjugate_by`). Validating each of them
+        // was an eighth of a deep `rebase` of `Sym(256)` (measured).
+        let t_permutation = Permutation::new(t.clone())?;
         let arena = Arc::make_mut(&mut self.arena);
         let t_expression = arena.word_expression(&word);
         let t_inverse_expression = arena.recipes.len();
@@ -48,17 +48,13 @@ impl PermutationGroup {
         // added, so the table never needs to grow. (A hash map here cost a
         // quarter of conjugating the tail of `Sym(256)`; measured.)
         let mut conjugate: Vec<u32> = vec![u32::MAX; arena.permutations.len()];
-        let mut images = vec![0u32; n];
         let mut map = |id: GeneratorId, arena: &mut GeneratorArena| -> Result<GeneratorId> {
             if conjugate[id.0] != u32::MAX {
                 return Ok(GeneratorId(conjugate[id.0] as usize));
             }
             // x^(t^-1 s t): apply t^-1, then s, then t.
-            let s = arena.get(id).images();
-            for (x, image) in images.iter_mut().enumerate() {
-                *image = t[s[t_inverse[x] as usize] as usize];
-            }
-            let (hash, existing) = arena.find_images(&images);
+            let images = arena.get(id).conjugate_by(&t_permutation)?;
+            let (hash, existing) = arena.find_images(images.images());
             let c = match existing {
                 Some(c) => c,
                 None => {
@@ -71,7 +67,7 @@ impl PermutationGroup {
                     arena
                         .recipes
                         .push(SlpInstruction::Compose(inner, t_expression));
-                    arena.insert_new(Permutation::new(images.clone())?, hash, outer)
+                    arena.insert_new(images, hash, outer)
                 }
             };
             conjugate[id.0] = edge_id(c);

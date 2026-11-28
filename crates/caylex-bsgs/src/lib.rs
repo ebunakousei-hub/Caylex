@@ -2743,42 +2743,51 @@ impl PermutationGroup {
             return Ok(Some(vec![]));
         }
         let mut images = p.images().to_vec();
-        let mut level_words: Vec<Vec<GeneratorId>> = Vec::with_capacity(self.levels.len());
+        // The tree word of each level (edge ids from the base down), all
+        // levels in one list; `ends[i]` closes level `i`'s word. The images
+        // are stripped by `Level::strip`, which uses cached rows, while the
+        // word is read off the tree: both are the same tree word.
+        let mut edges: Vec<GeneratorId> = Vec::new();
+        let mut ends: Vec<usize> = Vec::with_capacity(self.levels.len());
         for level in &self.levels {
             checkpoint()?;
             let point = images[level.base as usize];
             if !level.contains(point) {
                 return Ok(None);
             }
-            let mut path = Vec::new();
+            let start = edges.len();
             let mut cur = point;
             while cur != level.base {
-                checkpoint()?;
-                let id = level.edge_at(cur);
-                path.push(id);
-                multiply_images(&mut images, self.arena.get(self.arena.inverse(id)));
+                if (edges.len() - start) % 256 == 255 {
+                    checkpoint()?;
+                }
+                edges.push(level.edge_at(cur));
                 cur = level.parent[cur as usize];
             }
-            path.reverse();
-            level_words.push(path);
+            edges[start..].reverse();
+            ends.push(edges.len());
+            level.strip::<false>(&mut images, point, &self.arena);
         }
         checkpoint()?;
         if !is_identity(&images) {
             return Ok(None);
         }
+        // Signed 1-based index of each strong generator and its inverse
+        // (both orientations of an involution are the generator itself, as
+        // the first match was before).
+        let mut literal: MixMap<usize, isize> = MixMap::default();
+        for (idx, &s) in self.strong.iter().enumerate().rev() {
+            literal.insert(self.arena.inverse(s).0, -((idx as isize) + 1));
+        }
+        for (idx, &s) in self.strong.iter().enumerate().rev() {
+            literal.insert(s.0, (idx as isize) + 1);
+        }
         let mut word: Vec<isize> = Vec::new();
-        for path in level_words.into_iter().rev() {
+        for i in (0..self.levels.len()).rev() {
             checkpoint()?;
-            for id in path {
-                let lit = if let Some(idx) = self.strong.iter().position(|&s| s == id) {
-                    (idx as isize) + 1
-                } else if let Some(idx) = self
-                    .strong
-                    .iter()
-                    .position(|&s| self.arena.inverse(s) == id)
-                {
-                    -((idx as isize) + 1)
-                } else {
+            let start = if i == 0 { 0 } else { ends[i - 1] };
+            for &id in &edges[start..ends[i]] {
+                let Some(&lit) = literal.get(&id.0) else {
                     return Err(Error::Verification(
                         "Schreier tree edge missing from strong generating set".into(),
                     ));
@@ -2861,8 +2870,8 @@ impl PermutationGroup {
     /// has the least value `c_{d-1}[x]` over the orbit `x` of `l_d`. Taking
     /// `t ∈ G_{d-1}` with `l_d^t = x` leaves the coset `G_d t c_{d-1}`, as
     /// `h c_{d-1}` maps `l_d` there exactly when `h ∈ G_d t`. After the last
-    /// point `G_d = 1`, so `c` is the product, and `g` the product of the
-    /// `t`. The chain for `L` is computed once per group object
+    /// point `G_d = 1`, so `c` is the product, and `g = c * r^-1` the product
+    /// of the `t`. The chain for `L` is computed once per group object
     /// (`LexMemo`); each call then costs `O(n)` per point of `L` plus its
     /// orbit.
     pub fn right_coset_minimum(
@@ -2875,9 +2884,7 @@ impl PermutationGroup {
         let chain = &lex.group;
         let n = self.degree;
         let mut rep_images = representative.images().to_vec();
-        let mut witness_images: Vec<u32> = (0..n as u32).collect();
         let mut next_rep = vec![0u32; n];
-        let mut next_wit = vec![0u32; n];
         let mut trans = Vec::with_capacity(n);
         let mut path = Vec::new();
         for level in &chain.levels[..lex.depth] {
@@ -2896,21 +2903,18 @@ impl PermutationGroup {
             if let Some(inverse) = level.inverse_row(best_x) {
                 for (y, &i) in inverse.iter().enumerate() {
                     next_rep[i as usize] = rep_images[y];
-                    next_wit[i as usize] = witness_images[y];
                 }
             } else {
                 level.transversal(best_x, &chain.arena, &mut trans, &mut path);
-                for i in 0..n {
-                    let t_i = trans[i] as usize;
-                    next_rep[i] = rep_images[t_i];
-                    next_wit[i] = witness_images[t_i];
+                for (next, &t_i) in next_rep.iter_mut().zip(&trans) {
+                    *next = rep_images[t_i as usize];
                 }
             }
             std::mem::swap(&mut rep_images, &mut next_rep);
-            std::mem::swap(&mut witness_images, &mut next_wit);
         }
         let canonical = Permutation::new(rep_images)?;
-        let witness = Permutation::new(witness_images)?;
+        // The product of the `t` is the unique `g` with `g * r = c`.
+        let witness = canonical.compose(&representative.inverse())?;
         checkpoint()?;
         Ok((canonical, witness))
     }
