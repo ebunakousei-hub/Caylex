@@ -3022,14 +3022,21 @@ impl PermutationGroup {
             }
         }
         // Only the levels and their trees are read; the strong list and the
-        // other bookkeeping of `finish_storage` are not needed. The levels
-        // made by the base changes get rows (`settle_caches`): the chain is
-        // kept for further cosets (measured: a third of the instructions of
-        // a first coset of `M24`, a quarter of a later one of `Alt(101)`).
+        // other bookkeeping of `finish_storage` are not needed. Conjugated
+        // tails add many arena entries, which `compact_arena` drops; swaps
+        // add only their few residues. From degree `CONJUGATION_DEGREE` on,
+        // the levels made by the base changes get rows (`settle_caches`) for
+        // later cosets; below it a tree path costs little and the rows cost
+        // more than they save on the first coset (measured on `M24`: the
+        // first coset took 1.7 times the instructions, later ones 0.9).
         if chain.base != self.base {
-            chain.compact_arena()?;
-            checkpoint()?;
-            chain.settle_caches();
+            if chain.stats.conjugated_tails > self.stats.conjugated_tails {
+                chain.compact_arena()?;
+            }
+            if self.degree >= CONJUGATION_DEGREE {
+                checkpoint()?;
+                chain.settle_caches();
+            }
         }
         Ok(LexChain {
             group: chain,
