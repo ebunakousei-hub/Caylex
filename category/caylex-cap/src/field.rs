@@ -1077,22 +1077,32 @@ impl CyclotomicReduction {
     pub fn apply(&self, a: &CyclotomicNumber) -> Result<u32> {
         let f = self.field;
         let p = PrimeField::characteristic(f);
-        // `x mod p`, by a 64-bit division when `x` fits (the same residue).
-        let to_field = |x: i128| match i64::try_from(x) {
-            Ok(x) => x.rem_euclid(i64::from(p)) as u32,
-            Err(_) => x.rem_euclid(i128::from(p)) as u32,
-        };
-        let mut acc = 0u32;
-        if let Some((num, den)) = a.parts() {
-            for (&c, &r) in num.iter().zip(&self.powers) {
-                if c != 0 {
-                    acc = f.plus(&acc, &f.times(&to_field(c), &r)?)?;
-                }
+        // `x mod p`: without a division when `−p < x < p` (the usual small
+        // coefficients), else the remainder (the same residue).
+        let q = i128::from(p);
+        let to_field = |x: i128| {
+            if (0..q).contains(&x) {
+                x as u32
+            } else if (-q..0).contains(&x) {
+                (x + q) as u32
+            } else {
+                x.rem_euclid(q) as u32
             }
-            return f.divide(&acc, &to_field(den));
-        }
-        // Zero: `0 / 1`.
-        f.divide(&acc, &1)
+        };
+        let Some((num, den)) = a.parts() else {
+            // Zero: `0 / 1`.
+            return f.divide(&0, &1);
+        };
+        // `Σ (c_i mod p) r^i`, each term below `p² < 2^64`, summed exactly
+        // in `u128` (`φ(n) < 2^64` terms) and reduced once: the residue of
+        // the sum of the residues, as `F_p` adds and multiplies.
+        let sum: u128 = num
+            .iter()
+            .zip(&self.powers)
+            .map(|(&c, &r)| u128::from(to_field(c)) * u128::from(r))
+            .sum();
+        let acc = (sum % u128::from(p)) as u32;
+        f.divide(&acc, &to_field(den))
     }
 }
 
