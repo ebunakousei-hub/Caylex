@@ -787,12 +787,13 @@ fn the_connecting_morphism_does_not_depend_on_the_lift() {
                 };
                 derived::homology(c, &incoming, &outgoing).map(|h| (h, outgoing))
             };
-            for k in 1..length {
+            assert_eq!(pair.a_dims.len(), length);
+            for (k, &a_dim) in pair.a_dims.iter().enumerate().take(length).skip(1) {
                 let (hc, _) = around(&q, k).unwrap();
                 let (ha, a_out) = around(&a, k - 1).unwrap();
                 let iota = &hc.kernel.legs[0];
                 let u = c.lift(iota, &g.components()[k]).unwrap().unwrap();
-                let v = rng.matrix(fp.p, hc.kernel.vertex, pair.a_dims[k]);
+                let v = rng.matrix(fp.p, hc.kernel.vertex, a_dim);
                 let u = fp.add(&M::of(&u), &fp.mul(&v, &M::of(&f.components()[k])));
                 assert_eq!(fp.mul(&u, &M::of(&g.components()[k])), M::of(iota));
                 let ud = fp.mul(&u, &M::of(&b.differentials()[k - 1])).to(c);

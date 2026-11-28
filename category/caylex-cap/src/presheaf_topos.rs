@@ -62,7 +62,7 @@
 //! deterministic) without listing again. The lists are looked up by binary
 //! search in an order sorted once, instead of a hash map of the natural
 //! maps.
-use crate::category::{Category, FiniteHomSets};
+use crate::category::{Category, FiniteHomSets, same};
 use crate::copresheaves::{CSet, Copresheaves, NaturalMap};
 use crate::error::{Error, Result};
 use crate::limits::{ConeOf, HasDirectProducts};
@@ -73,10 +73,6 @@ use std::sync::{Arc, Mutex};
 
 /// How many exponentials a [`Copresheaves`] keeps.
 pub(crate) const CACHE_SIZE: usize = 8;
-
-fn same_set(a: &CSet, b: &CSet) -> bool {
-    Arc::ptr_eq(a, b) || a == b
-}
 
 /// What [`CartesianClosed::exponential`] computes for `B^A`, kept for the
 /// evaluation and the transposes.
@@ -131,7 +127,7 @@ impl ExponentialCache {
         let mut entries = self.0.lock().ok()?;
         let at = entries
             .iter()
-            .position(|e| same_set(&e.a, a) && same_set(&e.b, b))?;
+            .position(|e| same(&e.a, a) && same(&e.b, b))?;
         let entry = entries.remove(at);
         entries.push(Arc::clone(&entry));
         Some(entry)
@@ -380,7 +376,7 @@ impl CartesianClosed for Copresheaves {
 fn pairing(product: &ConeOf<Copresheaves>, x: &CSet, a: &CSet) -> Result<Vec<Vec<u32>>> {
     let not_a_product = Error::NotWellDefined("product cone");
     let (p, q) = (&product.legs[0], &product.legs[1]);
-    if !same_set(p.source(), &product.vertex) || !same_set(q.source(), &product.vertex) {
+    if !same(p.source(), &product.vertex) || !same(q.source(), &product.vertex) {
         return Err(not_a_product);
     }
     (0..x.sizes().len())

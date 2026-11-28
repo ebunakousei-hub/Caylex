@@ -122,6 +122,11 @@ pub trait RefinerSession: Send {
     fn prepare(&mut self, _rbase: &RBase) -> Result<u64> {
         Ok(0)
     }
+    /// Clears `allowed[v]` for candidates `v` that cannot be the image of
+    /// `next_left`. On entry `allowed[v]` is true exactly for the points of
+    /// the branching cell that no earlier session excluded (before this
+    /// release it was also true for every point off the cell); entries off
+    /// the cell are never read, so a session may skip the false ones.
     fn filter_candidates(&mut self, _ctx: &BranchContext<'_>, _allowed: &mut [bool]) -> Result<()> {
         Ok(())
     }
@@ -350,6 +355,7 @@ impl RefinementContext<'_> {
             }
         }
     }
+    #[inline(always)]
     pub fn emit(&mut self, event: TraceEvent) -> bool {
         self.tracer.emit(event)
     }
@@ -389,6 +395,21 @@ impl RefinementContext<'_> {
         let mut cell = 0;
         while cell < p.degree() {
             let next = p.next_cell(cell);
+            // Cells are consecutive runs of positions, so `next - cell` is
+            // the length. A singleton cannot split: `split_by_key_into`
+            // would leave `parts` empty, so only its uniform event remains.
+            if next - cell == 1 {
+                if trace_uniform {
+                    let (accepted, after) = self.tracer.emit_singleton_cells(p, keys, tag, cell);
+                    if !accepted {
+                        return false;
+                    }
+                    cell = after;
+                } else {
+                    cell = next;
+                }
+                continue;
+            }
             p.split_by_key_into(cell, keys, &mut self.scratch.parts);
             if !self.scratch.parts.is_empty() {
                 self.stats.refinement_splits += (self.scratch.parts.len() - 1) as u64;
@@ -737,7 +758,8 @@ impl<'a> Search<'a> {
             .map(|s| s.memory_bytes())
             .sum::<usize>()
             + self.reference_positions.capacity() * size_of::<usize>();
-        let partition_bytes = self.degree * 7 * size_of::<usize>();
+        let partition_bytes = self.degree * 7 * size_of::<usize>()
+            + self.partition.sort_buf.capacity() * size_of::<u64>();
         let scratch_bytes = self.scratch.counts.capacity() * size_of::<u32>()
             + self.scratch.queued.capacity() * size_of::<u64>()
             + self.scratch.parts.capacity() * size_of::<usize>()
@@ -940,6 +962,10 @@ impl<'a> Search<'a> {
         });
         self.tracer.set_symmetry();
         self.tracer.rollback(trace_start);
+        // Subgroup and transporter searches (the callers) set no other
+        // reference and no best trace: `leaf` sets the reference only while
+        // `rbase` is `None`, and the best only in canonical mode.
+        self.tracer.stop_recording();
         if self.config.dynamic_constraints {
             // RBase's public Vec remains compatible. Lend it the owned trace
             // only while sessions prepare; the tracer owns it during search.
@@ -1026,14 +1052,19 @@ impl<'a> Search<'a> {
             candidates: Vec::with_capacity(self.degree),
             orbits: None,
             sifter: PrefixTable::default(),
-            allowed: vec![true; self.degree],
+            allowed: vec![false; self.degree],
         });
         frame.candidates.clear();
         frame
             .candidates
             .extend_from_slice(self.partition.cell(cell));
         frame.candidates.sort_unstable();
-        frame.allowed.fill(true);
+        // Only the candidates (the branching cell) are marked: the search
+        // reads no other entry, and sessions need test no other point.
+        frame.allowed.fill(false);
+        for &v in &frame.candidates {
+            frame.allowed[v as usize] = true;
+        }
         if !self.canonical && self.config.dynamic_constraints {
             let rbase = self.rbase.as_ref().unwrap();
             let Some(&next_left) = rbase.points.get(depth) else {
@@ -1247,7 +1278,7 @@ impl<'a> Search<'a> {
         let reference = self.rbase.as_ref().unwrap();
         let order = self.partition.vertices();
         let symmetry_candidate = self.tracer.symmetry_possible()
-            && self.tracer.symmetry.as_ref().unwrap().len() == self.tracer.current.len()
+            && self.tracer.symmetry.as_ref().unwrap().len() == self.tracer.len()
             && reference.points.len() == self.prefix.len();
         let prefix_aligned = symmetry_candidate
             && reference

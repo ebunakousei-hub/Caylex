@@ -255,8 +255,13 @@ impl RefinerSession for GroupSession<'_> {
         if depth >= self.labels.len() || !sifter.set_images(prefix)? {
             return Ok(false);
         }
-        for (y, &x) in sifter.inverse_representative().iter().enumerate() {
-            self.right_labels[y] = self.labels[depth][x as usize];
+        let labels = &self.labels[depth];
+        for (label, &x) in self
+            .right_labels
+            .iter_mut()
+            .zip(sifter.inverse_representative())
+        {
+            *label = labels[x as usize];
         }
         Ok(ctx.split_by_labels_and_trace(p, &self.right_labels, 1))
     }
@@ -279,8 +284,11 @@ impl RefinerSession for GroupSession<'_> {
         }
         let depth = ctx.right_prefix.len();
         debug_assert_eq!(sifter.group().base()[depth], ctx.next_left);
+        // Only candidates are true on entry (see `filter_candidates`).
         for (v, keep) in allowed.iter_mut().enumerate() {
-            *keep &= sifter.allows_next(v as u32);
+            if *keep {
+                *keep = sifter.allows_next(v as u32);
+            }
         }
         Ok(())
     }
@@ -638,9 +646,13 @@ impl Refiner for NormalizerRefiner<'_> {
             refine_forward: vec![0; count],
             refine_inverse: vec![u32::MAX; count + 1],
             refine_log: Vec::with_capacity(count.min(1024)),
+            right_verified: vec![],
+            right_verified_left: vec![],
+            right_marks: vec![0],
             seen_cells: vec![false; degree],
             points_buf: Vec::with_capacity(degree),
             label_buf: vec![0; degree],
+            in_label_buf: vec![0; degree],
         })
     }
 }
@@ -671,7 +683,12 @@ fn normalizes(
 
 struct OrbitalRelation {
     degree: usize,
-    labels: Vec<usize>,
+    /// `labels[a * degree + b]` is the class of `(a, b)`. There are at most
+    /// `degree² <= 10^6` classes, so they fit in `u32`.
+    labels: Vec<u32>,
+    /// The transpose: `incoming[a * degree + b]` is the class of `(b, a)`,
+    /// so that the classes into a point are a contiguous row too.
+    incoming: Vec<u32>,
     class_sizes: Vec<u32>,
     classes: usize,
 }
@@ -715,7 +732,7 @@ impl OrbitalRelation {
         let mut ids = vec![usize::MAX; entries];
         let mut class_sizes = Vec::new();
         let mut classes = 0;
-        let labels = (0..entries)
+        let labels: Vec<u32> = (0..entries)
             .map(|i| {
                 let r = root(&mut parent, i);
                 if ids[r] == usize::MAX {
@@ -723,18 +740,25 @@ impl OrbitalRelation {
                     class_sizes.push(size[r] as u32);
                     classes += 1;
                 }
-                ids[r]
+                ids[r] as u32
             })
             .collect();
+        let mut incoming = vec![0; entries];
+        for a in 0..n {
+            for b in 0..n {
+                incoming[a * n + b] = labels[b * n + a];
+            }
+        }
         Some(Self {
             degree: n,
             labels,
+            incoming,
             class_sizes,
             classes,
         })
     }
     fn at(&self, a: u32, b: u32) -> usize {
-        self.labels[a as usize * self.degree + b as usize]
+        self.labels[a as usize * self.degree + b as usize] as usize
     }
     fn code(&self, class: usize, mapped_id: u32) -> u32 {
         if mapped_id > 0 {
@@ -746,6 +770,8 @@ impl OrbitalRelation {
 }
 #[derive(Default)]
 struct NormalizerLevel {
+    /// The left prefix this level was refined at.
+    prefix: Vec<u32>,
     cascade_cells: Vec<usize>,
     expected_pairs: Vec<(u32, u32)>,
 }
@@ -763,9 +789,18 @@ struct NormalizerSession<'a> {
     refine_forward: Vec<u32>,
     refine_inverse: Vec<u32>,
     refine_log: Vec<(usize, u32)>,
+    /// Right-side cache of the orbital-class matching of the prefix pairs
+    /// (see `refine`): `refine_forward`/`refine_inverse` hold, below
+    /// `right_marks[k]` of `refine_log`, exactly the assignments made by
+    /// verifying the pairs among the right points `right_verified[..k]`
+    /// against the left points `right_verified_left[..k]`.
+    right_verified: Vec<u32>,
+    right_verified_left: Vec<u32>,
+    right_marks: Vec<usize>,
     seen_cells: Vec<bool>,
     points_buf: Vec<u32>,
     label_buf: Vec<u32>,
+    in_label_buf: Vec<u32>,
 }
 impl NormalizerSession<'_> {
     fn record(&mut self, a: usize, b: usize) -> bool {
@@ -787,8 +822,17 @@ impl NormalizerSession<'_> {
             self.inverse[b] = usize::MAX;
         }
     }
+    /// Undoes every class assignment and empties the right-side cache.
     fn clear_refine(&mut self) {
-        while let Some((class, id)) = self.refine_log.pop() {
+        self.rollback_refine(0);
+        self.right_verified.clear();
+        self.right_verified_left.clear();
+        self.right_marks.truncate(1);
+    }
+    /// Undoes the class assignments logged from `mark` on.
+    fn rollback_refine(&mut self, mark: usize) {
+        while self.refine_log.len() > mark {
+            let (class, id) = self.refine_log.pop().unwrap();
             self.refine_forward[class] = 0;
             self.refine_inverse[id as usize] = u32::MAX;
         }
@@ -844,22 +888,23 @@ impl NormalizerSession<'_> {
         p: &mut Partition,
         ctx: &mut RefinementContext<'_>,
     ) -> bool {
+        // Both key vectors depend only on `u` and `refine_forward`, which
+        // the first split does not change, so they are built in one pass
+        // over the rows of `u` (out of `u` and, transposed, into `u`).
         let n = relation.degree;
-        for v in 0..n {
-            let v_u32 = v as u32;
-            let c_out = relation.at(u, v_u32);
-            let c_in = relation.at(v_u32, u);
+        let row = u as usize * n..(u as usize + 1) * n;
+        let out_row = &relation.labels[row.clone()];
+        let in_row = &relation.incoming[row];
+        for (v, (&c_out, &c_in)) in out_row.iter().zip(in_row).enumerate() {
+            let (c_out, c_in) = (c_out as usize, c_in as usize);
             let code_out = relation.code(c_out, self.refine_forward[c_out]);
             self.label_buf[v] = (code_out << 1) | u32::from(c_out == c_in);
+            self.in_label_buf[v] = relation.code(c_in, self.refine_forward[c_in]);
         }
         if !ctx.split_by_labels_and_trace(p, &self.label_buf, 2) {
             return false;
         }
-        for v in 0..n {
-            let c_in = relation.at(v as u32, u);
-            self.label_buf[v] = relation.code(c_in, self.refine_forward[c_in]);
-        }
-        ctx.split_by_labels_and_trace(p, &self.label_buf, 3)
+        ctx.split_by_labels_and_trace(p, &self.in_label_buf, 3)
     }
 }
 impl RefinerSession for NormalizerSession<'_> {
@@ -870,14 +915,19 @@ impl RefinerSession for NormalizerSession<'_> {
             + (self.refine_forward.capacity()
                 + self.refine_inverse.capacity()
                 + self.points_buf.capacity()
-                + self.label_buf.capacity())
+                + self.label_buf.capacity()
+                + self.in_label_buf.capacity())
                 * std::mem::size_of::<u32>()
             + self.refine_log.capacity() * std::mem::size_of::<(usize, u32)>()
+            + (self.right_verified.capacity() + self.right_verified_left.capacity())
+                * std::mem::size_of::<u32>()
+            + self.right_marks.capacity() * std::mem::size_of::<usize>()
             + self
                 .left_levels
                 .iter()
                 .map(|l| {
-                    l.cascade_cells.capacity() * std::mem::size_of::<usize>()
+                    l.prefix.capacity() * std::mem::size_of::<u32>()
+                        + l.cascade_cells.capacity() * std::mem::size_of::<usize>()
                         + l.expected_pairs.capacity() * std::mem::size_of::<(u32, u32)>()
                 })
                 .sum::<usize>()
@@ -896,11 +946,11 @@ impl RefinerSession for NormalizerSession<'_> {
         if depth == 0 {
             return Ok(true);
         }
-        self.clear_refine();
         self.points_buf.clear();
         self.points_buf.extend_from_slice(prefix);
 
         if side == Side::Left {
+            self.clear_refine();
             let mut next_id = 1u32;
             let mut expected_pairs = Vec::new();
             let mut cascade_cells = Vec::new();
@@ -957,6 +1007,7 @@ impl RefinerSession for NormalizerSession<'_> {
                     .resize_with(depth + 1, NormalizerLevel::default);
             }
             self.left_levels[depth] = NormalizerLevel {
+                prefix: prefix.to_vec(),
                 cascade_cells,
                 expected_pairs,
             };
@@ -967,8 +1018,31 @@ impl RefinerSession for NormalizerSession<'_> {
         let Some(cascade_len) = self.left_levels.get(depth).map(|l| l.cascade_cells.len()) else {
             return Ok(false);
         };
-        let mut cursor = 0;
-        for i in 0..depth {
+        // The pairs among the first `k` prefix points are verified against
+        // the first `k(k+1)` expected pairs, and those are a function of the
+        // first `k` left points alone: the left side numbers the classes in
+        // the order it meets them, over the pairs `(i, j <= i)` in order.
+        // Verifying is a deterministic sequence of assignments that each
+        // step only extends, so the state after the first `k` levels depends
+        // only on the right points and left points `..k`. It is kept between
+        // calls (`right_marks`), and a call resumes after the longest prefix
+        // on which both agree, with exactly the state it would have reached
+        // from scratch. A failure keeps the levels that passed.
+        let left_prefix = &self.left_levels[depth].prefix;
+        let common = self
+            .right_verified
+            .iter()
+            .zip(&self.right_verified_left)
+            .zip(prefix.iter().zip(left_prefix))
+            .take_while(|((a, b), (x, y))| a == x && b == y)
+            .count();
+        self.rollback_refine(self.right_marks[common]);
+        self.right_verified.truncate(common);
+        self.right_verified_left.truncate(common);
+        self.right_marks.truncate(common + 1);
+        // Entries before level `i`: `2 * (1 + 2 + ... + i) = i(i + 1)`.
+        let mut cursor = common * (common + 1);
+        for i in common..depth {
             let x = prefix[i];
             for &y in &prefix[..=i] {
                 let exp_ab = self.left_levels[depth].expected_pairs[cursor];
@@ -977,14 +1051,20 @@ impl RefinerSession for NormalizerSession<'_> {
                 if !self.verify_right_orbital(relation, x, y, exp_ab)
                     || !self.verify_right_orbital(relation, y, x, exp_ba)
                 {
-                    self.clear_refine();
+                    self.rollback_refine(self.right_marks[i]);
                     return Ok(false);
                 }
             }
+            self.right_verified.push(x);
+            self.right_verified_left
+                .push(self.left_levels[depth].prefix[i]);
+            self.right_marks.push(self.refine_log.len());
         }
+        // From here on, assignments are this call's own: undone on return.
+        let verified = self.right_marks[depth];
         for &u in prefix {
             if !self.split_from_point(relation, u, p, ctx) {
-                self.clear_refine();
+                self.rollback_refine(verified);
                 return Ok(false);
             }
         }
@@ -994,7 +1074,7 @@ impl RefinerSession for NormalizerSession<'_> {
                 || p.cell_of(p.vertices()[cell]) != cell
                 || p.cell(cell).len() != 1
             {
-                self.clear_refine();
+                self.rollback_refine(verified);
                 return Ok(false);
             }
             let u = p.cell(cell)[0];
@@ -1007,16 +1087,16 @@ impl RefinerSession for NormalizerSession<'_> {
                 if !self.verify_right_orbital(relation, prev, u, exp_ab)
                     || !self.verify_right_orbital(relation, u, prev, exp_ba)
                 {
-                    self.clear_refine();
+                    self.rollback_refine(verified);
                     return Ok(false);
                 }
             }
             if !self.split_from_point(relation, u, p, ctx) {
-                self.clear_refine();
+                self.rollback_refine(verified);
                 return Ok(false);
             }
         }
-        self.clear_refine();
+        self.rollback_refine(verified);
         Ok(true)
     }
     fn filter_candidates(&mut self, ctx: &BranchContext<'_>, allowed: &mut [bool]) -> Result<()> {

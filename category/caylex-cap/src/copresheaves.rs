@@ -48,7 +48,7 @@
 //! components are, once per object, because `FinSets` takes its maps by
 //! value. (Before, each of the `m` morphisms of `C` paid a universal
 //! morphism, and copies of its maps and of the diagram at its codomain.)
-use crate::category::{Category, FiniteHomSets};
+use crate::category::{Category, FiniteHomSets, same};
 use crate::error::{Error, Result};
 use crate::finsets::{FinMap, FinSets};
 use crate::limits::{
@@ -62,13 +62,6 @@ use std::sync::Arc;
 /// An object of [`Copresheaves`].
 pub type CSet = Arc<Copresheaf>;
 
-fn same_set(a: &CSet, b: &CSet) -> bool {
-    Arc::ptr_eq(a, b) || a == b
-}
-fn same_category(a: &Arc<ValidatedFinCat>, b: &Arc<ValidatedFinCat>) -> bool {
-    Arc::ptr_eq(a, b) || a == b
-}
-
 /// A natural transformation between `C`-sets, checked on construction.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NaturalMap {
@@ -81,7 +74,7 @@ pub struct NaturalMap {
 impl NaturalMap {
     /// Checks shapes, ranges and naturality (on a generating set).
     pub fn new(source: CSet, range: CSet, components: Vec<Vec<u32>>) -> Result<Self> {
-        if !same_category(source.category(), range.category()) {
+        if !same(source.category(), range.category()) {
             return Err(Error::CategoryMismatch);
         }
         if !source.is_natural(&range, &components) {
@@ -98,8 +91,7 @@ impl NaturalMap {
     /// exercise the proofs), release builds skip the pass.
     pub(crate) fn proven(source: CSet, range: CSet, components: Vec<Vec<u32>>) -> Self {
         debug_assert!(
-            same_category(source.category(), range.category())
-                && source.is_natural(&range, &components),
+            same(source.category(), range.category()) && source.is_natural(&range, &components),
             "a natural map by proof is not natural"
         );
         Self {
@@ -145,7 +137,7 @@ pub struct Copresheaves {
 /// of the exponentials and the cache do not change the category).
 impl PartialEq for Copresheaves {
     fn eq(&self, other: &Self) -> bool {
-        same_category(&self.category, &other.category)
+        same(&self.category, &other.category)
     }
 }
 
@@ -293,7 +285,7 @@ impl Copresheaves {
         self.category.object_count() as u32
     }
     pub(crate) fn check(&self, x: &CSet) -> Result<()> {
-        if same_category(x.category(), &self.category) {
+        if same(x.category(), &self.category) {
             Ok(())
         } else {
             Err(Error::CategoryMismatch)
@@ -476,9 +468,9 @@ impl Copresheaves {
         let limit = diagram.shape.is_limit();
         let fits = |(t, leg): (&NaturalMap, &NaturalMap)| {
             if limit {
-                same_set(&t.source, test) && same_set(&t.range, &leg.range)
+                same(&t.source, test) && same(&t.range, &leg.range)
             } else {
-                same_set(&t.range, test) && same_set(&t.source, &leg.source)
+                same(&t.range, test) && same(&t.source, &leg.source)
             }
         };
         if !tau.iter().zip(&cone.legs).all(fits) {
@@ -519,7 +511,7 @@ impl Category for Copresheaves {
         }
     }
     fn pre_compose(&self, f: &NaturalMap, g: &NaturalMap) -> Result<NaturalMap> {
-        if !same_set(&f.range, &g.source) {
+        if !same(&f.range, &g.source) {
             return Err(Error::NotComposable);
         }
         Ok(NaturalMap {
@@ -534,12 +526,10 @@ impl Category for Copresheaves {
         })
     }
     fn is_equal_for_morphisms(&self, f: &NaturalMap, g: &NaturalMap) -> bool {
-        same_set(&f.source, &g.source)
-            && same_set(&f.range, &g.range)
-            && f.components == g.components
+        same(&f.source, &g.source) && same(&f.range, &g.range) && f.components == g.components
     }
     fn is_well_defined_object(&self, a: &CSet) -> bool {
-        same_category(a.category(), &self.category)
+        same(a.category(), &self.category)
     }
     fn is_well_defined_morphism(&self, f: &NaturalMap) -> bool {
         self.is_well_defined_object(&f.source)
@@ -554,10 +544,9 @@ impl FiniteHomSets for Copresheaves {
     fn morphisms(&self, a: &CSet, b: &CSet, limit: usize) -> Result<Vec<NaturalMap>> {
         self.check(a)?;
         self.check(b)?;
-        let found = a.homomorphisms(b, limit).map_err(|e| match e {
-            caylex_fincat::Error::LimitExceeded { limit, .. } => Error::LimitExceeded { limit },
-            e => Error::FinCat(e),
-        })?;
+        let found = a
+            .homomorphisms(b, limit)
+            .map_err(Error::from_fincat_limit)?;
         Ok(found
             .into_iter()
             .map(|components| NaturalMap {
@@ -613,7 +602,7 @@ impl HasDirectProducts for Copresheaves {
         test: &CSet,
         tau: &[NaturalMap],
     ) -> Result<NaturalMap> {
-        if tau.iter().any(|t| !same_set(&t.source, test)) {
+        if tau.iter().any(|t| !same(&t.source, test)) {
             return Err(Error::NotACone);
         }
         let diagram = Pointwise::new(Shape::Product, &[], self.objects());
@@ -636,7 +625,7 @@ impl HasCoproducts for Copresheaves {
         test: &CSet,
         tau: &[NaturalMap],
     ) -> Result<NaturalMap> {
-        if tau.iter().any(|t| !same_set(&t.range, test)) {
+        if tau.iter().any(|t| !same(&t.range, test)) {
             return Err(Error::NotACone);
         }
         let diagram = Pointwise::new(Shape::Coproduct, &[], self.objects());
@@ -649,7 +638,7 @@ fn parallel(morphisms: &[NaturalMap]) -> Result<(CSet, CSet)> {
     let first = morphisms.first().ok_or(Error::NotParallel)?;
     if morphisms
         .iter()
-        .any(|f| !same_set(&f.source, &first.source) || !same_set(&f.range, &first.range))
+        .any(|f| !same(&f.source, &first.source) || !same(&f.range, &first.range))
     {
         return Err(Error::NotParallel);
     }
@@ -713,7 +702,7 @@ impl HasCoequalizers for Copresheaves {
 impl HasFiberProducts for Copresheaves {
     fn fiber_product(&self, diagram: &[NaturalMap]) -> Result<ConeOf<Self>> {
         let first = diagram.first().ok_or(Error::NotADiagram)?;
-        if diagram.iter().any(|f| !same_set(&f.range, &first.range)) {
+        if diagram.iter().any(|f| !same(&f.range, &first.range)) {
             return Err(Error::NotADiagram);
         }
         let ends: Vec<CSet> = diagram.iter().map(|f| Arc::clone(&f.source)).collect();
@@ -728,7 +717,7 @@ impl HasFiberProducts for Copresheaves {
         tau: &[NaturalMap],
     ) -> Result<NaturalMap> {
         let test = tau.first().map(|t| &t.source).ok_or(Error::NotACone)?;
-        if tau.iter().any(|t| !same_set(&t.source, test)) {
+        if tau.iter().any(|t| !same(&t.source, test)) {
             return Err(Error::NotACone);
         }
         let points = Pointwise::new(Shape::FiberProduct, diagram, self.objects());
@@ -743,7 +732,7 @@ impl HasFiberProducts for Copresheaves {
 impl HasPushouts for Copresheaves {
     fn pushout(&self, diagram: &[NaturalMap]) -> Result<ConeOf<Self>> {
         let first = diagram.first().ok_or(Error::NotADiagram)?;
-        if diagram.iter().any(|f| !same_set(&f.source, &first.source)) {
+        if diagram.iter().any(|f| !same(&f.source, &first.source)) {
             return Err(Error::NotADiagram);
         }
         let ends: Vec<CSet> = diagram.iter().map(|f| Arc::clone(&f.range)).collect();
@@ -758,7 +747,7 @@ impl HasPushouts for Copresheaves {
         tau: &[NaturalMap],
     ) -> Result<NaturalMap> {
         let test = tau.first().map(|t| &t.range).ok_or(Error::NotACone)?;
-        if tau.iter().any(|t| !same_set(&t.range, test)) {
+        if tau.iter().any(|t| !same(&t.range, test)) {
             return Err(Error::NotACone);
         }
         let points = Pointwise::new(Shape::Pushout, diagram, self.objects());

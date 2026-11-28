@@ -122,14 +122,16 @@ impl DeloopedGroup {
         Ok(Some(slp.evaluate_on(degree, images)?))
     }
 
-    /// Checks that `generator i ↦ images[i]` (permutations of `degree`
-    /// points) extends to a homomorphism, by `|⟨(g_i, x_i)⟩| = |G|`, and
-    /// returns the image group `⟨x_i⟩`.
-    fn homomorphism_image(
-        &self,
-        degree: usize,
-        images: &[Permutation],
-    ) -> Result<PermutationGroup> {
+    /// The graph `Γ = ⟨(g_i, x_i)⟩ ≤ Sym(n + degree)` of generator images
+    /// `x_i = images[i]` (permutations of `degree` points; see the module
+    /// documentation), its Schreier–Sims run started from the base of `G`,
+    /// which is a base of `Γ` exactly when the first projection `π: Γ → G`
+    /// is injective (as it is for a homomorphism). The point stabilizers of
+    /// `n + x` in `Γ`, projected onto the first `n` points, are the
+    /// stabilizers `Stab_G(x)` of an action. [`Error::WrongLength`] unless
+    /// there is one image per generator, [`Error::Engine`]
+    /// (`DegreeMismatch`) for an image of another degree.
+    pub fn action_graph(&self, degree: usize, images: &[Permutation]) -> Result<PermutationGroup> {
         if images.len() != self.generators.len() {
             return Err(Error::WrongLength {
                 what: "generator images",
@@ -150,10 +152,32 @@ impl DeloopedGroup {
             joined.extend(x.images().iter().map(|&y| y + n as u32));
             pairs.push(Permutation::new(joined)?);
         }
-        // Starting from the base of `G`, which is a base of `H` exactly when
-        // `π` is injective.
-        let graph = PermutationGroup::with_base(n + degree, pairs, self.group.base())?;
-        if graph.order() != self.group.order() {
+        Ok(PermutationGroup::with_base(
+            n + degree,
+            pairs,
+            self.group.base(),
+        )?)
+    }
+
+    /// Whether `generator i ↦ images[i]` (permutations of `degree` points)
+    /// extends to a homomorphism, by `|Γ| = |G|` for the graph
+    /// [`Self::action_graph`]: one Schreier–Sims run on `n + degree`
+    /// points, without the image group `⟨x_i⟩` that [`Self::action`] also
+    /// builds. The errors of [`Self::action_graph`].
+    pub fn extends_to_homomorphism(&self, degree: usize, images: &[Permutation]) -> Result<bool> {
+        Ok(self.action_graph(degree, images)?.order() == self.group.order())
+    }
+
+    /// Checks that `generator i ↦ images[i]` (permutations of `degree`
+    /// points) extends to a homomorphism ([`Self::extends_to_homomorphism`];
+    /// [`Error::NotAHomomorphism`] if not), and returns the image group
+    /// `⟨x_i⟩`.
+    fn homomorphism_image(
+        &self,
+        degree: usize,
+        images: &[Permutation],
+    ) -> Result<PermutationGroup> {
+        if !self.extends_to_homomorphism(degree, images)? {
             return Err(Error::NotAHomomorphism);
         }
         Ok(PermutationGroup::new(degree, images.to_vec())?)

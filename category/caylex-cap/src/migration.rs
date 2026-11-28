@@ -130,10 +130,9 @@ impl RightPushforward {
     /// `Π_F X` and the counit `ε_X`.
     fn kan(&self, x: &CSet) -> Result<Kan> {
         self.source.check(x)?;
-        let (pi, counit) = x.right_kan(&self.along, self.limit).map_err(|e| match e {
-            caylex_fincat::Error::LimitExceeded { limit, .. } => Error::LimitExceeded { limit },
-            e => Error::FinCat(e),
-        })?;
+        let (pi, counit) = x
+            .right_kan(&self.along, self.limit)
+            .map_err(Error::from_fincat_limit)?;
         Ok((Arc::new(pi), counit))
     }
     /// The pairs `(g: e → F c, c)` of the coordinates at `e`, in a fixed

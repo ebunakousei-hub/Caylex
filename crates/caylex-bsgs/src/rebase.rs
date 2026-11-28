@@ -33,28 +33,28 @@ impl PermutationGroup {
         level.transversal(point, &self.arena, &mut t, &mut path);
         let mut word = Vec::new();
         level.append_word(point, false, &self.arena, &mut word);
-        let mut t_inverse = vec![0u32; n];
-        for (x, &y) in t.iter().enumerate() {
-            t_inverse[y as usize] = x as u32;
-        }
+        // A product of generators, so a bijection; its conjugates need no
+        // validation (`Permutation::conjugate_by`). Validating each of them
+        // was an eighth of a deep `rebase` of `Sym(256)` (measured).
+        let t_permutation = Permutation::new(t.clone())?;
         let arena = Arc::make_mut(&mut self.arena);
         let t_expression = arena.word_expression(&word);
         let t_inverse_expression = arena.recipes.len();
         arena.recipes.push(SlpInstruction::Inverse(t_expression));
         // Conjugates of every generator and tree edge of the tail, both
         // orientations, computed once (deeper levels share generators).
-        let mut conjugate: HashMap<usize, GeneratorId> = HashMap::new();
-        let mut images = vec![0u32; n];
+        // Indexed by arena id: every id looked up (a tail generator or tree
+        // edge, or its inverse) is in the arena before the first conjugate is
+        // added, so the table never needs to grow. (A hash map here cost a
+        // quarter of conjugating the tail of `Sym(256)`; measured.)
+        let mut conjugate: Vec<u32> = vec![u32::MAX; arena.permutations.len()];
         let mut map = |id: GeneratorId, arena: &mut GeneratorArena| -> Result<GeneratorId> {
-            if let Some(&c) = conjugate.get(&id.0) {
-                return Ok(c);
+            if conjugate[id.0] != u32::MAX {
+                return Ok(GeneratorId(conjugate[id.0] as usize));
             }
             // x^(t^-1 s t): apply t^-1, then s, then t.
-            let s = arena.get(id).images();
-            for (x, image) in images.iter_mut().enumerate() {
-                *image = t[s[t_inverse[x] as usize] as usize];
-            }
-            let (hash, existing) = arena.find_images(&images);
+            let images = arena.get(id).conjugate_by(&t_permutation)?;
+            let (hash, existing) = arena.find_images(images.images());
             let c = match existing {
                 Some(c) => c,
                 None => {
@@ -67,11 +67,11 @@ impl PermutationGroup {
                     arena
                         .recipes
                         .push(SlpInstruction::Compose(inner, t_expression));
-                    arena.insert_new(Permutation::new(images.clone())?, hash, outer)
+                    arena.insert_new(images, hash, outer)
                 }
             };
-            conjugate.insert(id.0, c);
-            conjugate.insert(arena.inverse(id).0, arena.inverse(c));
+            conjugate[id.0] = edge_id(c);
+            conjugate[arena.inverse(id).0] = edge_id(arena.inverse(c));
             Ok(c)
         };
         // The new tail is built aside and installed only once every level is
@@ -113,14 +113,16 @@ impl PermutationGroup {
         // that read it before `finish_storage` rebuilds it (the pointwise
         // stabilizer keeps the strong generators fixing its points) would
         // otherwise see only the old tail.
-        let mut listed: std::collections::HashSet<usize> =
-            self.strong.iter().map(|id| id.0).collect();
+        let mut listed = vec![false; self.arena.permutations.len()];
+        for id in &self.strong {
+            listed[id.0] = true;
+        }
         for level in &self.levels[position..] {
             for &id in &level.generators {
                 // Either orientation already listed counts (an involution is
                 // its own inverse).
-                if !listed.contains(&id.0) && !listed.contains(&self.arena.inverse(id).0) {
-                    listed.insert(id.0);
+                if !listed[id.0] && !listed[self.arena.inverse(id).0] {
+                    listed[id.0] = true;
                     self.strong.push(id);
                 }
             }

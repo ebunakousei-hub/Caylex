@@ -695,7 +695,7 @@
 エージェントが持ち分の外で気づき、変更しなかったものである。`crates/` のエンジンへの提案は、分離の規則により `category/` の側からは変えない。
 
 - **`caylex-cap` の中。**
-  - `additive.rs`：`derived::homology` の検査なし版を公開すれば、`complexes` での三段の重複がなくなる。
+  - `additive.rs`：`derived::homology` の検査なし版を公開すれば、`complexes` での三段の重複がなくなる。（§11 で対応）
   - `matrices.rs`：小さな行列の積の確保と解放が、複体の圏の公理の検査の命令の約40%を占める（事実。callgrind）。
   - `check.rs`：`category_axioms` は合成のたびに `is_well_defined_morphism` を呼ぶ。複体の圏では、これが律速になる。
   - `error.rs`：`OutOfRange` の `index: usize` は、負の次数を表せない。
@@ -704,8 +704,180 @@
   - `morphisms`（`FinSets` と `GSets`）は、上限 `usize::MAX` で巨大な件数を求められると、`Vec::with_capacity` の確保に失敗しうる（推論）。
   - `FinSets` の積への普遍射などは、計算した錐の番号付けで読む。これは [`limits`](../caylex-cap/src/limits.rs) の規約（計算した錐を返してもらう）どおりで、誤りではない。`cartesian_lambda` だけが、§10.2 のとおり任意の積の錐を受ける。
 - **`caylex-fincat`。**
-  - `homomorphisms`（FamilySearch）は、どの分岐でもすべての値を試す。逆像の工夫を入れれば、`Copresheaves::morphisms` と冪の列挙が順序を保ったまま速くなるはずである（推論）。汎用の探索を fincat の側に置けば、`homsearch` との重複もなくなる。
-  - `DeloopedGroup::action` に、像の群を作らない検査があるとよい。
+  - `homomorphisms`（FamilySearch）は、どの分岐でもすべての値を試す。逆像の工夫を入れれば、`Copresheaves::morphisms` と冪の列挙が順序を保ったまま速くなるはずである（推論）。汎用の探索を fincat の側に置けば、`homsearch` との重複もなくなる。（§11 で対応）
+  - `DeloopedGroup::action` に、像の群を作らない検査があるとよい。（§11 で対応）
 - **`crates/`（エンジン）。**
   - `caylex-bsgs` の `RightCoset::new` は、呼び出しごとに群を2回複製する。複製、破棄、確保が、剰余類の鍵の計算の約半分を占める（事実。callgrind）。
 - **`finsets.rs`。** `fiber_product_positions` が、`G`-集合のファイバー積の約半分を占める（事実。callgrind）。
+
+## 11. 重複の除去（2026-11-28）
+
+依頼は「重複を直して」であった。対象は、§10.5 でエージェントが範囲外として残した重複と、第5回のモジュール（`gsets`、`homsearch`、`rewriting`、`presheaf_topos`、`migration`、`complexes`）の中のコピーである。基点は 8f408c8（§10 の取り込みの後）である。`crates/`（エンジン）は変えていない（分離の規則3）。
+
+以下、事実（テスト・測定で確かめたこと）、推論（証明）、推測を分けて書く。
+
+### 11.1 まとめたもの
+
+| 重複 | 前 | 後 |
+|---|---|---|
+| ホモロジーの三段（サイクル、境界、余核） | `derived::homology` の private な検査なし版と、`complexes` の release 版が同じ三段を書いていた | `derived::homology_of_complex` を `pub(crate)` にし、`complexes` はそれを呼ぶ |
+| 類の写像（サイクルへの持ち上げ、`H` への射影、境界に沿う余持ち上げ） | `complexes` の `induced`（`H(f)`）と `connecting_through`（連結射の後半）が同じ三手を書いていた | `on_classes` 一つにした。`connecting_through` は消した |
+| 作用の検査 `\|⟨(g_i, σ_i)⟩\| = \|G\|` | `DeloopedGroup::action` の `homomorphism_image`（像の群 `⟨σ_i⟩` の Schreier–Sims も走らせる）と、`gsets` の `graph_of`・`is_action`・`gset` の長さと次数の検査 | fincat に `DeloopedGroup::action_graph`（グラフの群）と `extends_to_homomorphism`（判定だけ）を加えた。`action` と `functor_to` は判定の後に像の群を作る。`gsets` は両方を呼ぶ |
+| 族の深さ優先探索 | fincat の `FamilySearch`（`Copresheaf::homomorphisms`・`limit`・`right_kan`）と、`homsearch` の `Search` | 一つの汎用の探索 `caylex_fincat::families`（`ArcMaps`、`Problem`、`Search`、`Prune`、`NoPruning`）。変数の順序と刈り込みは呼び手が渡す |
+| 逆像の数 `\|X(f)⁻¹(x)\|` | `homsearch` の `in_degrees`（`monic` の刈り込み）と、`rewriting` の `preimage_counts`（ぶら下がり条件） | `homsearch::PreimageCounts` 一つ |
+| union-find（類を最小の要素で番号づける） | `finsets` の `Partition` と、fincat の `Forest`（`colimit`・`left_kan`） | `caylex_fincat::partition::Partition` 一つ |
+| 消える要素の印 | `rewriting` の `gluing_conditions` と `pushout_complement` | `removed` 一つ |
+| `Arc::ptr_eq(a, b) \|\| a == b` | `copresheaves` に2つ、`presheaf_topos`、`complexes` | `category::same` 一つ |
+| fincat の `LimitExceeded` の読み替え | `copresheaves`、`migration` | `Error::from_fincat_limit` |
+| 点の範囲の検査、置換の表 | `gsets` の `stabilizer` と `orbit_map`、`coset_space` と `orbit_map` | `check_point`、`permutations` |
+
+**探索の分け方。** 二つの探索は、深さ優先、伝播、trail による取り消し、明示的なスタックが同じで、違いは三つだった。
+
+1. **変数の順序。** fincat は自然な順（最小の未割り当ての節点）、`homsearch` は弧の無向グラフの幅優先順である。順序は解の並びを決めるので、呼び手が渡すことにした。`Problem::breadth_first_order` は `homsearch` の旧版と同じ手順（各変数の出る弧、次に入る弧、どちらも与えた順）である。
+2. **候補。** `homsearch` だけが、割り当て済みの隣への弧の逆像に候補を限っていた。共通の探索に移したので、fincat の列挙もこれを使う。さらに、ループ `(u, u, i)` を持つ変数の候補を `maps[i]` の不動点に限る工夫を加えた（両方に効く）。
+3. **制約。** `monic`、`epic`、`initial`、`allowed` は `homsearch` の `Constraints`（`Prune` の実装）にした。fincat は `NoPruning` を渡す。
+
+逆像と不動点の表は、初めて要るときに写像ごとに作る（`OnceCell`）。極限の列挙のように一度も要らない探索では作らない。
+
+**行数（事実、`git diff` を数えた）。** `category/*/src` の差分は +931 行、−835 行である。コメントと空行を除くと +679 行、−717 行で、正味 38 行減った。増えた行の大半は共通の探索 `families.rs`（コード 308 行。証明つきの文書を含めると 445 行）である。消えた行は、fincat の `FamilySearch` と `Forest`（`copresheaf.rs` で −197）、`homsearch` の探索（−292）、`finsets` の `Partition`（−40）、`gsets`（−65）、`rewriting`（−44）、`complexes`（−31）などである。
+
+### 11.2 答えと順序が変わらないこと（推論）
+
+列挙の順序は lift などの「最初の解」を決め、`homomorphism` と `rewrite` は探索順の最初の解を返す（§3）。そこで次の三つを示す。同じ論証は `families.rs` の文書にもある。
+
+1. **割り当ての成否は、伝播の処理の順序によらない。** `assign(u, v)` が成り立つのは、`(u, v)` から出る弧に沿って強制される値の閉包が、互いに矛盾せず、割り当て済みの値と矛盾せず、両端の決まったすべての弧を満たし、制約に拒まれないときである。
+   - 強制された値は、失敗で止まらない限りすべて処理される。
+   - 失敗には三種類ある。同じ変数に違う値が強制されること、二つ目の端を割り当てたときに弧の検査に落ちること、制約に拒まれることである。どれも、処理の順序によらず出会う。
+   - ただし制約の拒否は単調でなければならない（割り当てを足しても、拒否は解けない）。ここの制約はそうである。`monic` の「値は各対象で一度」は、割り当てが増えるほど厳しくなる。`epic` の `未割り当て < 未使用の値` は、`未割り当て − 未使用` が割り当てのたびに増えないので、途中で成り立たなければ最後にも成り立たない。次数の条件、`allowed`、ぶら下がり条件は、変数と値だけで決まる。
+   - したがって、旧版の fincat が出る弧と入る弧を一つの表で混ぜて処理し、新版が入る弧を検査してから出る弧を積んでも、成否と成功後の状態は同じである。
+2. **候補を絞っても解は落ちない。** 分岐する変数 `u` には、割り当て済みの隣への入る弧はない。割り当て済みの変数は、出る弧の先をすべて強制済みだからである（ループは除く）。だから、残る弧の制約は次の二つである。
+   - 割り当て済みの `w` への出る弧 `(u, w, i)`：`maps[i][v] = value(w)` を要する。逆像の外の値は、割り当てた時点でその弧の検査に落ちる。
+   - ループ `(u, u, i)`：`u` に入る弧でもあるので、割り当てた時点で `maps[i][v] = v` が検査される。不動点の外の値はそこで落ちる。
+
+   どの表を選んでも、外した値は失敗する値だけである。表の中では値は昇順である。したがって、成功する値と、その順序は、すべての値を昇順に試す場合と同じである。
+3. **解の並び。** 以上より、探索は、与えた変数の順序で読んだ辞書式順の木をたどる。解は、その順序で読んだ値の辞書式の昇順に、一度ずつ出る。fincat は旧版と同じ自然な順を渡し、`homsearch` は旧版と同じ幅優先順を渡す。したがって、どちらの列挙も旧版と同じ解を同じ順に出す。`right_kan` は族が辞書式に並ぶことを二分探索に使っているが、この並びも保たれる。
+
+**作用の検査。** `extends_to_homomorphism` は、`homomorphism_image` の判定部分そのものである。長さ、像ごとの次数（同じ順で最初の不一致）、グラフの群の Schreier–Sims（`G` の基底から）、位数の比較の順に調べる。旧版の `gsets::gset` も、長さ、最初の次数の不一致、グラフの位数の順に調べていた。`Permutation::new(joined)` は、正しい置換を二つ並べたものなので失敗しない。したがって、返るエラーは同じである。
+
+### 11.3 振る舞いと API の変化
+
+**答え・順序・エラー。** 次の関数の答えとその順序、エラーは変わらない（§11.2 の推論と §11.5 の照合）。
+
+- fincat：`Copresheaf::homomorphisms`、`limit`、`right_kan`、`colimit`、`left_kan`。
+- `caylex-cap`：`Copresheaves::morphisms`、`homsearch` の全関数、`rewriting::matches`・`rewrite`、`GSets::gset`、`DeloopedGroup::action`・`functor_to`、ホモロジー、連結射、長完全列。
+
+**公開 API の追加（`caylex-fincat`）。** 削除と変更はない。
+
+- `families` モジュール：`ArcMaps`、`Problem`、`Search`、`Prune`、`NoPruning`。
+- `partition` モジュール：`Partition`。
+- `DeloopedGroup::action_graph` と `DeloopedGroup::extends_to_homomorphism`。
+
+**変わる箇所（どれも、通常の入力では起きない）。**
+
+- **`Copresheaf::colimit` と `left_kan`。** union-find の要素は `u32` になったので、要素の総数が `u32::MAX` を越えると panic する（`Partition::new` の assert）。旧版の `Forest` は `usize` で動いた。ただし類の番号は旧版でも `u32` で数えていたので、類が `2^32` 個を越えると旧版も誤った。そこまでの入力には、写像の表だけで 16 GB 以上が要る。
+- **union-find の併合の仕方。** fincat の側は、大きさによる併合から添字による併合になった。類とその番号は同じである。どちらも最小の要素で番号を振り、`left_kan` は根を最初に訪れた順で番号を振る。最悪の場合の計算量の上界は `O(m α(n))` から `O(m log_{1+m/n} n)` になる（`Partition` の文書。測定では `FinSets` で 1.6〜3.5 倍速かった）。
+- **debug ビルドの `GSets` の証明つき構成**（`proven`）。構成の誤りで像の数や次数が違うと、`UniversalPropertyFails` ではなく `FinCat(WrongLength)` などが返る。旧版は `zip` で切り詰めて Schreier–Sims に渡していた。これはバグでしか起きない。
+- **`ArcMaps` は `Sync` でない**（`OnceCell` を持つ）。新しい型なので、互換性の問題はない。
+
+release ビルドで検査を省く箇所は増やしていない。`complexes` が release で使う三段は、もともと [optimization-2026-11-27.md](optimization-2026-11-27.md) §2.2 に載っている構成である。その項に、共有する関数の名を書き足した。
+
+### 11.4 測定
+
+**条件（事実）。**
+
+- release ビルドで測った。旧版は 8f408c8 を `git archive` で展開し、別の target でビルドした。
+- 新しい `examples/duplicates_bench.rs` は、両方の版にある API だけを使う。旧版の木にも同じファイルを置いて測った。
+- 壁時計は、旧・新を交互に3回ずつ走らせた。1回の実行は各項目の3回の中央値で、表はその3回の中央値である。
+- 4コアの共有機で、負荷平均は 8.4〜9.3 だった（他のエージェントのビルドと同時）。この負荷では壁時計は揺れる。そこで判断には callgrind の命令数を使った。
+  - 項目だけを走らせた実行の命令数から、どの項目も走らせない実行（入力の構成だけ）の命令数を引いた。
+- 答え（件数・大きさ）は、すべての行で旧・新が一致した。
+
+**命令数（callgrind、百万命令）。**
+
+| 操作 | 旧 | 新 | 比 |
+|---|---:|---:|---:|
+| `homomorphisms`：道(3) → `G(60, 240)`（3237 個） | 83.22 | 7.38 | 11.3 |
+| `homomorphisms`：道(5) → `G(12, 36)` | 19.11 | 6.26 | 3.05 |
+| `homomorphisms`：`G(6, 8)` → `G(8, 30)` | 284.77 | 75.41 | 3.78 |
+| `Copresheaves::morphisms`：同上 | 285.31 | 75.96 | 3.76 |
+| `Copresheaves::morphisms`：`Z/12`-集合 25 → 38（2888 個） | 11.47 | 6.12 | 1.87 |
+| `limit`：辺 20000 のグラフのループ | 8.31 | 8.43 | 0.99 |
+| `right_kan`：30点の集合の `Π_V` | 1.23 | 1.26 | 0.98 |
+| `colimit`：`G(400000, 300000)` の成分 | 69.76 | 36.99 | 1.89 |
+| `left_kan`：同じグラフの `Σ_!` | 84.62 | 74.69 | 1.13 |
+| `GSets::gset`：`S_7` の 840 個の剰余類 | 3.006 | 2.999 | 1.00 |
+| `DeloopedGroup::action`：同上 | 43.00 | 42.99 | 1.00 |
+| `homsearch`：道(3) → `G(200, 800)` | 33.17 | 32.80 | 1.01 |
+| `homsearch`：同、`monic` | 42.07 | 42.58 | 0.99 |
+| `homsearch`：三角形 → `G(200, 800)`、`monic` | 6.98 | 7.70 | 0.91 |
+| `homsearch`：`C_12` → `K_3`、制約なし / `epic` | 35.24 / 39.61 | 36.26 / 40.48 | 0.97 / 0.98 |
+| `is_homomorphic`：`C_5` → 二部グラフ | 180.5 | 185.2 | 0.97 |
+| `matches`：辺 / 2-道の削除 | 2.70 / 10.91 | 2.67 / 10.99 | 1.01 / 0.99 |
+| 閉モノイダル公理（反射グラフ3つ） | 28.20 | 27.98 | 1.01 |
+| 冪：`Z/4`-集合 | 3.84 | 3.97 | 0.97 |
+
+**壁時計（参考。負荷平均 8.4〜9.3）。**
+
+- `duplicates_bench` では次のとおりだった。
+  - 道(3) → `G(60, 240)`：4.90 ms → 0.63 ms。
+  - `G(6, 8)` → `G(8, 30)`：19.1 ms → 5.5 ms。
+  - `Z/12`：0.82 ms → 0.43 ms。
+  - `colimit`：34.7 ms → 13.5 ms。
+  - `left_kan`：39.3 ms → 22.3 ms。
+- `catlab_bench` の各行は 0.87〜1.17 倍に散った。命令数の等しい `DeloopedGroup::action` も 0.69 倍に出た。負荷による揺れと推測する。
+- 先に負荷平均 3.2〜7.5 で測った `gsets_bench` と `complexes_bench` は、変えていない算法の行を含め、0.67〜1.28 倍に散った。
+
+**理由（推論）。**
+
+- **fincat の列挙。** 旧版は分岐のたびに値域のすべての値を試した。新版は、割り当て済みの隣への弧の逆像（道やグラフでは、辺の始点が決まると、その点を始点とする辺だけ）と、ループの不動点（`Z/n`-集合の固定点）だけを試す。
+- **`colimit`。** `Partition` は、番号づけを根の書き換え一回で済ませる。
+- **`homsearch`。** 汎用の探索に移したので、0.9〜1.03 倍になった。残る差は、制約を `Prune` の呼び出しに分けたことによると推測する。`admits` と `assigned` がそれぞれ対象を引き直し、次数を対象ごとの表から読む。
+  - いちばん大きいのは三角形の `monic`（+0.7 百万命令、壁時計で約 0.45 ms の項目）である。
+  - 測定の途中で、`ArcMaps` の写像を `Search` に写す、`admits` が制約のないときに何も引かない、`fits` を inline にする、の三つを直した。これで +3〜21% が上の値まで縮んだ（事実。callgrind）。
+- **`limit` と `right_kan`。** 逆像の表は作らないが、0.98〜0.99 倍である。弧の表を二つ（出る・入る）作る費用と推測する。
+
+### 11.5 検証
+
+**照合テスト（事実）。** 新しい `tests/duplicates_audit.rs` に5件を置いた。旧版（8f408c8）の算法を公開 API の上に写し、要素ごと、順序まで、エラーごとに比べる。
+
+- `homomorphisms_agree_with_8f408c8`：7つの圏（グラフ、反射グラフ、`B(Z/3)`、`B(Z/4)`、`T_2`、鎖、離散圏）の、ランダムな C-集合の対 343 組。
+  - `Copresheaf::homomorphisms` と `Copresheaves::morphisms` が旧版の `FamilySearch` と同じ並びを返す。
+  - 件数ちょうどの上限で成功し、1少ない上限で `LimitExceeded` を返す。
+- `homomorphisms_of_larger_graphs_agree_with_8f408c8`：ランダムなグラフ 40 組。
+  - 小さな標本では、幅優先順と自然な順で並びが変わらないことが多かった。そこで、並びの違いが出る大きさを選んだ。
+  - fincat の列挙に幅優先順を渡す変異を入れると、この試験は落ちる。上の試験は落ちなかった（事実。変異を入れて確かめ、戻した）。
+- `limits_agree_with_8f408c8`：極限が旧版と同じで、辞書式に並ぶ。上限のエラーも同じである。
+- `right_kan_extensions_agree_with_8f408c8`：5つの関手（`V`、`!`、忘却、`Z/4 → Z/2`、鎖の端）に沿った 40 個の `Π_F`。集合、すべての射の写像、余単位が旧版と同じである。
+- `action_check_agrees_with_8f408c8_and_action`：5つの群で、作用、ランダムな像、数や次数の誤った像を与えた。
+  - `extends_to_homomorphism` が旧版のグラフの判定と一致する。
+  - `GSets::gset` の成否とエラーが `DeloopedGroup::action` と一致する（`Error::FinCat(e)` と `e`）。
+
+**既存のテストによる照合（事実）。** 次の二つは書き換えていない。
+
+- `catlab_audit.rs`：`homsearch`（全制約）と `matches` を fa69d4b の算法と順序まで比べる。
+- `complexes_audit.rs`：ホモロジー、`H(f)`、連結射、長完全列を fa69d4b の算法と比べる。
+
+**全体（事実）。** 次がすべて通った。
+
+- `cargo fmt --all -- --check`。
+- `cargo clippy --workspace --all-targets -- -D warnings`。
+- `RUSTDOCFLAGS="-D warnings" cargo doc -p caylex-cap -p caylex-fincat --no-deps`。
+- `cargo test --workspace --locked`：94 バイナリ。debug で 649 件（無視2件）、release で 651 件である。§8 の 644 件・646 件に、新しい5件が加わった。
+- fincat だけのコミット（162c73f）でも、`caylex-cap`（8f408c8 のまま）がテストまで含めて `cargo check` を通る。
+
+### 11.6 見つけた誤り
+
+なかった。照合で不一致は出ず、読んだ範囲でも誤答は見つからなかった。
+
+### 11.7 残した重複とその理由
+
+- **二つの入口**（`FiniteHomSets::morphisms` と `homsearch::homomorphisms`）。探索は一つになったが、変数の順序が違う（自然な順と幅優先順）。どちらの順序も、最初の解を返す関数の答えを決めるので、一つにすると答えが変わる。
+- **探索結果の再検査**（`homsearch` の `satisfies` と `NaturalMap::new`）。制約や自然性の計算と重なるが、検算として意図して残した（§10.1 の判断と同じ）。
+- **`GSets` の普遍射の実装。** どれも「`FinSets` で計算し、`wrap` で同変性を検査する」形だが、引数と錐が実装ごとに違う。マクロにまとめると読みにくくなるので残した。
+- **`migration` の単位・余単位の4つの型。** 定型の部分は同じだが、関手の合成の型が違う。
+- **`complexes` の核と余核。** 互いに双対で、向きが違う。
+- **`presheaf_topos::pairing` と `FinSets::cartesian_lambda` の脚の読み取り。** 似ているが、`FinSets` には計算した錐の速い経路があり、データの形も違う。
+- **`gsets` の `orbits_of` と `orbit_map` の幅優先探索。** 前者は軌道を、後者は剰余類の表を作るので、出力が違う。
+- **`presheaf_topos::component_starts` と fincat の `offsets`。** 4行で、fincat の側は private である。
+- **`homsearch` の三角形の `monic` の +10%**（§11.4）。対象の位置を `Prune` に渡せば縮むと推測するが、trait を広げるほどではないと判断した。
+- **範囲外。** `caylex-fpcat` の union-find（第5回のモジュールでない）と、`crates/` の重複（分離の規則で変えない）。

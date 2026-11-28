@@ -12,9 +12,11 @@
 //! **Families.** Limits, `Π_F` and the natural transformations `X ⇒ Y` are
 //! all sets of compatible families: one value `v_n ∈ 0..size_n` per node of
 //! a finite graph whose arcs carry maps, with `map(v_from) = v_to` on every
-//! arc. They are enumerated by depth-first search, each assignment forcing
-//! the values along its outgoing arcs and checking every arc whose ends are
-//! both assigned. A natural transformation `X ⇒ Y` is such a family over
+//! arc. They are enumerated by the depth-first search of [`crate::families`]
+//! in the natural order of the nodes (each assignment forcing the values
+//! along its outgoing arcs and checking every arc whose ends are both
+//! assigned, the values of a node tried among the preimages of an assigned
+//! neighbour), so in increasing lexicographic order. A natural transformation `X ⇒ Y` is such a family over
 //! the elements `(c, x)` of `X` (values in `Y(c)`, arcs `(c, x) → (c',
 //! X(f) x)` with map `Y(f)` for generators `f`): it is the limit of `Y`
 //! over the category of elements of `X`.
@@ -36,7 +38,9 @@
 //! counting natural transformations.
 use crate::category::ValidatedFinCat;
 use crate::error::{Error, Result};
+use crate::families::{ArcMaps, NoPruning, Problem, Search};
 use crate::functor::{FinFunctor, Word, same};
+use crate::partition::Partition;
 use std::sync::Arc;
 
 /// A functor `C → FinSet`: a finite set `0..sizes[c]` per object and a map
@@ -252,18 +256,19 @@ impl Copresheaf {
     }
 
     /// The colimit: `⊔ X(c)` modulo `x ~ X(s)(x)` for generators `s`
-    /// (union-find; classes numbered by first element).
+    /// (union-find, [`crate::partition`]; classes numbered by least
+    /// element).
     pub fn colimit(&self) -> Colimit {
         let c = &*self.category;
         let offsets = offsets(&self.sizes);
-        let mut forest = Forest::new(*offsets.last().unwrap());
+        let mut partition = Partition::new(*offsets.last().unwrap());
         for &s in c.generating_set() {
             let (a, b) = (c.dom(s) as usize, c.cod(s) as usize);
             for (x, &y) in self.maps[s as usize].iter().enumerate() {
-                forest.union(offsets[a] + x, offsets[b] + y as usize);
+                partition.union((offsets[a] + x) as u32, (offsets[b] + y as usize) as u32);
             }
         }
-        let (size, class) = forest.classes();
+        let (class, size) = partition.classes();
         let legs = (0..c.object_count())
             .map(|a| (0..self.sizes[a]).map(|x| class[offsets[a] + x]).collect())
             .collect();
@@ -275,16 +280,25 @@ impl Copresheaf {
     /// `limit` (a limit can have up to `Π_c |X(c)|` elements).
     pub fn limit(&self, limit: usize) -> Result<Vec<Vec<u32>>> {
         let c = &*self.category;
-        let arcs: Vec<Arc3> = c
+        let maps = self.generator_maps();
+        let arcs = c
             .generating_set()
             .iter()
-            .map(|&s| Arc3 {
-                from: c.dom(s) as usize,
-                to: c.cod(s) as usize,
-                map: s as usize,
-            })
-            .collect();
-        families(&self.sizes, &arcs, &self.maps, limit)
+            .enumerate()
+            .map(|(i, &s)| (c.dom(s) as usize, c.cod(s) as usize, i as u32));
+        families(&Problem::new(self.sizes.clone(), &maps, arcs), limit)
+    }
+
+    /// The maps `X(s)` of the generators `s`, in the order of the
+    /// generating set, for [`crate::families`].
+    fn generator_maps(&self) -> ArcMaps<'_> {
+        let c = &*self.category;
+        ArcMaps::new(c.generating_set().iter().map(|&s| {
+            (
+                self.maps[s as usize].as_slice(),
+                self.sizes[c.cod(s) as usize],
+            )
+        }))
     }
 
     /// Whether `components[c]: X(c) → Y(c)` form a natural transformation
@@ -321,20 +335,19 @@ impl Copresheaf {
         let nodes: Vec<usize> = (0..c.object_count())
             .flat_map(|a| std::iter::repeat_n(other.sizes[a], self.sizes[a]))
             .collect();
-        let mut arcs = Vec::new();
-        for &s in c.generating_set() {
-            let (a, b) = (c.dom(s) as usize, c.cod(s) as usize);
-            for (x, &y) in self.maps[s as usize].iter().enumerate() {
-                arcs.push(Arc3 {
-                    from: offsets[a] + x,
-                    to: offsets[b] + y as usize,
-                    map: s as usize,
-                });
-            }
-        }
+        // The arcs in the order of the generators, then of the elements.
+        let arcs = c.generating_set().iter().enumerate().flat_map(|(i, &s)| {
+            let (from, to) = (offsets[c.dom(s) as usize], offsets[c.cod(s) as usize]);
+            self.maps[s as usize]
+                .iter()
+                .enumerate()
+                .map(move |(x, &y)| (from + x, to + y as usize, i as u32))
+        });
+        let maps = other.generator_maps();
+        let problem = Problem::new(nodes, &maps, arcs);
         let mut out = Vec::new();
         let mut overflow = false;
-        for_each_family(&nodes, &arcs, &other.maps, &mut |values| {
+        Search::in_natural_order(&problem, NoPruning).run(|values| {
             if out.len() == limit {
                 overflow = true;
                 return false;
@@ -446,14 +459,14 @@ impl Copresheaf {
         }
         base.push(total);
         let block = |a: u32, g: u32| base[a as usize] + d.slot(g) * self.size(a);
-        let mut forest = Forest::new(total);
+        let mut partition = Partition::new(total);
         for &s in c.generating_set() {
             let (a, b) = (c.dom(s), c.cod(s));
             let (fs, map) = (along.morphism(s), &self.maps[s as usize]);
             for &g in d.leaving(along.object(b)) {
                 let (from, to) = (block(a, d.compose(fs, g)), block(b, g));
                 for (x, &y) in map.iter().enumerate() {
-                    forest.union(from + x, to + y as usize);
+                    partition.union((from + x) as u32, (to + y as usize) as u32);
                 }
             }
         }
@@ -465,7 +478,7 @@ impl Copresheaf {
             for &g in d.leaving(along.object(a)) {
                 let start = block(a, g);
                 for x in 0..self.size(a) as u32 {
-                    let root = forest.find(start + x as usize);
+                    let root = partition.find((start + x as usize) as u32) as usize;
                     if number[root] == u32::MAX {
                         let e = d.cod(g) as usize;
                         number[root] = sizes[e] as u32;
@@ -475,7 +488,7 @@ impl Copresheaf {
                 }
             }
         }
-        let mut class = |t: usize| number[forest.find(t)];
+        let mut class = |t: usize| number[partition.find(t as u32) as usize];
         let maps = (0..d.morphism_count() as u32)
             .map(|h| {
                 representative[d.dom(h) as usize]
@@ -528,6 +541,12 @@ impl Copresheaf {
         let commas: Vec<Comma> = (0..d.object_count() as u32)
             .map(|e| Comma::new(d, e, &over, &rank))
             .collect();
+        // The position of each generator in the generating set.
+        let mut slot = vec![u32::MAX; c.morphism_count()];
+        for (i, &s) in c.generating_set().iter().enumerate() {
+            slot[s as usize] = i as u32;
+        }
+        let maps = self.generator_maps();
         let mut families_of: Vec<Vec<Vec<u32>>> = Vec::with_capacity(d.object_count());
         for (e, comma) in commas.iter().enumerate() {
             let sizes: Vec<usize> = comma.nodes.iter().map(|&(a, _)| self.size(a)).collect();
@@ -535,14 +554,15 @@ impl Copresheaf {
             for (from, &(a, g)) in comma.nodes.iter().enumerate() {
                 for &s in c.generators_leaving(a) {
                     let g_next = d.compose(g, along.morphism(s));
-                    arcs.push(Arc3 {
+                    arcs.push((
                         from,
-                        to: comma.node(d, c.cod(s), g_next, &rank),
-                        map: s as usize,
-                    });
+                        comma.node(d, c.cod(s), g_next, &rank),
+                        slot[s as usize],
+                    ));
                 }
             }
-            let families = families(&sizes, &arcs, &self.maps, limit)?;
+            let problem = Problem::new(sizes, &maps, arcs.iter().copied());
+            let families = families(&problem, limit)?;
             debug_assert!(
                 families.windows(2).all(|w| w[0] < w[1]),
                 "families of {e} sorted"
@@ -635,77 +655,13 @@ fn offsets(sizes: &[usize]) -> Vec<usize> {
     out
 }
 
-/// Union-find with path halving and union by size. Classes are numbered
-/// by their first element ([`Forest::classes`]), so the numbering does not
-/// depend on which root survives.
-struct Forest {
-    parent: Vec<usize>,
-    size: Vec<usize>,
-}
-impl Forest {
-    fn new(n: usize) -> Self {
-        Self {
-            parent: (0..n).collect(),
-            size: vec![1; n],
-        }
-    }
-    fn find(&mut self, mut x: usize) -> usize {
-        while self.parent[x] != x {
-            self.parent[x] = self.parent[self.parent[x]];
-            x = self.parent[x];
-        }
-        x
-    }
-    fn union(&mut self, a: usize, b: usize) {
-        let (a, b) = (self.find(a), self.find(b));
-        if a != b {
-            let (big, small) = if self.size[a] >= self.size[b] {
-                (a, b)
-            } else {
-                (b, a)
-            };
-            self.parent[small] = big;
-            self.size[big] += self.size[small];
-        }
-    }
-    /// The number of classes and the class of each element, numbered by
-    /// first element.
-    fn classes(&mut self) -> (usize, Vec<u32>) {
-        let n = self.parent.len();
-        let mut number = vec![u32::MAX; n];
-        let mut count = 0;
-        let mut class = Vec::with_capacity(n);
-        for x in 0..n {
-            let r = self.find(x);
-            if number[r] == u32::MAX {
-                number[r] = count;
-                count += 1;
-            }
-            class.push(number[r]);
-        }
-        (count as usize, class)
-    }
-}
-
-/// An arc of a family problem: `maps[map][v_from] = v_to`.
-struct Arc3 {
-    from: usize,
-    to: usize,
-    map: usize,
-}
-
-/// Every compatible family (see the module documentation), in the order
-/// the search finds them (increasing lexicographic order); at most `limit`
-/// of them, else [`Error::LimitExceeded`].
-fn families(
-    sizes: &[usize],
-    arcs: &[Arc3],
-    maps: &[Vec<u32>],
-    limit: usize,
-) -> Result<Vec<Vec<u32>>> {
+/// Every compatible family of the problem (see the module documentation),
+/// in the order the search finds them (increasing lexicographic order); at
+/// most `limit` of them, else [`Error::LimitExceeded`].
+fn families(problem: &Problem<'_>, limit: usize) -> Result<Vec<Vec<u32>>> {
     let mut out = Vec::new();
     let mut overflow = false;
-    for_each_family(sizes, arcs, maps, &mut |values| {
+    Search::in_natural_order(problem, NoPruning).run(|values| {
         if out.len() == limit {
             overflow = true;
             return false;
@@ -720,125 +676,4 @@ fn families(
         });
     }
     Ok(out)
-}
-
-/// Calls `visit` on every compatible family until it returns `false`.
-fn for_each_family(
-    sizes: &[usize],
-    arcs: &[Arc3],
-    maps: &[Vec<u32>],
-    visit: &mut dyn FnMut(&[u32]) -> bool,
-) {
-    let n = sizes.len();
-    let mut incident: Vec<Vec<usize>> = vec![Vec::new(); n];
-    for (i, arc) in arcs.iter().enumerate() {
-        incident[arc.from].push(i);
-        if arc.to != arc.from {
-            incident[arc.to].push(i);
-        }
-    }
-    let mut search = FamilySearch {
-        sizes,
-        arcs,
-        maps,
-        incident,
-        value: vec![u32::MAX; n],
-        trail: Vec::new(),
-        queue: Vec::new(),
-    };
-    search.run(visit);
-}
-
-struct FamilySearch<'a> {
-    sizes: &'a [usize],
-    arcs: &'a [Arc3],
-    maps: &'a [Vec<u32>],
-    incident: Vec<Vec<usize>>,
-    value: Vec<u32>,
-    /// Nodes assigned, in order, for undoing.
-    trail: Vec<usize>,
-    /// Scratch queue of [`Self::assign`].
-    queue: Vec<(usize, u32)>,
-}
-impl FamilySearch<'_> {
-    /// Assigns `v` to `node` and propagates along arcs; `false` on a
-    /// conflict (the trail records what to undo either way).
-    fn assign(&mut self, node: usize, v: u32) -> bool {
-        self.queue.clear();
-        self.queue.push((node, v));
-        while let Some((u, v)) = self.queue.pop() {
-            match self.value[u] {
-                x if x == v => continue,
-                u32::MAX => {
-                    self.value[u] = v;
-                    self.trail.push(u);
-                }
-                _ => return false,
-            }
-            for &k in &self.incident[u] {
-                let arc = &self.arcs[k];
-                let map = &self.maps[arc.map];
-                if arc.from == u {
-                    let forced = map[v as usize];
-                    if arc.to == u {
-                        if forced != v {
-                            return false;
-                        }
-                    } else {
-                        self.queue.push((arc.to, forced));
-                    }
-                } else if self.value[arc.from] != u32::MAX
-                    && map[self.value[arc.from] as usize] != v
-                {
-                    return false;
-                }
-            }
-        }
-        true
-    }
-    fn undo(&mut self, mark: usize) {
-        while self.trail.len() > mark {
-            let u = self.trail.pop().unwrap();
-            self.value[u] = u32::MAX;
-        }
-    }
-    /// Depth-first search with an explicit stack (no recursion, so the depth
-    /// is not limited by the thread's stack). Each frame is a branching
-    /// node, the next value to try and the trail length before it was
-    /// assigned. The node branched on is the least unassigned one, and
-    /// values are tried in increasing order.
-    fn run(&mut self, visit: &mut dyn FnMut(&[u32]) -> bool) {
-        let n = self.sizes.len();
-        let mut stack: Vec<(usize, u32, usize)> = Vec::new();
-        let mut start = 0;
-        loop {
-            // Every node below `start` is assigned.
-            match (start..n).find(|&u| self.value[u] == u32::MAX) {
-                None => {
-                    if !visit(&self.value) {
-                        return;
-                    }
-                }
-                Some(node) => stack.push((node, 0, self.trail.len())),
-            }
-            // The next value of the deepest frame that has one left.
-            loop {
-                let Some(&mut (node, ref mut next, mark)) = stack.last_mut() else {
-                    return;
-                };
-                let v = *next;
-                if v as usize == self.sizes[node] {
-                    self.undo(mark);
-                    stack.pop();
-                    continue;
-                }
-                *next += 1;
-                self.undo(mark);
-                if self.assign(node, v) {
-                    start = node + 1;
-                    break;
-                }
-            }
-        }
-    }
 }

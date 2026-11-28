@@ -71,7 +71,7 @@ impl PermutationGroup {
     /// ways ([`VerificationMethod`]):
     ///
     /// - **Overgroup.** Let `K` be a group containing `<generators()>`, with
-    ///   exact order and a membership test ([`Overgroup`]: products over
+    ///   exact order and a membership test (`Overgroup`: products over
     ///   orbits, wreath products over block systems, and symmetric,
     ///   alternating or verified primitive factors). If `|K|` equals the
     ///   chain's order and every `t_x` lies in `K`, then `A_0 ⊆ K` (it is made
@@ -240,6 +240,7 @@ impl PermutationGroup {
             &self.base,
             &order,
             OrderCertificate::Trusted,
+            Finish::Discarded,
         )?;
         if generated.order() != order {
             return Err(Error::Verification(format!(
