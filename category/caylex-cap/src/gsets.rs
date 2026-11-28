@@ -18,8 +18,11 @@
 //! projection `π: Γ → G` is onto (it maps generators to generators), so `ρ`
 //! exists iff `π` is injective (then `Γ` is the graph of `ρ = π₂ ∘ π⁻¹`;
 //! conversely, if `ρ` exists, `Γ` lies in its graph, which `π` maps
-//! bijectively onto `G`). [`GSets::gset`] decides it by
-//! `DeloopedGroup::action`.
+//! bijectively onto `G`). [`GSets::gset`] decides it with one Schreier–Sims
+//! run on `Γ`, starting from the base of `G` (a base of `Γ` exactly when
+//! `π` is injective). This is the test of `DeloopedGroup::action`, without
+//! the Schreier–Sims run on the image group `⟨σ_i⟩` that `action` also
+//! makes (and that took about three quarters of its time).
 //!
 //! **Objects of this category.** A `G`-set remembers its group, and every
 //! operation refuses a `G`-set or a map of another group with
@@ -29,8 +32,23 @@
 //! define an action, and the answers (stabilizers, hom-sets) would be
 //! wrong.
 //!
-//! **Checks.** Every `G`-set is checked to be an action when it is built,
-//! the vertices of the constructions too, and every map to be equivariant.
+//! **Checks.** A `G`-set is built only by [`GSets::gset`], which checks the
+//! action, or by a construction whose action is a homomorphism by proof
+//! (each proof is with its construction): the trivial and natural actions,
+//! the vertices of limits and colimits, invariant subsets, exponentials,
+//! coset spaces (and the source of the orbit map), restriction and
+//! induction. Release builds take those proofs and skip the action check (a
+//! Schreier–Sims run on `n + m` points, the largest cost of most
+//! constructions); debug builds run it and report a failure as
+//! [`Error::UniversalPropertyFails`] (a bug, never an answer), so the tests
+//! exercise the proofs. Likewise the legs of limits and colimits and the
+//! embeddings of invariant subsets are equivariant by the defining
+//! equations of the vertex's action, and are checked in debug builds only.
+//! [`Category::is_well_defined_object`] checks the group in every build and
+//! the action in debug builds only. Every other map (the universal
+//! morphisms of the caller's cones, lifts, transposes, inverses, the
+//! components of the unit and counit, …) is checked to be equivariant in
+//! every build (one pass, `k` lookups per element).
 //!
 //! **Limits and colimits** are those of the underlying finite sets, with the
 //! action of each generator on the vertex the universal morphism of the
@@ -45,8 +63,7 @@
 //! = π_j ; σ_{g;h}^{X_j}`), so by uniqueness `g ↦ σ_g^P` is a homomorphism
 //! into the bijections of `P`, and the computed `σ_i^P` are its values on
 //! the generators. The defining equations say that the legs are
-//! equivariant. The vertex is checked again as a `G`-set anyway. The
-//! forgetful functor creates limits and colimits, so a
+//! equivariant. The forgetful functor creates limits and colimits, so a
 //! cone of `G`-sets is universal iff its underlying cone is.
 //!
 //! **A topos.** The exponential `B^A` is the set of all maps `A → B` (as
@@ -294,6 +311,9 @@ struct Cosets {
     table: Vec<Vec<u32>>,
     /// The representatives `r_j`, `r_0` the identity.
     representatives: Vec<Permutation>,
+    /// `tree[j - 1] = (p, i)` for `j ≥ 1`: the coset `j` was found from `p`,
+    /// and `r_j = r_p ; g_i`.
+    tree: Vec<(u32, u32)>,
 }
 
 impl GSets {
@@ -351,12 +371,55 @@ impl GSets {
     fn graph(&self, a: &GAction) -> Result<PermutationGroup> {
         Ok(self.graph_of(a.size, &a.images)?)
     }
+    /// Whether generator images (one per generator, each of degree `size`)
+    /// define an action: `|Γ| = |G|` (see the module documentation).
+    fn is_action(&self, size: usize, images: &[Permutation]) -> caylex_core::Result<bool> {
+        Ok(self.graph_of(size, images)?.order() == self.group.group().order())
+    }
 
     /// The `G`-set on `0..size` in which generator `i` acts by `images[i]`;
     /// [`Error::FinCat`] (`NotAHomomorphism`) unless `g_i ↦ images[i]`
-    /// extends to a homomorphism `G → Sym(size)`.
+    /// extends to a homomorphism `G → Sym(size)` (one Schreier–Sims run on
+    /// `n + size` points, see the module documentation), and
+    /// [`Error::FinCat`] (`WrongLength`, or `Engine` with `DegreeMismatch`)
+    /// for the wrong number of images or an image of another degree. These
+    /// are the errors of `DeloopedGroup::action`.
     pub fn gset(&self, size: usize, images: Vec<Permutation>) -> Result<GSet> {
-        self.group.action(size, images.clone())?;
+        let k = self.generator_count();
+        if images.len() != k {
+            return Err(Error::FinCat(caylex_fincat::Error::WrongLength {
+                what: "generator images",
+                expected: k,
+                actual: images.len(),
+            }));
+        }
+        if let Some(p) = images.iter().find(|p| p.degree() != size) {
+            return Err(Error::FinCat(caylex_fincat::Error::Engine(
+                caylex_core::Error::DegreeMismatch {
+                    expected: size,
+                    actual: p.degree(),
+                },
+            )));
+        }
+        let action = self
+            .is_action(size, &images)
+            .map_err(|e| Error::FinCat(caylex_fincat::Error::Engine(e)))?;
+        if !action {
+            return Err(Error::FinCat(caylex_fincat::Error::NotAHomomorphism));
+        }
+        Ok(self.raw(size, images))
+    }
+    /// The `G`-set of a construction whose generator images define an
+    /// action by proof (the caller states it). Debug builds check the
+    /// action as [`GSets::gset`] does and report a failure as
+    /// [`Error::UniversalPropertyFails`]; release builds skip the check (see
+    /// the module documentation).
+    fn proven(&self, size: usize, images: Vec<Permutation>) -> Result<GSet> {
+        if cfg!(debug_assertions) && !self.is_action(size, &images)? {
+            return Err(Error::UniversalPropertyFails(
+                "a constructed G-set is not an action",
+            ));
+        }
         Ok(self.raw(size, images))
     }
     /// `G` acting on `0..n` by its own permutations (the identity is a
@@ -441,6 +504,21 @@ impl GSets {
         }
         Ok(f)
     }
+    /// A map of a construction that is equivariant by proof (the caller
+    /// states it: for the legs of a limit or a colimit, the defining
+    /// equations `σ_i^P ; π_j = π_j ; σ_i^{X_j}` of the vertex's action).
+    /// Debug builds check it as [`GSets::wrap`] does; release builds skip
+    /// the check (see the module documentation).
+    fn proven_map(&self, source: &GSet, range: &GSet, map: FinMap) -> Result<Equivariant> {
+        if cfg!(debug_assertions) {
+            return self.wrap(source, range, map);
+        }
+        Ok(Equivariant {
+            source: Arc::clone(source),
+            range: Arc::clone(range),
+            map,
+        })
+    }
     /// The `G`-set on `0..size` whose generator `i` acts by `act(i)`, a map
     /// of `0..size` (the universal morphism of a twisted cone, an action by
     /// the proof in the module documentation).
@@ -448,7 +526,7 @@ impl GSets {
         let images = (0..self.generator_count())
             .map(|i| Ok(Permutation::new(act(i)?.into_images())?))
             .collect::<Result<Vec<_>>>()?;
-        self.gset(size, images)
+        self.proven(size, images)
     }
     /// `σ_i` of a `G`-set as a map.
     fn sigma(&self, a: &GAction, i: usize) -> Result<FinMap> {
@@ -569,6 +647,14 @@ impl GSets {
             .collect()
     }
     /// The coset enumeration of [`GSets::coset_space`].
+    ///
+    /// The canonical representative of a coset is the lexicographically
+    /// least element of it, a function of the coset alone, whatever chain
+    /// of `H` computes it. `RightCoset::new` changes the base of its chain
+    /// to the points `0, 1, …` in turn before choosing each image; here the
+    /// chain is changed to the base `0, 1, …, n - 1` once, so that each of
+    /// the `[G : H] · k` cosets needs no base change (each would repeat the
+    /// same changes, as they depend on `H` alone).
     fn cosets(&self, subgroup: &PermutationGroup, limit: usize) -> Result<Cosets> {
         let g = self.group.group();
         if subgroup.degree() != g.degree() || !subgroup.is_subgroup_of(g)? {
@@ -583,8 +669,10 @@ impl GSets {
         if index > MAX_SIZE {
             return Err(Error::TooLarge);
         }
+        let points: Vec<u32> = (0..g.degree() as u32).collect();
+        let lexicographic = subgroup.rebased(&points)?;
         let key = |r: &Permutation| -> Result<Vec<u32>> {
-            Ok(subgroup
+            Ok(lexicographic
                 .right_coset(r.clone())?
                 .canonical_representative()
                 .images()
@@ -592,6 +680,7 @@ impl GSets {
         };
         let identity = Permutation::identity(g.degree())?;
         let mut representatives = vec![identity.clone()];
+        let mut tree = Vec::new();
         let mut seen = HashMap::from([(key(&identity)?, 0u32)]);
         let k = self.generator_count();
         let mut table = vec![Vec::new(); k];
@@ -607,6 +696,7 @@ impl GSets {
                         let j = representatives.len() as u32;
                         seen.insert(id, j);
                         representatives.push(t);
+                        tree.push((at as u32, i as u32));
                         if representatives.len() > index {
                             return Err(Error::UniversalPropertyFails(
                                 "the coset enumeration found more cosets than the index",
@@ -627,6 +717,7 @@ impl GSets {
         Ok(Cosets {
             table,
             representatives,
+            tree,
         })
     }
     /// The right cosets `H\G = {H r}` of a subgroup `H ≤ G` as a transitive
@@ -635,7 +726,9 @@ impl GSets {
     /// search from `H` along the generators (it reaches every coset, as the
     /// generators generate `G`), each identified by its lexicographically
     /// least element ([`PermutationGroup::right_coset`]), and their number is
-    /// checked against the index. [`Error::NotWellDefined`]
+    /// checked against the index. The action is a homomorphism (`H r · g`
+    /// depends only on the coset, and `(H r · g) · h = H r · (g ; h)`), so it
+    /// is not checked again in release builds. [`Error::NotWellDefined`]
     /// unless `H ≤ G`, [`Error::LimitExceeded`] if the index exceeds `limit`,
     /// [`Error::TooLarge`] if it exceeds `u32::MAX`.
     pub fn coset_space(
@@ -650,39 +743,77 @@ impl GSets {
             .into_iter()
             .map(|t| Ok(Permutation::new(t)?))
             .collect::<Result<Vec<_>>>()?;
-        Ok((self.gset(size, images)?, cosets.representatives))
+        Ok((self.proven(size, images)?, cosets.representatives))
     }
-    /// The orbits of `a` with their least points and stabilizers.
+    /// The orbits of `a` with their least points and stabilizers (one graph
+    /// of the action serves every orbit).
     pub fn orbit_decomposition(&self, a: &GSet) -> Result<Vec<Orbit>> {
-        self.orbits(a)?
+        let orbits = self.orbits(a)?;
+        if orbits.is_empty() {
+            return Ok(Vec::new());
+        }
+        let graph = self.graph(a)?;
+        orbits
             .into_iter()
             .map(|points| {
                 let representative = points[0];
                 Ok(Orbit {
-                    stabilizer: self.stabilizer(a, representative)?,
+                    stabilizer: self.projected_stabilizer(&graph, representative)?,
                     representative,
                     points,
                 })
             })
             .collect()
     }
-    /// The orbit–stabilizer map `Stab(x)\G → a`, `Stab(x) r ↦ x · r`: an
-    /// equivariant injection onto the orbit of `x` (checked: equivariant by
-    /// [`GSets::equivariant`], and injective).
+    /// The orbit–stabilizer map `Stab(x)\G → a`, `Stab(x) r ↦ x · r`, an
+    /// equivariant injection onto the orbit of `x`; its source is
+    /// [`GSets::coset_space`] of `Stab(x)` ([`Error::LimitExceeded`] if the
+    /// orbit has more than `limit` points, [`Error::OutOfRange`] unless `x`
+    /// is a point of `a`).
+    ///
+    /// It is computed from the orbit, without the stabilizer: `Stab(x) t =
+    /// Stab(x) t'` iff `x · t = x · t'`, so the search of `coset_space`
+    /// along the generators finds the cosets in the order in which the same
+    /// search on the orbit finds the points `x · r_j`, with the same
+    /// representatives and the same action. The map is injective as each
+    /// point of the orbit is found once, and it is checked to be
+    /// equivariant.
     pub fn orbit_map(&self, a: &GSet, x: u32, limit: usize) -> Result<Equivariant> {
-        let stab = self.stabilizer(a, x)?;
-        let (cosets, reps) = self.coset_space(&stab, limit)?;
-        let images = reps
-            .iter()
-            .map(|r| Ok(self.act(a, r)?.images()[x as usize]))
-            .collect::<Result<Vec<_>>>()?;
-        let f = self.equivariant(&cosets, a, images)?;
-        if !FinSets.is_monomorphism(&f.map)? {
-            return Err(Error::UniversalPropertyFails(
-                "the orbit map is not injective",
-            ));
+        self.check(a)?;
+        if x as usize >= a.size {
+            return Err(Error::OutOfRange {
+                what: "point of a G-set",
+                index: x as usize,
+            });
         }
-        Ok(f)
+        let k = self.generator_count();
+        let mut number = vec![u32::MAX; a.size];
+        number[x as usize] = 0;
+        let mut points = vec![x];
+        let mut table = vec![Vec::new(); k];
+        let mut at = 0;
+        while at < points.len() {
+            for (i, row) in table.iter_mut().enumerate() {
+                let y = a.act(i, points[at]);
+                if number[y as usize] == u32::MAX {
+                    number[y as usize] = points.len() as u32;
+                    points.push(y);
+                }
+                row.push(number[y as usize]);
+            }
+            at += 1;
+        }
+        if points.len() > limit {
+            return Err(Error::LimitExceeded { limit });
+        }
+        let images = table
+            .into_iter()
+            .map(|t| Ok(Permutation::new(t)?))
+            .collect::<Result<Vec<_>>>()?;
+        // The action on the orbit, renumbered.
+        let cosets = self.proven(points.len(), images)?;
+        let map = FinMap::new(points.len(), a.size, points)?;
+        self.wrap(&cosets, a, map)
     }
     /// The number of orbits by Burnside's lemma, `(1/|G|) Σ_{g ∈ G} |a^g|`,
     /// summing over the elements of the graph of the action
@@ -784,8 +915,14 @@ impl Category for GSets {
     fn is_equal_for_morphisms(&self, f: &Equivariant, g: &Equivariant) -> bool {
         f == g
     }
+    /// A `G`-set of this group. Every `G`-set is checked or proved to be an
+    /// action when it is built (see the module documentation), so release
+    /// builds check the group only; debug builds also check the action
+    /// again (and read an error of the engine, a resource limit, as `false`:
+    /// this returns no error).
     fn is_well_defined_object(&self, a: &GSet) -> bool {
-        self.check(a).is_ok() && self.group.action(a.size, a.images.clone()).is_ok()
+        self.check(a).is_ok()
+            && (!cfg!(debug_assertions) || self.is_action(a.size, &a.images).unwrap_or(false))
     }
     fn is_well_defined_morphism(&self, f: &Equivariant) -> bool {
         FinSets.is_well_defined_morphism(&f.map)
@@ -891,7 +1028,7 @@ impl HasDirectProducts for GSets {
             .legs
             .into_iter()
             .zip(factors)
-            .map(|(l, x)| self.wrap(&vertex, x, l))
+            .map(|(l, x)| self.proven_map(&vertex, x, l))
             .collect::<Result<Vec<_>>>()?;
         Ok(Cone { vertex, legs })
     }
@@ -935,7 +1072,7 @@ impl HasCoproducts for GSets {
             .legs
             .into_iter()
             .zip(cofactors)
-            .map(|(l, x)| self.wrap(x, &vertex, l))
+            .map(|(l, x)| self.proven_map(x, &vertex, l))
             .collect::<Result<Vec<_>>>()?;
         Ok(Cone { vertex, legs })
     }
@@ -972,7 +1109,7 @@ impl HasEqualizers for GSets {
             FinSets.universal_morphism_into_equalizer(&maps, &cone, &tau)
         })?;
         Ok(Cone {
-            legs: vec![self.wrap(&vertex, &x, e)?],
+            legs: vec![self.proven_map(&vertex, &x, e)?],
             vertex,
         })
     }
@@ -1006,7 +1143,7 @@ impl HasCoequalizers for GSets {
             FinSets.universal_morphism_from_coequalizer(&maps, &cone, &tau)
         })?;
         Ok(Cone {
-            legs: vec![self.wrap(&y, &vertex, q)?],
+            legs: vec![self.proven_map(&y, &vertex, q)?],
             vertex,
         })
     }
@@ -1049,7 +1186,7 @@ impl HasFiberProducts for GSets {
             .legs
             .into_iter()
             .zip(diagram)
-            .map(|(l, f)| self.wrap(&vertex, &f.source, l))
+            .map(|(l, f)| self.proven_map(&vertex, &f.source, l))
             .collect::<Result<Vec<_>>>()?;
         Ok(Cone { vertex, legs })
     }
@@ -1099,7 +1236,7 @@ impl HasPushouts for GSets {
             .legs
             .into_iter()
             .zip(diagram)
-            .map(|(l, f)| self.wrap(&f.range, &vertex, l))
+            .map(|(l, f)| self.proven_map(&f.range, &vertex, l))
             .collect::<Result<Vec<_>>>()?;
         Ok(Cone { vertex, legs })
     }
@@ -1171,7 +1308,7 @@ impl GSets {
                     "a subset of a G-set is not invariant",
                 ))
         })?;
-        self.wrap(&vertex, a, m)
+        self.proven_map(&vertex, a, m)
     }
 }
 
@@ -1293,6 +1430,8 @@ impl HasLifts for GSets {
 
 /// `B^A` with `φ · g = σ_g⁻¹ ; φ ; σ_g` (see the module documentation).
 impl CartesianClosed for GSets {
+    /// An action by the proof in the module documentation, so the action
+    /// is checked in debug builds only.
     fn exponential(&self, a: &GSet, b: &GSet) -> Result<GSet> {
         self.check(a)?;
         self.check(b)?;
@@ -1458,7 +1597,7 @@ impl Functor for Restriction {
             .iter()
             .map(|p| Ok(p.evaluate_on(a.size, &a.images)?))
             .collect::<Result<Vec<_>>>()?;
-        self.to.gset(a.size, images)
+        self.to.proven(a.size, images)
     }
     fn apply_morphism(&self, f: &Equivariant) -> Result<Equivariant> {
         let (s, r) = (self.apply_object(&f.source)?, self.apply_object(&f.range)?);
@@ -1475,13 +1614,16 @@ impl Functor for Restriction {
 /// `K r_{j·g} = K r_j g`. Then `k(j, 1) = 1` and `k(j, g) ; k(j·g, h) = r_j ;
 /// g ; h ; r_{j·g·h}⁻¹ = k(j, g ; h)`, so `((x, j) · g) · h = (x · k(j, g) ·
 /// k(j·g, h), j·g·h) = (x, j) · (g ; h)`. The generators act by these
-/// formulas.
+/// formulas, so the action is not checked again in release builds.
 #[derive(Clone, Debug)]
 pub struct Induction {
     from: GSets,
     to: GSets,
     /// The coset representatives `r_j` (`r_0` the identity).
     representatives: Vec<Permutation>,
+    /// The search tree of the cosets: `r_j = r_p ; g_i` for `tree[j - 1] =
+    /// (p, i)`.
+    tree: Vec<(u32, u32)>,
     /// For generator `i` and coset `j`: `j'` and the program of `k` in the
     /// generators of `K`.
     table: Vec<Vec<(usize, InputGeneratorSlp)>>,
@@ -1510,6 +1652,7 @@ impl Induction {
             from: from.clone(),
             to: to.clone(),
             representatives: cosets.representatives,
+            tree: cosets.tree,
             table,
         })
     }
@@ -1550,7 +1693,7 @@ impl Functor for Induction {
             }
             images.push(Permutation::new(out)?);
         }
-        self.to.gset(size, images)
+        self.to.proven(size, images)
     }
     /// `(x, j) ↦ (f x, j)`.
     fn apply_morphism(&self, f: &Equivariant) -> Result<Equivariant> {
@@ -1632,14 +1775,22 @@ impl NaturalTransformation for InductionCounit {
     fn range_functor(&self) -> &Self::RangeFunctor {
         &self.identity
     }
+    /// `y · r_j` along the search tree of the cosets: `r_j = r_p ; g_i`, so
+    /// `y · r_j = (y · r_p) · g_i`, one lookup per element of `Ind Res Y`
+    /// (instead of a straight-line program per coset).
     fn component(&self, a: &GSet) -> Result<Equivariant> {
         let g = &self.identity.0;
         let source = self.composite.apply_object(a)?;
         let induction = self.composite.second();
+        let n = a.size;
         let mut images = Vec::with_capacity(source.size);
-        for r in induction.representatives() {
-            let p = g.act(a, r)?;
-            images.extend(p.images().iter().copied());
+        images.extend(0..n as u32);
+        for &(p, i) in &induction.tree {
+            let start = p as usize * n;
+            for x in start..start + n {
+                let y = a.act(i as usize, images[x]);
+                images.push(y);
+            }
         }
         g.wrap(&source, a, FinMap::new(source.size, a.size, images)?)
     }
