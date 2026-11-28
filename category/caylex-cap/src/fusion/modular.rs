@@ -214,6 +214,11 @@ impl<K: Field> FusionCategory<K> {
     /// The relations of a modular category (see the module documentation),
     /// each an [`Error::AxiomFails`] naming it if it fails; also
     /// [`Error::NotWellDefined`] if the category is not modular.
+    ///
+    /// Each of `S`, the twists and the dimensions is computed once (in the
+    /// order of the first failure of [`FusionCategory::is_modular`], then
+    /// `T`, the dimensions and `dim C`), and the inverses of `s_{0x}` and
+    /// `dim C` in the Verlinde formula once each, when first needed.
     pub fn check_modular_relations(&self) -> Result<()> {
         let fail = Error::AxiomFails;
         let k = self.field();
@@ -272,6 +277,15 @@ impl<K: Field> FusionCategory<K> {
         if k.times(&plus, &minus)? != dim {
             return Err(fail("p_+ p_- ≠ dim C"));
         }
+        // `u / v = u · v⁻¹` (`Field::divide`), with each `v⁻¹` computed
+        // the first time it is needed.
+        let mut inverses: Vec<Option<K::Element>> = vec![None; r + 1];
+        let mut divide = |u: &K::Element, at: usize, v: &K::Element| -> Result<K::Element> {
+            if inverses[at].is_none() {
+                inverses[at] = Some(k.invert(v)?);
+            }
+            k.times(u, inverses[at].as_ref().unwrap_or(v))
+        };
         for a in 0..r {
             for b in 0..r {
                 for c in 0..r {
@@ -280,10 +294,10 @@ impl<K: Field> FusionCategory<K> {
                     for x in 0..r {
                         let num =
                             k.times(&k.times(s.entry(a, x), s.entry(b, x))?, s.entry(x, cd))?;
-                        sum = k.plus(&sum, &k.divide(&num, s.entry(0, x))?)?;
+                        sum = k.plus(&sum, &divide(&num, x, s.entry(0, x))?)?;
                     }
                     let n = k.integer(self.rules().multiplicity(a, b, c) as i64);
-                    if k.divide(&sum, &dim)? != n {
+                    if divide(&sum, r, &dim)? != n {
                         return Err(fail("the Verlinde formula fails"));
                     }
                 }

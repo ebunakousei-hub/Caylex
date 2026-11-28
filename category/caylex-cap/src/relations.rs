@@ -125,6 +125,28 @@ impl Relation {
     }
 }
 
+/// Transposes a 64 × 64 bit matrix in place, bit `j` of `a[i]` being the
+/// entry `(i, j)`: the two off-diagonal `32 × 32` blocks are swapped, then
+/// the four `16 × 16` blocks of each quadrant, and so on (each step swaps
+/// `(i, j + h)` with `(i + h, j)` for the `i, j` whose bit `h` is clear).
+fn transpose64(a: &mut [u64; 64]) {
+    let mut h = 32;
+    let mut mask: u64 = 0x0000_0000_FFFF_FFFF;
+    while h != 0 {
+        let mut k = 0;
+        while k < 64 {
+            for i in k..k + h {
+                let t = ((a[i] >> h) ^ a[i + h]) & mask;
+                a[i] ^= t << h;
+                a[i + h] ^= t;
+            }
+            k += 2 * h;
+        }
+        h >>= 1;
+        mask ^= mask << h;
+    }
+}
+
 impl FinRel {
     /// The relation `source → range` of these pairs ([`Error::OutOfRange`]
     /// for a pair out of range).
@@ -239,10 +261,13 @@ impl Category for FinRel {
             return Err(Error::NotComposable);
         }
         let mut out = Relation::empty(f.source, g.range)?;
-        for x in 0..f.source {
-            for y in f.image_of(x).collect::<Vec<_>>() {
-                let base = x * out.words;
-                for (o, &b) in out.bits[base..base + out.words].iter_mut().zip(g.row(y)) {
+        let w = out.words;
+        if w == 0 {
+            return Ok(out);
+        }
+        for (x, row) in out.bits.chunks_exact_mut(w).enumerate() {
+            for y in f.image_of(x) {
+                for (o, &b) in row.iter_mut().zip(g.row(y)) {
                     *o |= b;
                 }
             }
@@ -267,6 +292,11 @@ impl FiniteHomSets for FinRel {
     /// The `2^{nm}` relations `n → m`, as the binary numbers whose bit
     /// `nm − 1 − (x m + y)` is `x R y`: the pair `(n − 1, m − 1)` fastest,
     /// as for the matrices over `F_2`.
+    ///
+    /// Row `x` of the relation of `code` is the `b`-bit chunk of `code`
+    /// that ends at bit `nm − 1 − x m`, read from its high end: with `b ≤
+    /// 64` (always, once `a > 0`, as `nm < 64`), it is that chunk with its
+    /// bits reversed.
     fn morphisms(&self, &a: &usize, &b: &usize, limit: usize) -> Result<Vec<Relation>> {
         let len = a.checked_mul(b).ok_or(Error::LimitExceeded { limit })?;
         let count = u32::try_from(len)
@@ -275,11 +305,19 @@ impl FiniteHomSets for FinRel {
             .filter(|&n| n <= limit)
             .ok_or(Error::LimitExceeded { limit })?;
         let mut out = Vec::with_capacity(count);
+        let mask = if b >= 64 { u64::MAX } else { (1u64 << b) - 1 };
         for code in 0..count {
             let mut r = Relation::empty(a, b)?;
-            for t in 0..len {
-                if code >> (len - 1 - t) & 1 == 1 {
-                    r.insert(t / b, t % b);
+            if (1..=64).contains(&b) {
+                for x in 0..a {
+                    let chunk = (code >> (len - (x + 1) * b)) as u64 & mask;
+                    r.bits[x] = chunk.reverse_bits() >> (64 - b);
+                }
+            } else {
+                for t in 0..len {
+                    if code >> (len - 1 - t) & 1 == 1 {
+                        r.insert(t / b, t % b);
+                    }
                 }
             }
             out.push(r);
@@ -289,11 +327,46 @@ impl FiniteHomSets for FinRel {
 }
 
 impl DaggerCategory for FinRel {
-    /// The converse.
+    /// The converse, by blocks of `64 × 64` bits: word `w` of the rows
+    /// `64 b, …, 64 b + 63` of `R` is transposed into word `b` of the rows
+    /// `64 w, …` of `R†` (`transpose64`), or, for a block with few pairs,
+    /// its pairs are inserted one by one. Bits past the source or range are
+    /// zero on both sides.
     fn dagger(&self, f: &Relation) -> Result<Relation> {
         let mut out = Relation::empty(f.range, f.source)?;
-        for (x, y) in f.pairs() {
-            out.insert(y, x);
+        let mut block = [0u64; 64];
+        for xb in 0..f.source.div_ceil(64) {
+            let rows = (f.source - 64 * xb).min(64);
+            for w in 0..f.words {
+                let mut count = 0;
+                for (i, slot) in block.iter_mut().enumerate() {
+                    *slot = if i < rows {
+                        f.bits[(64 * xb + i) * f.words + w]
+                    } else {
+                        0
+                    };
+                    count += slot.count_ones();
+                }
+                if count == 0 {
+                    continue;
+                }
+                if count <= 32 {
+                    for (i, &word) in block[..rows].iter().enumerate() {
+                        let mut word = word;
+                        while word != 0 {
+                            let j = word.trailing_zeros() as usize;
+                            word &= word - 1;
+                            out.insert(64 * w + j, 64 * xb + i);
+                        }
+                    }
+                    continue;
+                }
+                transpose64(&mut block);
+                let columns = (f.range - 64 * w).min(64);
+                for (j, &word) in block[..columns].iter().enumerate() {
+                    out.bits[(64 * w + j) * out.words + xb] = word;
+                }
+            }
         }
         Ok(out)
     }
@@ -314,8 +387,10 @@ impl MonoidalCategory for FinRel {
         let source = Self::product_size(f.source, g.source)?;
         let range = Self::product_size(f.range, g.range)?;
         let mut out = Relation::empty(source, range)?;
+        let mut ys = Vec::new();
         for x in 0..f.source {
-            let ys: Vec<_> = f.image_of(x).collect();
+            ys.clear();
+            ys.extend(f.image_of(x));
             for x2 in 0..g.source {
                 let row = x * g.source + x2;
                 for &y in &ys {

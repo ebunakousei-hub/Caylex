@@ -94,7 +94,7 @@ use crate::category::{Category, FiniteHomSets};
 use crate::check;
 use crate::duality::{DaggerCategory, PivotalCategory, RigidMonoidalCategory};
 use crate::error::{Error, Result};
-use crate::field::{DenseMatrix, Field, FiniteField};
+use crate::field::{DenseMatrix, Field, FiniteField, try_map};
 use crate::monoidal::{BraidedMonoidalCategory, MonoidalCategory};
 use std::sync::Arc;
 
@@ -327,19 +327,36 @@ impl<E> FusionMorphism<E> {
 }
 
 /// The basis of `Hom(c, X ⊗ Y)` for each simple `c`: the offset `o_{ab}` of
-/// each pair with `N_{ab}^c = 1` and `x_a y_b > 0` (absent pairs are
-/// `usize::MAX`), and the sizes.
-struct Layout {
-    rank: usize,
-    /// `offsets[c][a r + b]`.
-    offsets: Vec<Vec<usize>>,
+/// each pair with `N_{ab}^c = 1` and `x_a y_b > 0`, and the sizes. The
+/// offsets of a present pair `(a, b)` are stored once per `c ∈ a ⊗ b`, in
+/// the order of [`FusionRules::products`], from `pairs[a r + b]`
+/// (`usize::MAX` for an absent pair).
+struct Layout<'a> {
+    rules: &'a FusionRules,
+    pairs: Vec<usize>,
+    offsets: Vec<usize>,
     sizes: Vec<usize>,
 }
 
-impl Layout {
+impl Layout<'_> {
+    /// The offset of `(a, b)` in the basis of `c`, if the pair is present
+    /// and `c ∈ a ⊗ b`.
     fn offset(&self, c: usize, a: usize, b: usize) -> Option<usize> {
-        let o = self.offsets[c][a * self.rank + b];
-        (o != usize::MAX).then_some(o)
+        let start = self.pairs[a * self.rules.rank + b];
+        if start == usize::MAX {
+            return None;
+        }
+        let at = self.rules.products(a, b).iter().position(|&x| x == c)?;
+        Some(self.offsets[start + at])
+    }
+    /// The offsets of a present pair `(a, b)`, one per `c ∈ a ⊗ b` in
+    /// increasing order (empty for an absent pair).
+    fn offsets_of(&self, a: usize, b: usize) -> &[usize] {
+        let start = self.pairs[a * self.rules.rank + b];
+        if start == usize::MAX {
+            return &[];
+        }
+        &self.offsets[start..start + self.rules.products(a, b).len()]
     }
 }
 
@@ -550,7 +567,8 @@ impl<K: Field> FusionCategory<K> {
         Ok(f.blocks[a].entry(0, 0).clone())
     }
 
-    /// The pentagon on simples (see the module documentation).
+    /// The pentagon on simples (see the module documentation), every
+    /// quadruple, in debug and release builds alike.
     fn check_pentagon(&self) -> Result<()> {
         let k = &self.field;
         let rules = &*self.rules;
@@ -669,6 +687,8 @@ impl<K: Field> FusionCategory<K> {
         Ok(category)
     }
 
+    /// The two hexagons on simples (see the module documentation), every
+    /// triple, in debug and release builds alike.
     fn check_hexagons(&self) -> Result<()> {
         let k = &self.field;
         let rules = &*self.rules;
@@ -846,51 +866,158 @@ impl<K: Field> FusionCategory<K> {
     /// a r' + b`, F-, R-symbols and pivotal coefficients the products of
     /// those of the factors (the braiding and pivotal structure present iff
     /// both factors have them); [`Error::CategoryMismatch`] for different
-    /// fields. Checked by the constructors.
+    /// fields.
+    ///
+    /// **Assembled from the factors.** The product is an internal
+    /// construction from two checked categories, whose axioms follow from
+    /// theirs, so release builds do not re-check the pentagon, the
+    /// hexagons and the pivotal structure, and take the inverses of the
+    /// F-matrices from the factors; debug builds check everything the
+    /// constructors check. The rigidity scalars are computed (and the
+    /// second snake checked) as by [`FusionCategory::new`], and the R-symbols
+    /// and pivotal coefficients are inverted as by the constructors, so the
+    /// category is the one the checked constructors build from the same
+    /// symbols. Proof:
+    ///
+    /// - The admissible indices of the product are the pairs of admissible
+    ///   indices of the factors (`N^{(c,c')}_{(a,a')(b,b')} = N_{ab}^c
+    ///   N_{a'b'}^{c'}`), in lexicographic order, so `F^{(a,a')(b,b')(c,c')}_{(d,d')}`
+    ///   is the Kronecker product `F^{abc}_d ⊗ F^{a'b'c'}_{d'}`, whose
+    ///   inverse is `(F^{abc}_d)⁻¹ ⊗ (F^{a'b'c'}_{d'})⁻¹`, the unique inverse,
+    ///   which elimination also finds.
+    /// - Each side of the pentagon and of the hexagons of the product is the
+    ///   product of the same side for `C` and for `D`: each term is a
+    ///   product of symbols, and a sum over the admissible pairs `(f, f')`
+    ///   is the product of the two sums. The symbols with a unit index are
+    ///   `1 · 1`, as the unit `(0, 0)` has unit components.
+    /// - Pivotal structure (a sketch): identify `Hom((c, c'), (X ⊠ X') ⊗ (Y
+    ///   ⊠ Y'))` with `Hom(c, X ⊗ Y) ⊗ Hom(c', X' ⊗ Y')`, the pieces `((a,
+    ///   a'), (b, b'))` with the pairs of pieces and the multiplicity index
+    ///   `i_1 x'_{a'} + i_2` with `(i_1, i_2)`. On the objects `X ⊠ X'`
+    ///   (multiplicities `x_a x'_{a'}`), which include the simples and are
+    ///   closed under `⊗` and duals, the associators, unitors, evaluations
+    ///   and coevaluations (left and right), and the tensor products and
+    ///   composites of morphisms, are the Kronecker products of those of
+    ///   `C` and `D` under these identifications, as each acts on the
+    ///   simple components by a product of symbols (`F`, `e`, `t`) and on
+    ///   the multiplicity indices by the identity. The checks of
+    ///   [`crate::check::pivotal_coherence`] on the simples are equalities
+    ///   between such composites with the same bracketings at both ends, so
+    ///   each is the Kronecker product of the same equality in `C` and in
+    ///   `D`, both of which passed it in [`FusionCategory::with_pivotal`].
     pub fn deligne_product(&self, other: &Self) -> Result<Self> {
         if self.field != other.field {
             return Err(Error::CategoryMismatch);
         }
         let k = &self.field;
         let s = other.rank();
-        let split = |x: usize| (x / s, x % s);
-        let product = FusionCategory::new(
-            k.clone(),
-            self.rules.deligne_product(&other.rules)?,
-            |[a, b, c, d, e, f]| {
-                let ((a1, a2), (b1, b2), (c1, c2), (d1, d2), (e1, e2), (f1, f2)) =
-                    (split(a), split(b), split(c), split(d), split(e), split(f));
-                let missing = Error::AxiomFails("a factor of a Deligne product lacks an F-symbol");
-                let x = self
-                    .f_symbol([a1, b1, c1, d1, e1, f1])
-                    .ok_or(missing.clone())?;
-                let y = other.f_symbol([a2, b2, c2, d2, e2, f2]).ok_or(missing)?;
-                k.times(x, y)
-            },
-        )?;
-        let product = if self.is_braided() && other.is_braided() {
-            product.with_braiding(|[a, b, c]| {
-                let ((a1, a2), (b1, b2), (c1, c2)) = (split(a), split(b), split(c));
-                let missing = Error::AxiomFails("a factor of a Deligne product lacks an R-symbol");
-                let x = self.r_symbol([a1, b1, c1]).ok_or(missing.clone())?;
-                let y = other.r_symbol([a2, b2, c2]).ok_or(missing)?;
-                k.times(x, y)
-            })?
-        } else {
-            product
+        let rules = self.rules.deligne_product(&other.rules)?;
+        let r = rules.rank;
+        let pairs = |x: &[usize], y: &[usize]| -> Vec<usize> {
+            x.iter()
+                .flat_map(|&u| y.iter().map(move |&v| u * s + v))
+                .collect()
         };
-        match (&self.pivotal, &other.pivotal) {
-            (Some(p), Some(q)) => {
-                let t = (0..self.rank() * s)
-                    .map(|x| {
-                        let (a, b) = split(x);
-                        k.times(&p.t[a], &q.t[b])
-                    })
-                    .collect::<Result<Vec<_>>>()?;
-                product.with_pivotal(t)
-            }
-            _ => Ok(product),
+        let mut symbols = Vec::with_capacity(r * r * r * r);
+        for (a, b, c, d) in quadruples(r) {
+            let x = self.symbol(a / s, b / s, c / s, d / s);
+            let y = other.symbol(a % s, b % s, c % s, d % s);
+            symbols.push(FMatrix {
+                rows: pairs(&x.rows, &y.rows),
+                cols: pairs(&x.cols, &y.cols),
+                matrix: x.matrix.kronecker(k, &y.matrix)?,
+                inverse: x.inverse.kronecker(k, &y.inverse)?,
+            });
         }
+        let mut product = Self {
+            field: k.clone(),
+            rules: Arc::new(rules),
+            f: Arc::new(symbols),
+            ev: Arc::new(Vec::new()),
+            braiding: None,
+            pivotal: None,
+        };
+        product.ev = Arc::new(product.evaluation_scalars()?);
+        let (r1, r2) = (self.rank(), s);
+        if let (Some(p), Some(q)) = (&self.braiding, &other.braiding) {
+            let mut values = vec![k.zero(); r * r * r];
+            let mut inverse = values.clone();
+            for a in 0..r {
+                for b in 0..r {
+                    for &c in product.rules.products(a, b) {
+                        let at = (a * r + b) * r + c;
+                        let x = &p.r[(a / s * r1 + b / s) * r1 + c / s];
+                        let y = &q.r[(a % s * r2 + b % s) * r2 + c % s];
+                        let value = k.times(x, y)?;
+                        inverse[at] = k
+                            .invert(&value)
+                            .map_err(|e| zero_as(e, "an R-symbol is zero"))?;
+                        values[at] = value;
+                    }
+                }
+            }
+            product.braiding = Some(Arc::new(Braiding { r: values, inverse }));
+        }
+        if let (Some(p), Some(q)) = (&self.pivotal, &other.pivotal) {
+            let t = try_map(0..r, |x| k.times(&p.t[x / s], &q.t[x % s]))?;
+            let inverse = try_map(t.iter(), |x| {
+                k.invert(x)
+                    .map_err(|e| zero_as(e, "a pivotal coefficient is zero"))
+            })?;
+            product.pivotal = Some(Arc::new(Pivotal { t, inverse }));
+        }
+        if cfg!(debug_assertions) {
+            product.check_assembled()?;
+        }
+        Ok(product)
+    }
+
+    /// The checks of the constructors on an assembled category (debug
+    /// builds; see [`FusionCategory::deligne_product`]): the symbols are
+    /// elements, normalized, the stored inverses are inverses, and the
+    /// pentagon, the hexagons and the pivotal coherence hold.
+    fn check_assembled(&self) -> Result<()> {
+        let k = &self.field;
+        let r = self.rules.rank;
+        for ((a, b, c, _), fm) in quadruples(r).zip(self.f.iter()) {
+            if fm
+                .matrix
+                .entries()
+                .iter()
+                .any(|x| !k.is_well_defined_element(x))
+            {
+                return Err(Error::NotWellDefined(
+                    "F-symbol (not an element of the field)",
+                ));
+            }
+            if (a == 0 || b == 0 || c == 0)
+                && !fm.rows.is_empty()
+                && fm.matrix != DenseMatrix::identity(k, 1)?
+            {
+                return Err(Error::AxiomFails(
+                    "the F-symbols are not normalized: F^{abc}_d ≠ 1 with a, b or c the unit",
+                ));
+            }
+            if fm.matrix.product(k, &fm.inverse)? != DenseMatrix::identity(k, fm.rows.len())? {
+                return Err(Error::AxiomFails("an F-matrix is not invertible"));
+            }
+        }
+        self.check_pentagon()?;
+        if let Some(braiding) = &self.braiding {
+            // `R^{0a}_a` at `(0 r + a) r + a`, `R^{a0}_a` at `(a r + 0) r + a`.
+            if (0..r)
+                .any(|a| !k.is_one(&braiding.r[a * r + a]) || !k.is_one(&braiding.r[a * r * r + a]))
+            {
+                return Err(Error::AxiomFails(
+                    "the R-symbols are not normalized: R^{0a} or R^{a0} ≠ 1",
+                ));
+            }
+            self.check_hexagons()?;
+        }
+        if self.pivotal.is_some() {
+            check::pivotal_coherence(self, &self.simples())?;
+        }
+        Ok(())
     }
 
     // ----- the structure on general objects -----
@@ -907,9 +1034,43 @@ impl<K: Field> FusionCategory<K> {
     /// The bases of `Hom(c, X ⊗ Y)` (see [`Layout`]).
     // The simples index several parallel arrays (multiplicities, layouts).
     #[allow(clippy::needless_range_loop)]
-    fn layout(&self, x: &[usize], y: &[usize]) -> Result<Layout> {
+    fn layout(&self, x: &[usize], y: &[usize]) -> Result<Layout<'_>> {
+        let rules = &*self.rules;
+        let r = rules.rank;
+        let mut pairs = vec![usize::MAX; r * r];
+        let mut offsets = Vec::with_capacity(r * r);
+        let mut sizes = vec![0usize; r];
+        for a in 0..r {
+            if x[a] == 0 {
+                continue;
+            }
+            for b in 0..r {
+                if y[b] == 0 {
+                    continue;
+                }
+                let size = x[a].checked_mul(y[b]).ok_or(Error::TooLarge)?;
+                pairs[a * r + b] = offsets.len();
+                for &c in rules.products(a, b) {
+                    offsets.push(sizes[c]);
+                    sizes[c] = sizes[c].checked_add(size).ok_or(Error::TooLarge)?;
+                }
+            }
+        }
+        // The pairs are visited in lexicographic order, so the offsets are
+        // increasing in `(a, b)` for each `c`.
+        Ok(Layout {
+            rules,
+            pairs,
+            offsets,
+            sizes,
+        })
+    }
+
+    /// The sizes of [`FusionCategory::layout`] alone, `X ⊗ Y`.
+    // The simples index several parallel arrays (multiplicities).
+    #[allow(clippy::needless_range_loop)]
+    fn tensor_sizes(&self, x: &[usize], y: &[usize]) -> Result<Vec<usize>> {
         let r = self.rules.rank;
-        let mut offsets = vec![vec![usize::MAX; r * r]; r];
         let mut sizes = vec![0usize; r];
         for a in 0..r {
             if x[a] == 0 {
@@ -921,25 +1082,17 @@ impl<K: Field> FusionCategory<K> {
                 }
                 let size = x[a].checked_mul(y[b]).ok_or(Error::TooLarge)?;
                 for &c in self.rules.products(a, b) {
-                    offsets[c][a * r + b] = sizes[c];
                     sizes[c] = sizes[c].checked_add(size).ok_or(Error::TooLarge)?;
                 }
             }
         }
-        // The pairs are visited in lexicographic order, so the offsets are
-        // increasing in `(a, b)` for each `c`.
-        Ok(Layout {
-            rank: r,
-            offsets,
-            sizes,
-        })
+        Ok(sizes)
     }
 
     fn zero_blocks(&self, x: &[usize], y: &[usize]) -> Result<Vec<DenseMatrix<K::Element>>> {
-        x.iter()
-            .zip(y)
-            .map(|(&m, &n)| DenseMatrix::zero(&self.field, m, n))
-            .collect()
+        try_map(x.iter().zip(y), |(&m, &n)| {
+            DenseMatrix::zero(&self.field, m, n)
+        })
     }
 
     /// `X*`.
@@ -981,19 +1134,17 @@ impl<K: Field> FusionCategory<K> {
             (&left, &right)
         };
         let mut blocks = self.zero_blocks(source, range)?;
-        for (d, block) in blocks.iter_mut().enumerate() {
-            for e in 0..r {
-                for c in 0..r {
-                    let Some(o2) = wz.offset(d, e, c) else {
-                        continue;
-                    };
-                    let symbol_e = |a: usize, b: usize| self.symbol(a, b, c, d);
-                    for a in 0..r {
-                        for b in 0..r {
-                            let Some(o1) = xy.offset(e, a, b) else {
-                                continue;
-                            };
-                            let fm = symbol_e(a, b);
+        // Every admissible `(a, b, e, c, d, f)` once: `e ∈ a ⊗ b`, `d ∈ e
+        // ⊗ c` and `f` a column of `F^{abc}_d`, with `x_a y_b z_c > 0` (the
+        // tuples at which the layouts have offsets).
+        let rules = &*self.rules;
+        for a in (0..r).filter(|&a| x[a] > 0) {
+            for b in (0..r).filter(|&b| y[b] > 0) {
+                for (&e, &o1) in rules.products(a, b).iter().zip(xy.offsets_of(a, b)) {
+                    for c in (0..r).filter(|&c| z[c] > 0) {
+                        for (&d, &o2) in rules.products(e, c).iter().zip(wz.offsets_of(e, c)) {
+                            let fm = self.symbol(a, b, c, d);
+                            let block = &mut blocks[d];
                             for &f in &fm.cols {
                                 let Some(o3) = yz.offset(f, b, c) else {
                                     continue;
@@ -1059,12 +1210,13 @@ impl<K: Field> FusionCategory<K> {
             (&xy.sizes, &yx.sizes)
         };
         let mut blocks = self.zero_blocks(source, range)?;
-        for (c, block) in blocks.iter_mut().enumerate() {
-            for a in 0..r {
-                for b in 0..r {
-                    let (Some(o), Some(o2)) = (xy.offset(c, a, b), yx.offset(c, b, a)) else {
+        for a in (0..r).filter(|&a| x[a] > 0) {
+            for b in (0..r).filter(|&b| y[b] > 0) {
+                for (&c, &o) in self.rules.products(a, b).iter().zip(xy.offsets_of(a, b)) {
+                    let Some(o2) = yx.offset(c, b, a) else {
                         continue;
                     };
+                    let block = &mut blocks[c];
                     let at = (a * r + b) * r + c;
                     let value = if inverse {
                         &braiding.inverse[at]
@@ -1167,17 +1319,29 @@ impl<K: Field> Category for FusionCategory<K> {
         if f.range != g.source || f.blocks.len() != g.blocks.len() {
             return Err(Error::NotComposable);
         }
-        let blocks = f
-            .blocks
-            .iter()
-            .zip(&g.blocks)
-            .map(|(x, y)| x.product(&self.field, y))
-            .collect::<Result<Vec<_>>>()?;
+        let blocks = try_map(f.blocks.iter().zip(&g.blocks), |(x, y)| {
+            x.product(&self.field, y)
+        })?;
         Ok(FusionMorphism {
             source: f.source.clone(),
             range: g.range.clone(),
             blocks,
         })
+    }
+    /// `((f_1 ; f_2) ; f_3) ; …`, as the default, without first cloning
+    /// `f_1`.
+    fn pre_compose_list(&self, morphisms: &[Self::Morphism]) -> Result<Self::Morphism> {
+        match morphisms {
+            [] => Err(Error::WrongLength {
+                what: "morphisms to compose",
+                expected: 1,
+                actual: 0,
+            }),
+            [f] => Ok(f.clone()),
+            [f, g, rest @ ..] => rest
+                .iter()
+                .try_fold(self.pre_compose(f, g)?, |acc, h| self.pre_compose(&acc, h)),
+        }
     }
     fn is_equal_for_morphisms(&self, f: &Self::Morphism, g: &Self::Morphism) -> bool {
         f == g
@@ -1274,12 +1438,9 @@ impl<K: Field> PreAdditive for FusionCategory<K> {
         if f.source != g.source || f.range != g.range {
             return Err(Error::NotParallel);
         }
-        let blocks = f
-            .blocks
-            .iter()
-            .zip(&g.blocks)
-            .map(|(x, y)| x.sum(&self.field, y))
-            .collect::<Result<Vec<_>>>()?;
+        let blocks = try_map(f.blocks.iter().zip(&g.blocks), |(x, y)| {
+            x.sum(&self.field, y)
+        })?;
         Ok(FusionMorphism {
             blocks,
             ..f.clone()
@@ -1287,11 +1448,7 @@ impl<K: Field> PreAdditive for FusionCategory<K> {
     }
     fn additive_inverse_for_morphisms(&self, f: &Self::Morphism) -> Result<Self::Morphism> {
         let minus_one = self.field.integer(-1);
-        let blocks = f
-            .blocks
-            .iter()
-            .map(|x| x.scale(&self.field, &minus_one))
-            .collect::<Result<Vec<_>>>()?;
+        let blocks = try_map(f.blocks.iter(), |x| x.scale(&self.field, &minus_one))?;
         Ok(FusionMorphism {
             blocks,
             ..f.clone()
@@ -1318,10 +1475,14 @@ impl<K: Field> MonoidalCategory for FusionCategory<K> {
     fn tensor_product_on_objects(&self, a: &Vec<usize>, b: &Vec<usize>) -> Result<Vec<usize>> {
         self.check_object(a)?;
         self.check_object(b)?;
-        Ok(self.layout(a, b)?.sizes)
+        self.tensor_sizes(a, b)
     }
     /// The Kronecker products `f_a ⊗ g_b` on the pieces `(a, b)` of each
-    /// simple `c`.
+    /// simple `c`: entry `(o_{ab} + i y_b + k, o'_{ab} + j y'_b + l)` of
+    /// the block of `c` is `(f_a)_{ij} (g_b)_{kl}` (`y_b`, `y'_b` the
+    /// multiplicities of `b` in the source and range of `g`). Each nonzero
+    /// product is computed once and written into every `c ∈ a ⊗ b`; the
+    /// other entries are the zeros of the blocks (`x · 0 = 0 · y = 0`).
     fn tensor_product_on_morphisms(
         &self,
         f: &Self::Morphism,
@@ -1330,21 +1491,50 @@ impl<K: Field> MonoidalCategory for FusionCategory<K> {
         if !self.is_well_defined_morphism(f) || !self.is_well_defined_morphism(g) {
             return Err(Error::NotWellDefined("morphism of a fusion category"));
         }
-        let r = self.rules.rank;
+        let k = &self.field;
         let source = self.layout(&f.source, &g.source)?;
         let range = self.layout(&f.range, &g.range)?;
         let mut blocks = self.zero_blocks(&source.sizes, &range.sizes)?;
-        for (c, block) in blocks.iter_mut().enumerate() {
-            for a in 0..r {
-                for b in 0..r {
-                    let (Some(o), Some(o2)) = (source.offset(c, a, b), range.offset(c, a, b))
-                    else {
-                        continue;
-                    };
-                    let kron = f.blocks[a].kronecker(&self.field, &g.blocks[b])?;
-                    for i in 0..kron.rows() {
-                        for j in 0..kron.cols() {
-                            *block.entry_mut(o + i, o2 + j) = kron.entry(i, j).clone();
+        // The nonzero entries `(b, k, l, y)` of the blocks of `g`, in the
+        // order of `b`.
+        let mut support = Vec::new();
+        for (b, m) in g.blocks.iter().enumerate() {
+            for i in 0..m.rows() {
+                for (j, y) in m.row(i).iter().enumerate() {
+                    if !k.is_zero(y) {
+                        support.push((b, i, j, y));
+                    }
+                }
+            }
+        }
+        let mut places = Vec::new();
+        for (a, fa) in f.blocks.iter().enumerate() {
+            if fa.rows() == 0 || fa.cols() == 0 {
+                continue;
+            }
+            for gb in support.chunk_by(|x, y| x.0 == y.0) {
+                let b = gb[0].0;
+                places.clear();
+                places.extend(
+                    self.rules.products(a, b).iter().filter_map(|&c| {
+                        Some((c, source.offset(c, a, b)?, range.offset(c, a, b)?))
+                    }),
+                );
+                if places.is_empty() {
+                    continue;
+                }
+                let (rows_b, cols_b) = (g.source[b], g.range[b]);
+                for i in 0..fa.rows() {
+                    for (j, x) in fa.row(i).iter().enumerate() {
+                        if k.is_zero(x) {
+                            continue;
+                        }
+                        for &(_, kk, l, y) in gb {
+                            let value = k.times(x, y)?;
+                            let (row, col) = (i * rows_b + kk, j * cols_b + l);
+                            for &(c, o, o2) in &places {
+                                *blocks[c].entry_mut(o + row, o2 + col) = value.clone();
+                            }
                         }
                     }
                 }
@@ -1408,6 +1598,36 @@ impl<K: Field> RigidMonoidalCategory for FusionCategory<K> {
     fn coevaluation_for_dual(&self, a: &Vec<usize>) -> Result<Self::Morphism> {
         self.pairing(a, false, false, |_| self.field.one())
     }
+    /// The left mate `f*: Y* → X*` directly: the block of `a*` is the
+    /// transpose of the block of `a`. Proof: the mate is linear in `f`,
+    /// reverses composites, and is the identity on identities (the second
+    /// snake). Write `f = Σ (f_a)_{ij} π_{a,i} ; ι_{a,j}`, with `π_{a,i}: X
+    /// → a` and `ι_{a,j}: a → Y` the projection onto the `i`-th copy of
+    /// `a` and the inclusion of the `j`-th. Every structure morphism here
+    /// is the direct sum of those of the simple components, with the `i`-th
+    /// copy of `a` paired with the `i`-th copy of `a*`, so the mate of
+    /// `ι_{a,j}` is the projection of `Y*` onto the `j`-th copy of `a*`, and
+    /// that of `π_{a,i}` the inclusion of the `i`-th copy of `a*` into
+    /// `X*`; hence `f* = Σ (f_a)_{ij} π_{a*,j} ; ι_{a*,i}`. The same as
+    /// [`crate::duality::left_dual_on_morphisms`] entry by entry
+    /// (`tests/speed_round4.rs`), with the same errors for objects of the
+    /// wrong length and ill-formed blocks.
+    fn dual_on_morphisms(&self, f: &Self::Morphism) -> Result<Self::Morphism> {
+        self.check_object(&f.source)?;
+        self.check_object(&f.range)?;
+        if !self.is_well_defined_morphism(f) {
+            return Err(Error::NotWellDefined("morphism of a fusion category"));
+        }
+        // The block of `b = a*` is that of `a = b*` transposed.
+        let blocks = (0..self.rules.rank)
+            .map(|b| f.blocks[self.rules.dual(b)].transpose())
+            .collect();
+        Ok(FusionMorphism {
+            source: self.dual_object(&f.range),
+            range: self.dual_object(&f.source),
+            blocks,
+        })
+    }
 }
 
 impl<K: Field> PivotalCategory for FusionCategory<K> {
@@ -1438,11 +1658,7 @@ impl<K: Field> PivotalCategory for FusionCategory<K> {
 /// would weight the vertex of `Hom(c, a ⊗ b)` by `√(d_a d_b / d_c)`).
 impl<K: Field> DaggerCategory for FusionCategory<K> {
     fn dagger(&self, f: &Self::Morphism) -> Result<Self::Morphism> {
-        let blocks = f
-            .blocks
-            .iter()
-            .map(|m| m.adjoint(&self.field))
-            .collect::<Result<Vec<_>>>()?;
+        let blocks = try_map(f.blocks.iter(), |m| m.adjoint(&self.field))?;
         Ok(FusionMorphism {
             source: f.range.clone(),
             range: f.source.clone(),
