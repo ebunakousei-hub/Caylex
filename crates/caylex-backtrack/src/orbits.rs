@@ -78,9 +78,13 @@ impl OrbitPartition {
             self.found[a] = self.epoch;
         }
     }
+    /// `union(i, i)` changes nothing (both labels are equal), so fixed
+    /// points are skipped.
     pub fn union_permutation(&mut self, p: &Permutation) {
         for (i, &x) in p.images().iter().enumerate() {
-            self.union(i, x as usize);
+            if i != x as usize {
+                self.union(i, x as usize);
+            }
         }
     }
     pub fn union_conjugated(&mut self, a: &Permutation, b: &Permutation, a_inv: &Permutation) {
@@ -89,7 +93,9 @@ impl OrbitPartition {
         let inv_img = a_inv.images();
         for (i, &ax) in a_img.iter().enumerate() {
             let y = inv_img[b_img[ax as usize] as usize] as usize;
-            self.union(i, y);
+            if i != y {
+                self.union(i, y);
+            }
         }
     }
     pub fn needs_search(&self, point: u32) -> bool {
