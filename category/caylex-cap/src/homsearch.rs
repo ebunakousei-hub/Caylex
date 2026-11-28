@@ -18,7 +18,10 @@
 //! `Y` (in diagrammatic order, `X(f ; g) = X(g) ∘ X(f)`).
 //!
 //! **The search** is a depth-first search over the elements (with an
-//! explicit stack, so its depth is not limited by the thread's stack).
+//! explicit stack, so its depth is not limited by the thread's stack): the
+//! search of `caylex_fincat::families`, which the limits and the hom-sets
+//! of `C`-sets share, here in a breadth-first order of the elements and
+//! with the constraints below as its pruning.
 //!
 //! - *Order.* The elements are visited in a breadth-first order of the
 //!   undirected graph of the arcs `(c, x) → (d, X(f) x)` (one arc per
@@ -77,6 +80,8 @@
 //! again, and its constraints are checked again before it is returned.
 use crate::copresheaves::{CSet, Copresheaves, NaturalMap};
 use crate::error::{Error, Result};
+use caylex_fincat::ValidatedFinCat;
+use caylex_fincat::families::{ArcMaps, Problem, Prune, Search};
 use std::sync::Arc;
 
 /// The constraints of a homomorphism search (all off by default).
@@ -128,372 +133,131 @@ impl SearchOptions {
 /// initial values).
 pub(crate) type Allowed<'a> = &'a dyn Fn(u32, u32, u32) -> bool;
 
-/// Lists indexed by variable, in one array (`items[start[v]..start[v +
-/// 1]]`).
-struct Lists<T> {
-    start: Vec<usize>,
-    items: Vec<T>,
+/// The preimage counts `|X(f)⁻¹(x)|` of a `C`-set, for every element `x ∈
+/// X(d)` and every generator `f` into `d` (in the order of the generating
+/// set). Shared by the `monic` pruning here and the dangling condition of
+/// [`crate::rewriting::matches`].
+pub(crate) struct PreimageCounts {
+    /// The number of generators into each object.
+    into: Vec<usize>,
+    /// `counts[d][x · k + j]` for the `j`-th of the `k` generators into `d`.
+    counts: Vec<Vec<u32>>,
 }
 
-impl<T: Copy + Default> Lists<T> {
-    /// The lists of `count` indices, filled from `(index, item)` pairs in
-    /// the order given (so each list keeps that order).
-    fn new(count: usize, pairs: impl Iterator<Item = (usize, T)> + Clone) -> Self {
-        let mut start = vec![0usize; count + 1];
-        for (index, _) in pairs.clone() {
-            start[index + 1] += 1;
+impl PreimageCounts {
+    pub(crate) fn new(category: &ValidatedFinCat, x: &CSet) -> Self {
+        let objects = category.object_count();
+        let mut into = vec![0usize; objects];
+        for &s in category.generating_set() {
+            into[category.cod(s) as usize] += 1;
         }
-        for i in 0..count {
-            start[i + 1] += start[i];
+        let mut counts: Vec<Vec<u32>> = (0..objects)
+            .map(|d| vec![0; x.size(d as u32) * into[d]])
+            .collect();
+        let mut slot = vec![0usize; objects];
+        for &s in category.generating_set() {
+            let d = category.cod(s) as usize;
+            let (j, k) = (slot[d], into[d]);
+            slot[d] += 1;
+            for &y in x.map(s) {
+                counts[d][y as usize * k + j] += 1;
+            }
         }
-        let mut fill = start.clone();
-        let mut items = vec![T::default(); start[count]];
-        for (index, item) in pairs {
-            items[fill[index]] = item;
-            fill[index] += 1;
-        }
-        Self { start, items }
+        Self { into, counts }
     }
-    fn get(&self, index: usize) -> &[T] {
-        &self.items[self.start[index]..self.start[index + 1]]
+    /// The counts of `x ∈ X(d)`, one per generator into `d`.
+    #[inline]
+    pub(crate) fn of(&self, d: usize, x: usize) -> &[u32] {
+        let k = self.into[d];
+        &self.counts[d][x * k..(x + 1) * k]
     }
 }
 
-/// A frame of the depth-first search: the variable branched on, its
-/// position in the order, the candidates still to try (`next..end`, values
-/// or positions in a preimage list), and the trail length before it was
-/// assigned.
-struct Frame {
-    var: usize,
-    position: usize,
-    next: usize,
-    end: usize,
-    /// Whether `next..end` are positions in [`Search::preimages`] (else
-    /// they are the values themselves).
-    listed: bool,
-    mark: usize,
-}
-
-/// The state of one search.
-struct Search<'a> {
+/// The constraints of one search ([`Prune`] for the search of
+/// `caylex_fincat::families`; see the module documentation).
+struct Constraints<'a> {
     /// The object of each variable; a variable is `offsets[c] + x` for the
     /// element `x ∈ X(c)`.
     object: Vec<u32>,
     offsets: Vec<usize>,
-    /// The sizes `|Y(c)|`.
-    range_sizes: Vec<usize>,
-    /// `Y(f)` for the `i`-th generator `f`.
-    maps: Vec<&'a [u32]>,
-    /// Arcs out of each variable `(target, generator slot)`, and into it
-    /// `(source, generator slot)`.
-    out_arcs: Lists<(u32, u32)>,
-    in_arcs: Lists<(u32, u32)>,
-    /// `Y(f)⁻¹(w)` for the `i`-th generator `f: c → d` and `w ∈ Y(d)`,
-    /// increasing, at `preimage_base[i] + w`.
-    preimages: Lists<u32>,
-    preimage_base: Vec<usize>,
-    /// The generator slots into each object, and for `monic` the number of
-    /// arcs of each of them into each variable (`|X(f)⁻¹(x)|`, aligned
-    /// with `into[c]`).
-    into: Vec<Vec<u32>>,
-    in_degrees: Lists<u32>,
-    /// The order in which free variables are chosen.
-    order: Vec<usize>,
-    values: Vec<u32>,
+    monic: bool,
+    epic: bool,
+    /// For `monic`: the preimage counts of `X` and of `Y`.
+    degrees: Option<(PreimageCounts, PreimageCounts)>,
     /// For `monic`/`epic`: how many variables take each value, per object.
     taken: Vec<Vec<u32>>,
     /// Unassigned variables per object, and values not yet taken.
     unassigned: Vec<usize>,
     untaken: Vec<usize>,
-    trail: Vec<usize>,
-    /// Scratch stack of [`Self::assign`].
-    pending: Vec<(usize, u32)>,
-    monic: bool,
-    epic: bool,
     allowed: Option<Allowed<'a>>,
 }
 
-const FREE: u32 = u32::MAX;
-
-impl<'a> Search<'a> {
-    fn new(
-        x: &'a CSet,
-        y: &'a CSet,
-        monic: bool,
-        epic: bool,
-        allowed: Option<Allowed<'a>>,
-    ) -> Self {
-        let c = &**x.category();
-        let objects = c.object_count();
-        let mut offsets = Vec::with_capacity(objects + 1);
-        let mut object = Vec::new();
-        for a in 0..objects {
-            offsets.push(object.len());
-            object.extend(std::iter::repeat_n(a as u32, x.size(a as u32)));
-        }
-        offsets.push(object.len());
-        let n = object.len();
-        let generators = c.generating_set();
-        // The arcs in the order of the generators, then of the elements.
-        let arcs = generators.iter().enumerate().flat_map(|(i, &s)| {
-            let (a, b) = (c.dom(s) as usize, c.cod(s) as usize);
-            let (from, to) = (offsets[a], offsets[b]);
-            x.map(s)
-                .iter()
-                .enumerate()
-                .map(move |(e, &t)| (from + e, to + t as usize, i as u32))
-        });
-        let out_arcs = Lists::new(n, arcs.clone().map(|(u, w, i)| (u, (w as u32, i))));
-        let in_arcs = Lists::new(n, arcs.map(|(u, w, i)| (w, (u as u32, i))));
-        let mut into: Vec<Vec<u32>> = vec![Vec::new(); objects];
-        for (i, &s) in generators.iter().enumerate() {
-            into[c.cod(s) as usize].push(i as u32);
-        }
-        let in_degrees = Lists::new(
-            if monic { n } else { 0 },
-            (0..if monic { n } else { 0 }).flat_map(|var| {
-                let (into, in_arcs) = (&into, &in_arcs);
-                into[object[var] as usize].iter().map(move |&i| {
-                    let arcs = in_arcs.get(var).iter().filter(|arc| arc.1 == i).count();
-                    (var, arcs as u32)
-                })
-            }),
-        );
-        let maps: Vec<&[u32]> = generators.iter().map(|&s| y.map(s)).collect();
-        let mut preimage_base = Vec::with_capacity(generators.len());
-        let mut total = 0;
-        for &s in generators {
-            preimage_base.push(total);
-            total += y.size(c.cod(s));
-        }
-        let preimages = Lists::new(
-            total,
-            maps.iter().zip(&preimage_base).flat_map(|(map, &base)| {
-                map.iter()
-                    .enumerate()
-                    .map(move |(v, &w)| (base + w as usize, v as u32))
-            }),
-        );
-        // A breadth-first order on the undirected graph of the arcs, each
-        // component from its least variable.
-        let mut order = Vec::with_capacity(n);
-        let mut seen = vec![false; n];
-        for start in 0..n {
-            if seen[start] {
-                continue;
-            }
-            seen[start] = true;
-            order.push(start);
-            let mut at = order.len() - 1;
-            while at < order.len() {
-                let v = order[at];
-                at += 1;
-                let next = out_arcs.get(v).iter().chain(in_arcs.get(v));
-                for &(w, _) in next {
-                    if !std::mem::replace(&mut seen[w as usize], true) {
-                        order.push(w as usize);
-                    }
-                }
-            }
-        }
-        let range_sizes: Vec<usize> = (0..objects).map(|a| y.size(a as u32)).collect();
-        let count = monic || epic;
-        let taken = range_sizes
-            .iter()
-            .map(|&m| if count { vec![0; m] } else { Vec::new() })
-            .collect();
-        Self {
-            object,
-            unassigned: (0..objects).map(|a| x.size(a as u32)).collect(),
-            untaken: range_sizes.clone(),
-            offsets,
-            range_sizes,
-            maps,
-            out_arcs,
-            in_arcs,
-            preimages,
-            preimage_base,
-            into,
-            in_degrees,
-            order,
-            values: vec![FREE; n],
-            taken,
-            trail: Vec::new(),
-            pending: Vec::new(),
-            monic,
-            epic,
-            allowed,
-        }
-    }
-
-    /// Assigns `v` to variable `var` and propagates along the arcs; `false`
-    /// (with the trail to undo) on a conflict.
-    fn assign(&mut self, var: usize, v: u32) -> bool {
-        let count = self.monic || self.epic;
-        self.pending.clear();
-        self.pending.push((var, v));
-        while let Some((var, v)) = self.pending.pop() {
-            match self.values[var] {
-                FREE => {}
-                w if w == v => continue,
-                _ => return false,
-            }
-            let a = self.object[var] as usize;
-            if self.monic && !self.fits(var, a, v) {
-                return false;
-            }
-            if let Some(allowed) = self.allowed {
-                if !allowed(a as u32, (var - self.offsets[a]) as u32, v) {
-                    return false;
-                }
-            }
-            self.values[var] = v;
-            self.trail.push(var);
-            if count {
-                let taken = &mut self.taken[a][v as usize];
-                if *taken == 0 {
-                    self.untaken[a] -= 1;
-                }
-                *taken += 1;
-            }
-            self.unassigned[a] -= 1;
-            if self.epic && self.unassigned[a] < self.untaken[a] {
-                return false;
-            }
-            for &(from, i) in self.in_arcs.get(var) {
-                let w = self.values[from as usize];
-                if w != FREE && self.maps[i as usize][w as usize] != v {
-                    return false;
-                }
-            }
-            for &(to, i) in self.out_arcs.get(var) {
-                let forced = self.maps[i as usize][v as usize];
-                self.pending.push((to as usize, forced));
-            }
-        }
-        true
-    }
-
+impl Constraints<'_> {
     /// For `monic`: whether `v ∈ Y(a)` is not taken yet and has at least
-    /// as many preimages as `var` under each generator into `a` (as many,
-    /// if `epic` too); see the module documentation.
-    fn fits(&self, var: usize, a: usize, v: u32) -> bool {
+    /// as many preimages as `x ∈ X(a)` under each generator into `a` (as
+    /// many, if `epic` too); see the module documentation.
+    #[inline]
+    fn fits(&self, a: usize, x: usize, v: u32) -> bool {
         if self.taken[a][v as usize] > 0 {
             return false;
         }
-        let degrees = self.into[a].iter().zip(self.in_degrees.get(var));
-        degrees.into_iter().all(|(&i, &arcs)| {
-            let list = self.preimage_base[i as usize] + v as usize;
-            let preimages = (self.preimages.start[list + 1] - self.preimages.start[list]) as u32;
-            arcs <= preimages && (!self.epic || arcs == preimages)
-        })
-    }
-
-    /// Undoes the assignments made since the trail had length `mark`.
-    fn undo(&mut self, mark: usize) {
-        let count = self.monic || self.epic;
-        while self.trail.len() > mark {
-            let var = self.trail.pop().expect("the trail is longer than the mark");
-            let (a, v) = (self.object[var] as usize, self.values[var]);
-            if count {
-                let taken = &mut self.taken[a][v as usize];
-                *taken -= 1;
-                if *taken == 0 {
-                    self.untaken[a] += 1;
-                }
-            }
-            self.unassigned[a] += 1;
-            self.values[var] = FREE;
+        let Some((in_x, in_y)) = &self.degrees else {
+            return true;
+        };
+        let (arcs, preimages) = (in_x.of(a, x), in_y.of(a, v as usize));
+        if self.epic {
+            arcs == preimages
+        } else {
+            arcs.iter()
+                .zip(preimages)
+                .all(|(&arcs, &preimages)| arcs <= preimages)
         }
     }
+}
 
-    /// The frame branching on the free variable `var` at `position` of the
-    /// order: its candidates are the smallest preimage `Y(f)⁻¹(w)` of an arc
-    /// `var → u` with `u` assigned `w`, or every value (see the module
-    /// documentation).
-    fn frame(&self, var: usize, position: usize) -> Frame {
-        let mut best: Option<(usize, usize)> = None;
-        for &(to, i) in self.out_arcs.get(var) {
-            let w = self.values[to as usize];
-            if w != FREE {
-                let list = self.preimage_base[i as usize] + w as usize;
-                let (lo, hi) = (self.preimages.start[list], self.preimages.start[list + 1]);
-                if best.is_none_or(|(l, h)| hi - lo < h - l) {
-                    best = Some((lo, hi));
-                }
-            }
+impl Prune for Constraints<'_> {
+    #[inline]
+    fn admits(&mut self, var: usize, v: u32) -> bool {
+        if !self.monic && self.allowed.is_none() {
+            return true;
         }
-        let mark = self.trail.len();
-        match best {
-            Some((next, end)) => Frame {
-                var,
-                position,
-                next,
-                end,
-                listed: true,
-                mark,
-            },
-            None => Frame {
-                var,
-                position,
-                next: 0,
-                end: self.range_sizes[self.object[var] as usize],
-                listed: false,
-                mark,
-            },
+        let a = self.object[var] as usize;
+        let x = var - self.offsets[a];
+        if self.monic && !self.fits(a, x, v) {
+            return false;
+        }
+        match self.allowed {
+            Some(allowed) => allowed(a as u32, x as u32, v),
+            None => true,
         }
     }
-
-    /// The components of the current (complete) assignment.
-    fn components(&self) -> Vec<Vec<u32>> {
-        self.offsets
-            .windows(2)
-            .map(|w| self.values[w[0]..w[1]].to_vec())
-            .collect()
+    #[inline]
+    fn assigned(&mut self, var: usize, v: u32) -> bool {
+        let a = self.object[var] as usize;
+        if self.monic || self.epic {
+            let taken = &mut self.taken[a][v as usize];
+            if *taken == 0 {
+                self.untaken[a] -= 1;
+            }
+            *taken += 1;
+        }
+        self.unassigned[a] -= 1;
+        !(self.epic && self.unassigned[a] < self.untaken[a])
     }
-
-    /// The depth-first search, calling `found` on each solution until it
-    /// returns `false`.
-    fn run(&mut self, found: &mut dyn FnMut(Vec<Vec<u32>>) -> Result<bool>) -> Result<()> {
-        let n = self.order.len();
-        let mut stack: Vec<Frame> = Vec::new();
-        let mut at = 0;
-        loop {
-            while at < n && self.values[self.order[at]] != FREE {
-                at += 1;
-            }
-            if at == n {
-                let surjective = !self.epic || self.untaken.iter().all(|&u| u == 0);
-                if surjective && !found(self.components())? {
-                    return Ok(());
-                }
-            } else {
-                stack.push(self.frame(self.order[at], at));
-            }
-            // The next candidate of the deepest frame that has one left.
-            loop {
-                let Some(frame) = stack.last_mut() else {
-                    return Ok(());
-                };
-                let (var, position, mark) = (frame.var, frame.position, frame.mark);
-                if frame.next == frame.end {
-                    stack.pop();
-                    self.undo(mark);
-                    continue;
-                }
-                let v = if frame.listed {
-                    self.preimages.items[frame.next]
-                } else {
-                    frame.next as u32
-                };
-                frame.next += 1;
-                self.undo(mark);
-                if self.assign(var, v) {
-                    at = position + 1;
-                    break;
-                }
+    #[inline]
+    fn unassigned(&mut self, var: usize, v: u32) {
+        let a = self.object[var] as usize;
+        if self.monic || self.epic {
+            let taken = &mut self.taken[a][v as usize];
+            *taken -= 1;
+            if *taken == 0 {
+                self.untaken[a] += 1;
             }
         }
+        self.unassigned[a] += 1;
+    }
+    fn complete(&self) -> bool {
+        !self.epic || self.untaken.iter().all(|&u| u == 0)
     }
 }
 
@@ -527,20 +291,80 @@ fn search(
     prepare(c, x, y, options)?;
     let monic = options.monic || options.iso;
     let epic = options.epic || options.iso;
-    let objects = c.category().object_count() as u32;
+    let category = &**c.category();
+    let objects = category.object_count();
     // Counting: no injection into a smaller set, no surjection onto a
     // larger one.
-    if (0..objects).any(|a| (monic && x.size(a) > y.size(a)) || (epic && x.size(a) < y.size(a))) {
+    if (0..objects as u32)
+        .any(|a| (monic && x.size(a) > y.size(a)) || (epic && x.size(a) < y.size(a)))
+    {
         return Ok(());
     }
-    let mut s = Search::new(x, y, monic, epic, allowed);
+    let mut offsets = Vec::with_capacity(objects + 1);
+    let mut object = Vec::new();
+    for a in 0..objects {
+        offsets.push(object.len());
+        object.extend(std::iter::repeat_n(a as u32, x.size(a as u32)));
+    }
+    offsets.push(object.len());
+    let generators = category.generating_set();
+    // The arcs `(c, x) → (d, X(f) x)` with the maps `Y(f)`, in the order of
+    // the generators, then of the elements.
+    let arcs = generators.iter().enumerate().flat_map(|(i, &s)| {
+        let (from, to) = (
+            offsets[category.dom(s) as usize],
+            offsets[category.cod(s) as usize],
+        );
+        x.map(s)
+            .iter()
+            .enumerate()
+            .map(move |(e, &t)| (from + e, to + t as usize, i as u32))
+    });
+    let maps = ArcMaps::new(
+        generators
+            .iter()
+            .map(|&s| (y.map(s), y.size(category.cod(s)))),
+    );
+    let sizes = object.iter().map(|&a| y.size(a)).collect();
+    let problem = Problem::new(sizes, &maps, arcs);
+    let range_sizes: Vec<usize> = (0..objects as u32).map(|a| y.size(a)).collect();
+    let taken = range_sizes
+        .iter()
+        .map(|&m| {
+            if monic || epic {
+                vec![0; m]
+            } else {
+                Vec::new()
+            }
+        })
+        .collect();
+    let constraints = Constraints {
+        unassigned: (0..objects as u32).map(|a| x.size(a)).collect(),
+        untaken: range_sizes,
+        object,
+        offsets: offsets.clone(),
+        monic,
+        epic,
+        degrees: monic.then(|| {
+            (
+                PreimageCounts::new(category, x),
+                PreimageCounts::new(category, y),
+            )
+        }),
+        taken,
+        allowed,
+    };
+    let mut s = Search::new(&problem, problem.breadth_first_order(), constraints);
     for &(a, e, v) in &options.initial {
-        let var = s.offsets[a as usize] + e as usize;
-        if !s.assign(var, v) {
+        if !s.assign(offsets[a as usize] + e as usize, v) {
             return Ok(());
         }
     }
-    s.run(&mut |components| {
+    s.try_run(|values| {
+        let components = offsets
+            .windows(2)
+            .map(|w| values[w[0]..w[1]].to_vec())
+            .collect();
         let map = NaturalMap::new(Arc::clone(x), Arc::clone(y), components)?;
         if !satisfies(&map, monic, epic, options) {
             return Err(Error::UniversalPropertyFails(

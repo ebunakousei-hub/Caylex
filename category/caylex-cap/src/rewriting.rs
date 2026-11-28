@@ -86,9 +86,9 @@
 use crate::category::Category;
 use crate::copresheaves::{CSet, Copresheaves, NaturalMap};
 use crate::error::{Error, Result};
-use crate::homsearch::{self, SearchOptions};
+use crate::homsearch::{self, PreimageCounts, SearchOptions};
 use crate::limits::{Cone, HasPushouts, IsomorphismTests};
-use caylex_fincat::{Copresheaf, ValidatedFinCat};
+use caylex_fincat::Copresheaf;
 use std::sync::Arc;
 
 /// A double-pushout rule `L ←l– K –r→ R` with `l` monic.
@@ -168,6 +168,24 @@ fn deleted(l: &NaturalMap) -> Vec<Vec<bool>> {
         .collect()
 }
 
+/// `removed[c][g]`: `g = m(x)` for some `x ∈ L(c)` that the rule deletes
+/// (`gone`, from [`deleted`]).
+fn removed(gone: &[Vec<bool>], m: &NaturalMap) -> Vec<Vec<bool>> {
+    let target = m.range();
+    m.components()
+        .iter()
+        .zip(gone)
+        .enumerate()
+        .map(|(a, (images, gone))| {
+            let mut out = vec![false; target.size(a as u32)];
+            for (&g, &gone) in images.iter().zip(gone) {
+                out[g as usize] |= gone;
+            }
+            out
+        })
+        .collect()
+}
+
 /// Which gluing condition fails for `l: K ↪ L` and `m: L → G`, or `None`
 /// if both hold (see the module documentation). [`Error::CategoryMismatch`]
 /// unless `l` is a natural map of `C`-sets of `c`,
@@ -188,10 +206,6 @@ pub fn gluing_conditions(
     let category = c.category();
     let target = m.range();
     let gone = deleted(l);
-    // `removed[c][g]`: `g = m(x)` for a deleted `x`.
-    let mut removed: Vec<Vec<bool>> = (0..category.object_count())
-        .map(|a| vec![false; target.size(a as u32)])
-        .collect();
     for (a, images) in m.components().iter().enumerate() {
         // The owner of each value: the first preimage, and whether it is kept.
         let mut owner: Vec<Option<(u32, bool)>> = vec![None; target.size(a as u32)];
@@ -206,11 +220,9 @@ pub fn gluing_conditions(
                 }
                 Some(_) => {}
             }
-            if !kept {
-                removed[a][g as usize] = true;
-            }
         }
     }
+    let removed = removed(&gone, m);
     for &s in category.generating_set() {
         let (a, b) = (category.dom(s) as usize, category.cod(s) as usize);
         for (g, &h) in target.map(s).iter().enumerate() {
@@ -237,18 +249,11 @@ pub fn pushout_complement(
     }
     let category = c.category();
     let target = m.range();
-    let gone = deleted(l);
     let objects = category.object_count();
     // The kept elements of `G`, increasing, and their positions.
     let mut kept: Vec<Vec<u32>> = Vec::with_capacity(objects);
     let mut position: Vec<Vec<u32>> = Vec::with_capacity(objects);
-    for (a, gone) in gone.iter().enumerate() {
-        let mut removed = vec![false; target.size(a as u32)];
-        for (x, &g) in m.components()[a].iter().enumerate() {
-            if gone[x] {
-                removed[g as usize] = true;
-            }
-        }
+    for (a, removed) in removed(&deleted(l), m).iter().enumerate() {
         let here: Vec<u32> = (0..target.size(a as u32) as u32)
             .filter(|&g| !removed[g as usize])
             .collect();
@@ -302,56 +307,27 @@ pub fn rewrite_match(c: &Copresheaves, rule: &Rule, m: &NaturalMap) -> Result<Re
     })
 }
 
-/// The preimage counts `|X(f)⁻¹(x)|` of a `C`-set, for every element `x ∈
-/// X(d)` and every generator `f` into `d`: `counts[d][x · k + j]` for the
-/// `j`-th of the `k` generators into `d` (in the order of the generating
-/// set).
-fn preimage_counts(category: &ValidatedFinCat, into: &[usize], x: &CSet) -> Vec<Vec<u32>> {
-    let mut counts: Vec<Vec<u32>> = (0..category.object_count())
-        .map(|d| vec![0; x.size(d as u32) * into[d]])
-        .collect();
-    let mut slot = vec![0usize; category.object_count()];
-    for &s in category.generating_set() {
-        let d = category.cod(s) as usize;
-        let (j, k) = (slot[d], into[d]);
-        slot[d] += 1;
-        for &y in x.map(s) {
-            counts[d][y as usize * k + j] += 1;
-        }
-    }
-    counts
-}
-
 /// The condition of the module documentation on monic matches: a deleted
 /// `y ∈ L(d)` may go to `g ∈ G(d)` only if `|G(f)⁻¹(g)| = |L(f)⁻¹(y)|` for
 /// every generator `f` into `d`.
 struct Dangling {
     deleted: Vec<Vec<bool>>,
-    /// The number of generators into each object.
-    into: Vec<usize>,
-    pattern: Vec<Vec<u32>>,
-    target: Vec<Vec<u32>>,
+    pattern: PreimageCounts,
+    target: PreimageCounts,
 }
 
 impl Dangling {
     fn new(c: &Copresheaves, l: &NaturalMap, target: &CSet) -> Self {
         let category = c.category();
-        let mut into = vec![0usize; category.object_count()];
-        for &s in category.generating_set() {
-            into[category.cod(s) as usize] += 1;
-        }
         Self {
             deleted: deleted(l),
-            pattern: preimage_counts(category, &into, l.range()),
-            target: preimage_counts(category, &into, target),
-            into,
+            pattern: PreimageCounts::new(category, l.range()),
+            target: PreimageCounts::new(category, target),
         }
     }
     fn allows(&self, d: u32, y: u32, g: u32) -> bool {
         let (d, y, g) = (d as usize, y as usize, g as usize);
-        let k = self.into[d];
-        !self.deleted[d][y]
-            || self.pattern[d][y * k..(y + 1) * k] == self.target[d][g * k..(g + 1) * k]
+        !self.deleted[d][y] || self.pattern.of(d, y) == self.target.of(d, g)
     }
 }
 

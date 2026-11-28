@@ -133,7 +133,7 @@ use crate::additive::{
     Biproduct, BiproductOf, HasCokernels, HasDirectSums, HasKernels, HasZeroObject, PreAdditive,
     derived,
 };
-use crate::category::{Category, FiniteHomSets};
+use crate::category::{Category, FiniteHomSets, same};
 use crate::error::{Error, Result};
 use crate::functor::Functor;
 use crate::limits::{Cone, ConeOf, IsomorphismTests, single_leg};
@@ -159,11 +159,6 @@ pub struct ChainComplex<C: Category> {
     lowest: i64,
     objects: Vec<C::Object>,
     differentials: Vec<C::Morphism>,
-}
-
-/// Whether two shared categories are equal, by pointer first.
-fn same_category<C: PartialEq>(a: &Arc<C>, b: &Arc<C>) -> bool {
-    Arc::ptr_eq(a, b) || a == b
 }
 
 impl<C: Category> ChainComplex<C> {
@@ -203,7 +198,7 @@ impl<C: Category + PartialEq> PartialEq for ChainComplex<C> {
     fn eq(&self, other: &Self) -> bool {
         self.lowest == other.lowest
             && self.objects == other.objects
-            && same_category(&self.category, &other.category)
+            && same(&self.category, &other.category)
             && self.differentials.len() == other.differentials.len()
             && self
                 .differentials
@@ -305,7 +300,7 @@ impl<C: PreAdditive + Clone + PartialEq> ChainComplexes<C> {
     fn admit(&self, x: &ChainComplex<C>) -> Result<()> {
         if x.lowest == self.lowest
             && x.objects.len() == self.length
-            && same_category(&x.category, &self.category)
+            && same(&x.category, &self.category)
         {
             Ok(())
         } else {
@@ -1070,14 +1065,7 @@ impl<C: HasKernels + HasCokernels + HasZeroObject + Clone + PartialEq> ChainComp
         let h = if cfg!(debug_assertions) {
             derived::homology(c, &incoming, &outgoing)?
         } else {
-            let kernel = c.kernel(&outgoing)?;
-            let lift = c.kernel_lift(&outgoing, &kernel, &incoming)?;
-            let cokernel = c.cokernel(&lift)?;
-            derived::Homology {
-                kernel,
-                lift,
-                cokernel,
-            }
+            derived::homology_of_complex(c, &incoming, &outgoing)?
         };
         Ok(DegreeHomology {
             outgoing,
@@ -1112,11 +1100,26 @@ impl<C: HasKernels + HasCokernels + HasZeroObject + Clone + PartialEq> ChainComp
         hy: &DegreeHomology<C>,
         component: &C::Morphism,
     ) -> Result<C::Morphism> {
+        let through = self
+            .category
+            .pre_compose(single_leg(&hx.cycles)?, component)?;
+        self.on_classes(&through, hy, hx)
+    }
+    /// The morphism of homology classes `H(from) → H(to)` induced by `m:
+    /// Z(from) → X` with `m ; d^X = 0` for the complex `X` of `to`: `m`
+    /// lifted into the cycles `Z(to)`, projected to `H(to)`, and colifted
+    /// along the boundaries of `from` (which `m` must send to boundaries).
+    /// [`Self::induced`] and the last steps of the connecting morphism.
+    fn on_classes(
+        &self,
+        m: &C::Morphism,
+        to: &DegreeHomology<C>,
+        from: &DegreeHomology<C>,
+    ) -> Result<C::Morphism> {
         let c = &*self.category;
-        let through = c.pre_compose(single_leg(&hx.cycles)?, component)?;
-        let z = c.kernel_lift(&hy.outgoing, &hy.cycles, &through)?;
-        let onto = c.pre_compose(&z, single_leg(&hy.homology)?)?;
-        c.cokernel_colift(&hx.boundaries, &hx.homology, &onto)
+        let cycle = c.kernel_lift(&to.outgoing, &to.cycles, m)?;
+        let onto = c.pre_compose(&cycle, single_leg(&to.homology)?)?;
+        c.cokernel_colift(&from.boundaries, &from.homology, &onto)
     }
     /// The homology functor `H_degree: complexes → C` ([`Error::OutOfRange`]
     /// for a degree outside the window).
@@ -1187,20 +1190,6 @@ impl<C: HasKernels + HasCokernels + HasZeroObject + HasLifts + IsomorphismTests 
                 "no lift along f_{k−1}, a kernel of g_{k−1}, of a map that g_{k−1} kills",
             ))
     }
-    /// Steps 3 and 4 of the connecting morphism: `w` into the cycles of
-    /// `A`, then through the homology (`ha` the homology of `A` at the
-    /// position below `hc`'s).
-    fn connecting_through(
-        &self,
-        w: &C::Morphism,
-        ha: &DegreeHomology<C>,
-        hc: &DegreeHomology<C>,
-    ) -> Result<C::Morphism> {
-        let c = &*self.category;
-        let w_cycle = c.kernel_lift(&ha.outgoing, &ha.cycles, w)?;
-        let onto = c.pre_compose(&w_cycle, single_leg(&ha.homology)?)?;
-        c.cokernel_colift(&hc.boundaries, &hc.homology, &onto)
-    }
     /// The connecting morphism `δ_degree: H_degree(C) → H_{degree−1}(A)` of a
     /// short exact sequence `0 → A –f→ B –g→ C → 0` (see the module
     /// documentation). At the lowest degree, `H_{lowest−1}(A) = 0` (the
@@ -1228,7 +1217,9 @@ impl<C: HasKernels + HasCokernels + HasZeroObject + HasLifts + IsomorphismTests 
         }
         let w = self.connecting_lift(f, g, k, &hc)?;
         let ha = self.degree_homology(&f.source, k - 1)?;
-        self.connecting_through(&w, &ha, &hc)
+        // Steps 3 and 4: `w` into the cycles of `A`, then through the
+        // homology.
+        self.on_classes(&w, &ha, &hc)
     }
     /// The long exact sequence of homology of `0 → A –f→ B –g→ C → 0`, from
     /// the highest degree down: `H_k(f), H_k(g), δ_k, H_{k−1}(f), …,
@@ -1255,7 +1246,7 @@ impl<C: HasKernels + HasCokernels + HasZeroObject + HasLifts + IsomorphismTests 
             if k > 0 {
                 let hc_k = hc.at(self, k)?;
                 let w = self.connecting_lift(f, g, k, hc_k)?;
-                out.push(self.connecting_through(&w, ha.at(self, k - 1)?, hc_k)?);
+                out.push(self.on_classes(&w, ha.at(self, k - 1)?, hc_k)?);
             }
         }
         Ok(out)

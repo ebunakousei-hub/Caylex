@@ -124,6 +124,15 @@ use std::sync::Arc;
 /// the end of a range of them fit in `u32`.
 const MAX_SIZE: usize = u32::MAX as usize;
 
+/// An error of the group layer, with the engine's errors as
+/// [`Error::Engine`] (as the engine reports them when called directly).
+fn engine(e: caylex_fincat::Error) -> Error {
+    match e {
+        caylex_fincat::Error::Engine(e) => Error::Engine(e),
+        e => Error::FinCat(e),
+    }
+}
+
 /// Whether two groups are the same for their `G`-sets: the same degree and
 /// the same generators (the objects depend on the generators).
 fn same_group(a: &Arc<DeloopedGroup>, b: &Arc<DeloopedGroup>) -> bool {
@@ -242,6 +251,15 @@ fn as_map(size: usize, p: &Permutation) -> Result<FinMap> {
     FinMap::new(size, size, p.images().to_vec())
 }
 
+/// The rows of a table (`table[i]` the images of generator `i`) as
+/// permutations; the coset spaces and the orbit maps are given this way.
+fn permutations(table: Vec<Vec<u32>>) -> Result<Vec<Permutation>> {
+    table
+        .into_iter()
+        .map(|t| Ok(Permutation::new(t)?))
+        .collect()
+}
+
 /// The orbits of the points `0..size` under the permutations, each
 /// increasing, ordered by their least point. (Under a finite group the
 /// orbits of the monoid the generators generate are the orbits of the
@@ -346,35 +364,18 @@ impl GSets {
             images,
         })
     }
-    /// The graph `Γ = ⟨(g_i, σ_i)⟩ ≤ Sym(n + size)` of generator images of
-    /// degree `size`, with the base of `G` first (a base of `Γ` exactly when
-    /// the first projection is injective, as it is for an action).
-    fn graph_of(
-        &self,
-        size: usize,
-        images: &[Permutation],
-    ) -> caylex_core::Result<PermutationGroup> {
-        let n = self.group.degree();
-        let pairs = self
-            .group
-            .generators()
-            .iter()
-            .zip(images)
-            .map(|(g, x)| {
-                let mut joined = g.images().to_vec();
-                joined.extend(x.images().iter().map(|&y| y + n as u32));
-                Permutation::new(joined)
-            })
-            .collect::<caylex_core::Result<Vec<_>>>()?;
-        PermutationGroup::with_base(n + size, pairs, self.group.group().base())
-    }
+    /// The graph `Γ = ⟨(g_i, σ_i)⟩ ≤ Sym(n + size)` of the action of `a`
+    /// (`DeloopedGroup::action_graph`, from the base of `G`).
     fn graph(&self, a: &GAction) -> Result<PermutationGroup> {
-        Ok(self.graph_of(a.size, &a.images)?)
+        self.group.action_graph(a.size, &a.images).map_err(engine)
     }
     /// Whether generator images (one per generator, each of degree `size`)
-    /// define an action: `|Γ| = |G|` (see the module documentation).
-    fn is_action(&self, size: usize, images: &[Permutation]) -> caylex_core::Result<bool> {
-        Ok(self.graph_of(size, images)?.order() == self.group.group().order())
+    /// define an action: `|Γ| = |G|` (`DeloopedGroup::extends_to_homomorphism`;
+    /// see the module documentation).
+    fn is_action(&self, size: usize, images: &[Permutation]) -> Result<bool> {
+        self.group
+            .extends_to_homomorphism(size, images)
+            .map_err(engine)
     }
 
     /// The `G`-set on `0..size` in which generator `i` acts by `images[i]`;
@@ -385,26 +386,7 @@ impl GSets {
     /// for the wrong number of images or an image of another degree. These
     /// are the errors of `DeloopedGroup::action`.
     pub fn gset(&self, size: usize, images: Vec<Permutation>) -> Result<GSet> {
-        let k = self.generator_count();
-        if images.len() != k {
-            return Err(Error::FinCat(caylex_fincat::Error::WrongLength {
-                what: "generator images",
-                expected: k,
-                actual: images.len(),
-            }));
-        }
-        if let Some(p) = images.iter().find(|p| p.degree() != size) {
-            return Err(Error::FinCat(caylex_fincat::Error::Engine(
-                caylex_core::Error::DegreeMismatch {
-                    expected: size,
-                    actual: p.degree(),
-                },
-            )));
-        }
-        let action = self
-            .is_action(size, &images)
-            .map_err(|e| Error::FinCat(caylex_fincat::Error::Engine(e)))?;
-        if !action {
+        if !self.group.extends_to_homomorphism(size, &images)? {
             return Err(Error::FinCat(caylex_fincat::Error::NotAHomomorphism));
         }
         Ok(self.raw(size, images))
@@ -472,6 +454,18 @@ impl GSets {
         } else {
             Err(Error::CategoryMismatch)
         }
+    }
+    /// [`GSets::check`], then [`Error::OutOfRange`] unless `x` is a point
+    /// of `a`.
+    fn check_point(&self, a: &GAction, x: u32) -> Result<()> {
+        self.check(a)?;
+        if x as usize >= a.size {
+            return Err(Error::OutOfRange {
+                what: "point of a G-set",
+                index: x as usize,
+            });
+        }
+        Ok(())
     }
     /// [`GSets::check`] for both ends of a map.
     fn check_map(&self, f: &Equivariant) -> Result<()> {
@@ -592,13 +586,7 @@ impl GSets {
     /// stabilizer onto `Stab_G(x)`). [`Error::OutOfRange`] unless `x` is a
     /// point of `a`.
     pub fn stabilizer(&self, a: &GSet, x: u32) -> Result<PermutationGroup> {
-        self.check(a)?;
-        if x as usize >= a.size {
-            return Err(Error::OutOfRange {
-                what: "point of a G-set",
-                index: x as usize,
-            });
-        }
+        self.check_point(a, x)?;
         self.projected_stabilizer(&self.graph(a)?, x)
     }
     /// The straight-line program of an element of `G` in its generators
@@ -738,11 +726,7 @@ impl GSets {
     ) -> Result<(GSet, Vec<Permutation>)> {
         let cosets = self.cosets(subgroup, limit)?;
         let size = cosets.representatives.len();
-        let images = cosets
-            .table
-            .into_iter()
-            .map(|t| Ok(Permutation::new(t)?))
-            .collect::<Result<Vec<_>>>()?;
+        let images = permutations(cosets.table)?;
         Ok((self.proven(size, images)?, cosets.representatives))
     }
     /// The orbits of `a` with their least points and stabilizers (one graph
@@ -779,13 +763,7 @@ impl GSets {
     /// point of the orbit is found once, and it is checked to be
     /// equivariant.
     pub fn orbit_map(&self, a: &GSet, x: u32, limit: usize) -> Result<Equivariant> {
-        self.check(a)?;
-        if x as usize >= a.size {
-            return Err(Error::OutOfRange {
-                what: "point of a G-set",
-                index: x as usize,
-            });
-        }
+        self.check_point(a, x)?;
         let k = self.generator_count();
         let mut number = vec![u32::MAX; a.size];
         number[x as usize] = 0;
@@ -806,10 +784,7 @@ impl GSets {
         if points.len() > limit {
             return Err(Error::LimitExceeded { limit });
         }
-        let images = table
-            .into_iter()
-            .map(|t| Ok(Permutation::new(t)?))
-            .collect::<Result<Vec<_>>>()?;
+        let images = permutations(table)?;
         // The action on the orbit, renumbered.
         let cosets = self.proven(points.len(), images)?;
         let map = FinMap::new(points.len(), a.size, points)?;

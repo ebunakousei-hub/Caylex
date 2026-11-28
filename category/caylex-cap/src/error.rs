@@ -92,6 +92,18 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+impl Error {
+    /// An error of the finite-category layer, its
+    /// [`caylex_fincat::Error::LimitExceeded`] read as this layer's
+    /// [`Error::LimitExceeded`] (the limit is the caller's).
+    pub(crate) fn from_fincat_limit(e: caylex_fincat::Error) -> Self {
+        match e {
+            caylex_fincat::Error::LimitExceeded { limit, .. } => Self::LimitExceeded { limit },
+            e => Self::FinCat(e),
+        }
+    }
+}
+
 impl From<caylex_fincat::Error> for Error {
     fn from(e: caylex_fincat::Error) -> Self {
         Self::FinCat(e)

@@ -448,8 +448,11 @@ pub mod derived {
     fn is_complex<C: PreAdditive>(c: &C, alpha: &C::Morphism, beta: &C::Morphism) -> Result<bool> {
         c.is_zero_for_morphisms(&c.pre_compose(alpha, beta)?)
     }
-    /// [`homology`] of a pair already known to be a complex.
-    fn homology_of_complex<C: HasKernels + HasCokernels>(
+    /// [`homology`] of a pair already known to be a complex (`α ; β = 0`,
+    /// not tested again): the kernel of `β`, the kernel lift of `α`, and
+    /// its cokernel. Shared with the homology of chain complexes
+    /// ([`crate::complexes`]), whose pairs are complexes by proof.
+    pub(crate) fn homology_of_complex<C: HasKernels + HasCokernels>(
         c: &C,
         alpha: &C::Morphism,
         beta: &C::Morphism,

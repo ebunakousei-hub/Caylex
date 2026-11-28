@@ -1,6 +1,14 @@
 //! Categories given by their basic operations, and the opposite category.
 use crate::error::{Error, Result};
 use std::fmt::Debug;
+use std::sync::Arc;
+
+/// Whether two shared values are the same: the same allocation, or equal
+/// (the pointer is compared first). Shared by the checks that a `C`-set,
+/// a category or a complex belongs where it is used.
+pub(crate) fn same<T: PartialEq + ?Sized>(a: &Arc<T>, b: &Arc<T>) -> bool {
+    Arc::ptr_eq(a, b) || a == b
+}
 
 /// A computable category, given by its basic operations (CAP's
 /// `IdentityMorphism`, `PreCompose`, `Source`, `Range`,
