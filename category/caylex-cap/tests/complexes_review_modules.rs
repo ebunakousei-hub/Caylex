@@ -465,6 +465,7 @@ fn connecting_morphisms_of_modules_against_vector_spaces() {
         }
     }
     assert!(through_pullback > 0);
+    eprintln!("degrees through the pullback: {through_pullback}");
 }
 
 /// The disk `(M –id→ M)` in window positions `at`, `at + 1`: contractible.

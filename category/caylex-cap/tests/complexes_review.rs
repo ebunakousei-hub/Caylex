@@ -11,7 +11,13 @@
 //!   kernels depend on the morphism and not only on the subobject (where
 //!   the two are not equal as matrices).
 //! - Chain homotopies against a brute-force search, also in a wider window
-//!   (the omitted components are zero), and in windows of length 1.
+//!   (the omitted components are zero), and in windows of length 1; the
+//!   functor laws of the shift and homology functors.
+//! - Complexes of complexes of matrices (with lifts by listing, where not
+//!   every object is projective): homology, the long exact sequence with
+//!   its connecting morphisms (through the pullback on a non-split
+//!   extension), truncations, shifts and cones, against the complexes of
+//!   matrices of their columns.
 use caylex_cap::additive::derived;
 use caylex_cap::complexes::{ChainComplex, ChainComplexes, ChainMap};
 use caylex_cap::{

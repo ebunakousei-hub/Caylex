@@ -52,19 +52,20 @@
 //! `(x, y) ↦ (−d x, f x + d y)`, as a matrix from summands to summands
 //! `[[−d, f], [0, d]]`. It squares to `(x, y) ↦ (d d x, −f d x + d f x +
 //! d d y) = 0`, as `f` is a chain map. (Weibel's cone, from my knowledge of
-//! it, has `−f` for `f`; the two are isomorphic by `(x, y) ↦ (−x, y)`.) The triangle `Y –i→ Cone(f)
-//! –p→ X[−1]` has `i(y) = (0, y)` and `p(x, y) = x`; both commute with the
-//! differentials (`X[−1]` has differential `−d`), and `0 → Y → Cone(f) →
-//! X[−1] → 0` is split exact in each degree. Its connecting morphism `δ_k:
-//! H_k(X[−1]) → H_{k−1}(Y)` is `H_{k−1}(f)` through the canonical
-//! isomorphism `φ: H_k(X[−1]) → H_{k−1}(X)` induced by the identity of
-//! `X_{k−1}` (see the shifts): `δ_k = φ ; H_{k−1}(f)`, as a cycle `x` lifts
-//! to `(x, 0)`, whose differential `(0, f x)` is `i(f x)`. When kernels and
-//! cokernels depend only on the subobject (the matrices, see the shifts),
-//! `φ` is the identity and `δ_k = H_{k−1}(f)` as morphisms; otherwise they
-//! need not be equal (`tests/complexes_review.rs` has a category of
-//! matrices with other kernel bases where they differ). `f` is a homotopy
-//! equivalence if and only if its cone is contractible ([`super::homotopy`]).
+//! it, has `−f` for `f`; the two are isomorphic by `(x, y) ↦ (−x, y)`.) The
+//! triangle `Y –i→ Cone(f) –p→ X[−1]` has `i(y) = (0, y)` and `p(x, y) =
+//! x`; both commute with the differentials (`X[−1]` has differential `−d`),
+//! and `0 → Y → Cone(f) → X[−1] → 0` is split exact in each degree. Its
+//! connecting morphism `δ_k: H_k(X[−1]) → H_{k−1}(Y)` is `H_{k−1}(f)`
+//! through the canonical isomorphism `φ: H_k(X[−1]) → H_{k−1}(X)` induced
+//! by the identity of `X_{k−1}` (see the shifts): `δ_k = φ ; H_{k−1}(f)`,
+//! as a cycle `x` lifts to `(x, 0)`, whose differential `(0, f x)` is `i(f
+//! x)`. When kernels and cokernels depend only on the subobject (the
+//! matrices, see the shifts), `φ` is the identity and `δ_k = H_{k−1}(f)` as
+//! morphisms; otherwise they need not be equal (`tests/complexes_review.rs`
+//! has a category of matrices with other kernel bases where they differ).
+//! `f` is a homotopy equivalence if and only if its cone is contractible
+//! ([`super::homotopy`]).
 use super::{ChainComplex, ChainComplexes, ChainMap};
 use crate::additive::{HasCokernels, HasDirectSums, HasKernels, HasZeroObject, PreAdditive};
 use crate::category::Category;
