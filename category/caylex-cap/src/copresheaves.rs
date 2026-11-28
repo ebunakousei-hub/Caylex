@@ -55,6 +55,7 @@ use crate::limits::{
     Cone, ConeOf, HasCoequalizers, HasCoproducts, HasDirectProducts, HasEqualizers,
     HasFiberProducts, HasInitialObject, HasPushouts, HasTerminalObject, IsomorphismTests,
 };
+use crate::presheaf_topos::ExponentialCache;
 use caylex_fincat::{Copresheaf, ValidatedFinCat};
 use std::sync::Arc;
 
@@ -131,15 +132,17 @@ impl NaturalMap {
 /// The category of `C`-sets over a finite category `C`. The exponentials
 /// list natural maps, at most `limit` per hom-set ([`Copresheaves::new`]
 /// sets [`Copresheaves::DEFAULT_LIMIT`], [`Copresheaves::with_limit`]
-/// another; [`Copresheaves::hom_limit`]).
+/// another; [`Copresheaves::hom_limit`]). It keeps the exponentials it
+/// computed last, shared by its clones (see `presheaf_topos`).
 #[derive(Clone, Debug)]
 pub struct Copresheaves {
     category: Arc<ValidatedFinCat>,
     limit: usize,
+    exponentials: ExponentialCache,
 }
 
 /// Two categories of `C`-sets are the same when their `C` is (the limit
-/// of the exponentials does not change the category).
+/// of the exponentials and the cache do not change the category).
 impl PartialEq for Copresheaves {
     fn eq(&self, other: &Self) -> bool {
         same_category(&self.category, &other.category)
@@ -264,12 +267,17 @@ impl Copresheaves {
         Self {
             category,
             limit: Self::DEFAULT_LIMIT,
+            exponentials: ExponentialCache::default(),
         }
     }
     /// The same category, listing at most `limit` natural maps per hom-set
-    /// for an exponential.
+    /// for an exponential (with an empty cache of exponentials).
     pub fn with_limit(self, limit: usize) -> Self {
-        Self { limit, ..self }
+        Self {
+            limit,
+            exponentials: ExponentialCache::default(),
+            ..self
+        }
     }
     /// The bound on the natural maps listed for an exponential.
     pub fn hom_limit(&self) -> usize {
@@ -277,6 +285,9 @@ impl Copresheaves {
     }
     pub fn category(&self) -> &Arc<ValidatedFinCat> {
         &self.category
+    }
+    pub(crate) fn exponentials(&self) -> &ExponentialCache {
+        &self.exponentials
     }
     fn objects(&self) -> u32 {
         self.category.object_count() as u32
