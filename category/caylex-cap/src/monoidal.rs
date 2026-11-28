@@ -27,7 +27,7 @@
 //! the default inverse of the transpose checks that `g` goes into `[a, b]`).
 //! A binary product (coproduct) cone of the underlying category with other
 //! than two legs is [`Error::WrongLength`].
-use crate::category::{Category, FiniteHomSets};
+use crate::category::Category;
 use crate::error::{Error, Result};
 use crate::limits::{
     Cone, ConeOf, HasCoproducts, HasDirectProducts, HasInitialObject, HasTerminalObject,
@@ -126,10 +126,16 @@ pub trait ClosedMonoidalCategory: MonoidalCategory {
     }
 }
 
-/// Delegates [`Category`] and [`FiniteHomSets`] to the wrapped category.
-macro_rules! wrapper {
+/// Delegates [`Category`] and [`crate::FiniteHomSets`] to the wrapped
+/// category of a newtype `$name<C>(pub C)`. With [`delegate_monoidal!`]
+/// (and `delegate_rigid!` of [`crate::duality`]), the wrappers of this
+/// crate that add one structure ([`CartesianMonoidal`],
+/// [`crate::RigidClosed`], [`crate::CanonicalPivotal`]) keep the rest of
+/// the wrapped category. The paths are absolute, so the macros need no
+/// imports where they are used.
+macro_rules! delegate_category {
     ($name:ident) => {
-        impl<C: Category> Category for $name<C> {
+        impl<C: $crate::category::Category> $crate::category::Category for $name<C> {
             type Object = C::Object;
             type Morphism = C::Morphism;
             fn source(&self, f: &C::Morphism) -> C::Object {
@@ -141,7 +147,7 @@ macro_rules! wrapper {
             fn identity_morphism(&self, a: &C::Object) -> C::Morphism {
                 self.0.identity_morphism(a)
             }
-            fn pre_compose(&self, f: &C::Morphism, g: &C::Morphism) -> Result<C::Morphism> {
+            fn pre_compose(&self, f: &C::Morphism, g: &C::Morphism) -> $crate::Result<C::Morphism> {
                 self.0.pre_compose(f, g)
             }
             fn is_equal_for_morphisms(&self, f: &C::Morphism, g: &C::Morphism) -> bool {
@@ -154,18 +160,76 @@ macro_rules! wrapper {
                 self.0.is_well_defined_morphism(f)
             }
         }
-        impl<C: FiniteHomSets> FiniteHomSets for $name<C> {
+        impl<C: $crate::category::FiniteHomSets> $crate::category::FiniteHomSets for $name<C> {
             fn morphisms(
                 &self,
                 a: &C::Object,
                 b: &C::Object,
                 limit: usize,
-            ) -> Result<Vec<C::Morphism>> {
+            ) -> $crate::Result<Vec<C::Morphism>> {
                 self.0.morphisms(a, b, limit)
             }
         }
     };
 }
+pub(crate) use delegate_category;
+
+/// Delegates [`MonoidalCategory`] to the wrapped category (see
+/// [`delegate_category!`]).
+macro_rules! delegate_monoidal {
+    ($name:ident) => {
+        impl<C: $crate::monoidal::MonoidalCategory> $crate::monoidal::MonoidalCategory
+            for $name<C>
+        {
+            fn tensor_unit(&self) -> $crate::Result<C::Object> {
+                self.0.tensor_unit()
+            }
+            fn tensor_product_on_objects(
+                &self,
+                a: &C::Object,
+                b: &C::Object,
+            ) -> $crate::Result<C::Object> {
+                self.0.tensor_product_on_objects(a, b)
+            }
+            fn tensor_product_on_morphisms(
+                &self,
+                f: &C::Morphism,
+                g: &C::Morphism,
+            ) -> $crate::Result<C::Morphism> {
+                self.0.tensor_product_on_morphisms(f, g)
+            }
+            fn associator_left_to_right(
+                &self,
+                a: &C::Object,
+                b: &C::Object,
+                c: &C::Object,
+            ) -> $crate::Result<C::Morphism> {
+                self.0.associator_left_to_right(a, b, c)
+            }
+            fn associator_right_to_left(
+                &self,
+                a: &C::Object,
+                b: &C::Object,
+                c: &C::Object,
+            ) -> $crate::Result<C::Morphism> {
+                self.0.associator_right_to_left(a, b, c)
+            }
+            fn left_unitor(&self, a: &C::Object) -> $crate::Result<C::Morphism> {
+                self.0.left_unitor(a)
+            }
+            fn left_unitor_inverse(&self, a: &C::Object) -> $crate::Result<C::Morphism> {
+                self.0.left_unitor_inverse(a)
+            }
+            fn right_unitor(&self, a: &C::Object) -> $crate::Result<C::Morphism> {
+                self.0.right_unitor(a)
+            }
+            fn right_unitor_inverse(&self, a: &C::Object) -> $crate::Result<C::Morphism> {
+                self.0.right_unitor_inverse(a)
+            }
+        }
+    };
+}
+pub(crate) use delegate_monoidal;
 
 /// The two legs of a cone computed for two objects ([`Error::WrongLength`]
 /// if the category gave another number, rather than a panic).
@@ -198,7 +262,7 @@ const COPRODUCT_LEGS: &str = "legs of a binary coproduct";
 /// projections by universal morphisms, so the axioms hold by uniqueness.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CartesianMonoidal<C>(pub C);
-wrapper!(CartesianMonoidal);
+delegate_category!(CartesianMonoidal);
 
 impl<C: HasDirectProducts + HasTerminalObject> CartesianMonoidal<C> {
     fn product(&self, a: &C::Object, b: &C::Object) -> Result<ConeOf<C>> {
@@ -381,7 +445,7 @@ impl<C: CartesianClosed + HasTerminalObject> ClosedMonoidalCategory for Cartesia
 /// [`CartesianMonoidal`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct CocartesianMonoidal<C>(pub C);
-wrapper!(CocartesianMonoidal);
+delegate_category!(CocartesianMonoidal);
 
 impl<C: HasCoproducts + HasInitialObject> CocartesianMonoidal<C> {
     fn coproduct(&self, a: &C::Object, b: &C::Object) -> Result<ConeOf<C>> {

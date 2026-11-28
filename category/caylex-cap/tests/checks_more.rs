@@ -189,6 +189,8 @@ mod old {
             hom.push(row);
         }
         let n = objects.len();
+        // The reference indexes the hom-sets as the code it reproduces did.
+        #[allow(clippy::needless_range_loop)]
         for i in 0..n {
             for j in 0..n {
                 for k in 0..n {
@@ -268,6 +270,8 @@ mod old {
             hom.push(row);
         }
         let n = objects.len();
+        // The reference indexes the hom-sets as the code it reproduces did.
+        #[allow(clippy::needless_range_loop)]
         for i in 0..n {
             for j in 0..n {
                 for k in 0..n {

@@ -9,9 +9,12 @@ use std::fmt;
 pub enum Error {
     /// `f ; g` with `range(f) ≠ source(g)`.
     NotComposable,
-    /// Morphisms that should share source and range do not.
+    /// Morphisms that should share source and range do not; also a
+    /// morphism that should be an endomorphism (parallel to the identity of
+    /// its source: the argument of a trace, a matrix to invert) and is not.
     NotParallel,
-    /// Morphisms that should share their range (or source) do not.
+    /// Morphisms that should share their range (or source) do not, or a
+    /// morphism does not have the ends an operation requires.
     NotADiagram,
     /// Test morphisms do not form a cone (or cocone) over the diagram, so
     /// no universal morphism is defined.
@@ -36,7 +39,13 @@ pub enum Error {
     TooLarge,
     /// More than `limit` results would be enumerated.
     LimitExceeded { limit: usize },
-    /// The universal object does not exist in this category.
+    /// An exact computation leaves the range of its integers (`what`): the
+    /// numerators and denominators of cyclotomic numbers are `i128`.
+    Overflow(&'static str),
+    /// The universal object does not exist in this category, or the
+    /// category lacks the structure (`what`) an operation needs: the
+    /// braiding or the pivotal structure of a [`crate::FusionCategory`]
+    /// that has none.
     DoesNotExist(&'static str),
     /// A checked universal property fails (`what`): a bug in a
     /// construction, never an answer.
@@ -68,6 +77,7 @@ impl fmt::Display for Error {
             Self::NoLift => write!(f, "no lift exists"),
             Self::TooLarge => write!(f, "the result would have more than 2^32 elements"),
             Self::LimitExceeded { limit } => write!(f, "more than {limit} results"),
+            Self::Overflow(what) => write!(f, "integer overflow in exact arithmetic: {what}"),
             Self::DoesNotExist(what) => write!(f, "the {what} does not exist"),
             Self::UniversalPropertyFails(what) => write!(f, "the universal property fails: {what}"),
             Self::AxiomFails(what) => write!(f, "a category axiom fails: {what}"),
