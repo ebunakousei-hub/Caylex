@@ -40,6 +40,11 @@
 //! | `DualOnObjects`, `DualOnMorphisms`, `EvaluationForDual`, `CoevaluationForDual`, `MorphismToBidual`, `TraceMap`, `RankMorphism` | [`RigidMonoidalCategory`], [`PivotalCategory`], [`SphericalCategory`]; [`duality`] (mates, traces, dimensions, `δ: a → a**`, twists), [`RigidClosed`], [`CanonicalPivotal`] |
 //! | (dagger categories, not in CAP) | [`DaggerCategory`], [`DaggerMonoidalCategory`], [`DaggerSymmetricMonoidalCategory`] |
 //! | (fusion and modular categories) | [`FusionRules`], [`FusionCategory`], [`fusion::modular`], [`fusion::examples`] over [`Field`]s ([`PrimeField`], [`Cyclotomic`]) |
+//! | `FinGSetsForCAP` (finite `G`-sets; orbits, stabilizers, cosets, marks) | [`GSets`], [`gsets::Restriction`], [`gsets::Induction`] |
+//! | `ComplexesCategoriesForCAP`, homology, connecting morphisms | [`complexes`] |
+//! | Catlab: `homomorphism`, `homomorphisms`, `is_homomorphic` (`monic`, `epic`, `iso`, `initial`) | [`homsearch`] |
+//! | Catlab: `AlgebraicRewriting` (DPO rules, gluing conditions, pushout complements, `rewrite`) | [`rewriting`] |
+//! | Catlab: `DataMigrations` (`Δ`, `Σ`, `Π` and their units and counits) | [`functor::instances::Restriction`], [`migration`] |
 //!
 //! Instances: [`FinSets`] (finite sets, a topos), [`Copresheaves`] (the
 //! `C`-sets over a finite category, limits and colimits pointwise, a
@@ -55,7 +60,12 @@
 //! (skeletal multiplicity-free fusion categories over `F_p` or an exact
 //! cyclotomic field `Q(ζ_n)`, with braidings, pivotal and spherical
 //! structures, and their modular data: dimensions, twists, the `S` and `T`
-//! matrices, Gauss sums, the central charge). [`check`] verifies
+//! matrices, Gauss sums, the central charge); [`GSets`] (the finite `G`-sets
+//! of a permutation group, a topos, with the group theory of the Caylex
+//! engine); chain complexes over an abelian category ([`complexes`]); and,
+//! for `C`-sets, the constrained homomorphism search ([`homsearch`]),
+//! double-pushout rewriting ([`rewriting`]), exponentials (so that
+//! [`Copresheaves`] is a topos) and data migration ([`migration`]). [`check`] verifies
 //! by definition, where hom-sets can be listed: universal properties (also
 //! of arbitrary finite diagrams), the category, functor, preadditive,
 //! monoidal, braided and closed axioms, naturality, the preservation of
@@ -111,6 +121,7 @@
 pub mod additive;
 pub mod category;
 pub mod check;
+pub mod complexes;
 pub mod constructions;
 mod copresheaves;
 pub mod diagrams;
@@ -121,11 +132,16 @@ mod finite;
 mod finsets;
 pub mod functor;
 pub mod fusion;
+pub mod gsets;
 pub mod hom_structure;
+pub mod homsearch;
 pub mod limits;
 mod matrices;
+pub mod migration;
 pub mod monoidal;
+mod presheaf_topos;
 mod relations;
+pub mod rewriting;
 pub mod search;
 pub mod structure;
 pub mod subobjects;
@@ -155,6 +171,7 @@ pub use functor::{
     OppositeFunctor, PostWhiskering, PreWhiskering, VerticalComposite,
 };
 pub use fusion::{FusionCategory, FusionMorphism, FusionRules};
+pub use gsets::{Equivariant, GAction, GSet, GSets};
 pub use hom_structure::{ByListing, HasHomomorphismStructure};
 pub use limits::{
     Cone, ConeOf, HasCoequalizers, HasCoproducts, HasDirectProducts, HasEqualizers,
