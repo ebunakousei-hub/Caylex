@@ -2960,9 +2960,15 @@ impl PermutationGroup {
                 chain.rebase_raw(&prefix)?;
             }
         }
+        // Only the levels and their trees are read; the strong list and the
+        // other bookkeeping of `finish_storage` are not needed. The levels
+        // made by the base changes get rows (`settle_caches`): the chain is
+        // kept for further cosets (measured: a third of the instructions of
+        // a first coset of `M24`, a quarter of a later one of `Alt(101)`).
         if chain.base != self.base {
             chain.compact_arena()?;
-            chain.finish_storage_settled()?;
+            checkpoint()?;
+            chain.settle_caches();
         }
         Ok(LexChain {
             group: chain,
