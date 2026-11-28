@@ -3004,21 +3004,37 @@ impl PermutationGroup {
     fn build_lex_chain(&self) -> Result<LexChain> {
         let mut chain = self.clone();
         let mut prefix: Vec<u32> = Vec::new();
+        // `U = S_depth ∪ ⋃_{j > depth} D_j` with `D_j = S_j \ S_{j-1}`: an
+        // element of `S_j` not in `S_{j-1}` is in `D_j`, and otherwise in
+        // `S_{j-1}`, down to `S_depth`. Deeper levels mostly repeat their
+        // parents' generators, so this scans far fewer than all of `U`
+        // (measured: the scan was most of a first coset of `C2^30`). The
+        // `D_j` are computed only when level `depth` fixes the point, and
+        // again only after the next base change.
+        let mut fresh: Option<Vec<Vec<GeneratorId>>> = None;
         for point in 0..self.degree as u32 {
             checkpoint()?;
-            let tail = &chain.levels[prefix.len()..];
+            let depth = prefix.len();
+            let tail = &chain.levels[depth..];
             // `G^(depth)` is trivial: every later point is fixed.
             if tail.iter().all(|l| l.orbit.len() == 1) {
                 break;
             }
-            let moved = tail.iter().any(|l| {
-                l.generators
+            let moves = |id: &GeneratorId| chain.arena.get(*id).images()[point as usize] != point;
+            let moved = tail[0].generators.iter().any(moves)
+                || fresh.get_or_insert_with(|| chain.level_differences())[depth + 1..]
                     .iter()
-                    .any(|&id| chain.arena.get(id).images()[point as usize] != point)
-            });
+                    .flatten()
+                    .any(moves);
             if moved {
                 prefix.push(point);
-                chain.rebase_raw(&prefix)?;
+                // The base starts with the old prefix; if it continues with
+                // `point` (as when it is lexicographic), it starts with the
+                // new one and nothing changes.
+                if chain.base.get(depth) != Some(&point) {
+                    chain.rebase_raw(&prefix)?;
+                    fresh = None;
+                }
             }
         }
         // Only the levels and their trees are read; the strong list and the
@@ -3042,6 +3058,31 @@ impl PermutationGroup {
             group: chain,
             depth: prefix.len(),
         })
+    }
+
+    /// `D_j = S_j \ S_{j-1}` for every level `j` (`D_0 = S_0`), as arena ids.
+    fn level_differences(&self) -> Vec<Vec<GeneratorId>> {
+        let mut marked = vec![false; self.arena.permutations.len()];
+        let mut out = Vec::with_capacity(self.levels.len());
+        let mut previous: &[GeneratorId] = &[];
+        for level in &self.levels {
+            for id in previous {
+                marked[id.0] = true;
+            }
+            out.push(
+                level
+                    .generators
+                    .iter()
+                    .copied()
+                    .filter(|id| !marked[id.0])
+                    .collect(),
+            );
+            for id in previous {
+                marked[id.0] = false;
+            }
+            previous = &level.generators;
+        }
+        out
     }
 
     /// Evaluate a 1-based signed word over `strong_generators()`.
