@@ -110,6 +110,14 @@ impl NaturalMap {
     pub fn components(&self) -> &[Vec<u32>] {
         &self.components
     }
+    /// The source `C`-set.
+    pub fn source(&self) -> &CSet {
+        &self.source
+    }
+    /// The range `C`-set.
+    pub fn range(&self) -> &CSet {
+        &self.range
+    }
     /// The component at `c` as a map of finite sets.
     pub fn component(&self, c: u32) -> FinMap {
         FinMap::raw(
@@ -120,10 +128,22 @@ impl NaturalMap {
     }
 }
 
-/// The category of `C`-sets over a finite category `C`.
-#[derive(Clone, Debug, PartialEq)]
+/// The category of `C`-sets over a finite category `C`. The exponentials
+/// list natural maps, at most `limit` per hom-set ([`Copresheaves::new`]
+/// sets [`Copresheaves::DEFAULT_LIMIT`], [`Copresheaves::with_limit`]
+/// another; [`Copresheaves::hom_limit`]).
+#[derive(Clone, Debug)]
 pub struct Copresheaves {
     category: Arc<ValidatedFinCat>,
+    limit: usize,
+}
+
+/// Two categories of `C`-sets are the same when their `C` is (the limit
+/// of the exponentials does not change the category).
+impl PartialEq for Copresheaves {
+    fn eq(&self, other: &Self) -> bool {
+        same_category(&self.category, &other.category)
+    }
 }
 
 /// The shapes of the finite limits and colimits, each computed pointwise by
@@ -238,8 +258,22 @@ fn preceded_by(first: &[u32], leg: &FinMap) -> FinMap {
 }
 
 impl Copresheaves {
+    /// The bound on the natural maps listed for an exponential, by default.
+    pub const DEFAULT_LIMIT: usize = 1 << 16;
     pub fn new(category: Arc<ValidatedFinCat>) -> Self {
-        Self { category }
+        Self {
+            category,
+            limit: Self::DEFAULT_LIMIT,
+        }
+    }
+    /// The same category, listing at most `limit` natural maps per hom-set
+    /// for an exponential.
+    pub fn with_limit(self, limit: usize) -> Self {
+        Self { limit, ..self }
+    }
+    /// The bound on the natural maps listed for an exponential.
+    pub fn hom_limit(&self) -> usize {
+        self.limit
     }
     pub fn category(&self) -> &Arc<ValidatedFinCat> {
         &self.category

@@ -88,6 +88,21 @@
 //! subobjects is checked likewise: each operation once per element or
 //! pair, the containment `m ≤ n` (by listing) once per pair of distinct
 //! morphisms compared.
+//!
+//! **Coherence and axioms.** The monoidal, braided, rigid, pivotal,
+//! spherical, ribbon and dagger monoidal structures have two checks. The
+//! coherence part (`monoidal_coherence`, `pivotal_coherence`, …) computes
+//! the structure morphisms on the given objects and lists no hom-set, so it
+//! applies to categories whose hom-sets are infinite (the fusion categories
+//! over `Q(ζ_n)` of [`crate::fusion`]). The full check (`monoidal_axioms`,
+//! `pivotal_axioms`, …) runs it and adds the conditions quantified over
+//! listed morphisms: functoriality and naturality. Where one part is empty
+//! only the other exists: [`dagger_axioms`] is about morphisms alone, and
+//! [`dagger_braided_coherence`] and [`dagger_duality_coherence`] about the
+//! structure morphisms alone.
+mod duality;
+pub use duality::*;
+
 use crate::additive::{HasCokernels, HasDirectSums, HasKernels, PreAdditive};
 use crate::category::{Category, FiniteHomSets, Opposite};
 use crate::diagrams::{DiagramOf, HasFiniteColimits, HasFiniteLimits};
@@ -1763,36 +1778,33 @@ fn tensors_of_morphisms<C: FiniteHomSets + MonoidalCategory>(
     })
 }
 
-/// The axioms of a monoidal category on the given objects, over the listed
-/// morphisms among them, in this order:
-///
-/// 1. the unit and each `a ⊗ b` are well-defined objects;
-/// 2. `λ_a: 1 ⊗ a → a` and `ρ_a: a ⊗ 1 → a` and their inverses, and
-///    `α_{a,b,c}: (a ⊗ b) ⊗ c → a ⊗ (b ⊗ c)` and its inverse, are inverse
-///    pairs of well-defined morphisms between these objects;
-/// 3. the triangle `α_{a,1,b} ; (id_a ⊗ λ_b) = ρ_a ⊗ id_b` and the pentagon
-///    `(α_{a,b,c} ⊗ id_d) ; α_{a,b⊗c,d} ; (id_a ⊗ α_{b,c,d}) = α_{a⊗b,c,d}
-///    ; α_{a,b,c⊗d}`, for all pairs and quadruples of the objects;
-/// 4. `⊗` is a bifunctor: `f ⊗ g` is a well-defined morphism `a ⊗ b → a' ⊗
-///    b'` for all listed `f: a → a'` and `g: b → b'`, `id_a ⊗ id_b =
-///    id_{a⊗b}`, and `(f ⊗ g) ; (f' ⊗ g') = (f ; f') ⊗ (g ; g')` for all
-///    listed `f': a' → a''` and `g': b' → b''`;
-/// 5. `λ` and `ρ` are natural, `(id_1 ⊗ f) ; λ_{a'} = λ_a ; f` and `(f ⊗
-///    id_1) ; ρ_{a'} = ρ_a ; f`, and so is `α`, `((f ⊗ g) ⊗ h) ;
-///    α_{a',b',c'} = α_{a,b,c} ; (f ⊗ (g ⊗ h))`, for all listed `f`, `g` and
-///    `h`.
-///
-/// The unitors and associators among the objects are computed once, as
-/// is `f ⊗ g` for each pair of listed morphisms, and `(f ; f') ⊗ (g ; g')`
-/// is read at the listed morphisms equal to `f ; f'` and `g ; g'` (where
-/// they must be), so that an instance of the bifunctor law costs one
-/// composite (see the module documentation, "Axioms, by tables"; `⊗` takes
-/// equal morphisms to equal values).
-pub fn monoidal_axioms<C: FiniteHomSets + MonoidalCategory>(
+/// The coherence part of the monoidal axioms on the given objects: steps 1
+/// to 3 of [`monoidal_axioms`] (the unit and the tensor products are
+/// well-defined objects, the unitors and associators inverse pairs between
+/// them, the triangle and the pentagon). It lists no hom-set, so it applies
+/// to categories over infinite fields; the naturality of the structure and
+/// the bifunctor laws (steps 4 and 5) are left to [`monoidal_axioms`], or
+/// to a proof (as for the fusion categories of [`crate::fusion`], where
+/// they hold by construction).
+pub fn monoidal_coherence<C: MonoidalCategory>(c: &C, objects: &[C::Object]) -> Result<()> {
+    monoidal_structure(c, objects).map(|_| ())
+}
+
+/// What the coherence part of the monoidal axioms computes, kept for the
+/// naturality part.
+struct MonoidalStructure<C: Category> {
+    unit: C::Object,
+    tensors: Vec<C::Object>,
+    lambda: Vec<C::Morphism>,
+    rho: Vec<C::Morphism>,
+    alphas: Vec<C::Morphism>,
+}
+
+/// Steps 1 to 3 of [`monoidal_axioms`].
+fn monoidal_structure<C: MonoidalCategory>(
     c: &C,
     objects: &[C::Object],
-    limit: usize,
-) -> Result<()> {
+) -> Result<MonoidalStructure<C>> {
     let axiom = Error::AxiomFails;
     let tm = |f: &C::Morphism, g: &C::Morphism| c.tensor_product_on_morphisms(f, g);
     let to = |a: &C::Object, b: &C::Object| c.tensor_product_on_objects(a, b);
@@ -1871,6 +1883,60 @@ pub fn monoidal_axioms<C: FiniteHomSets + MonoidalCategory>(
             }
         }
     }
+    Ok(MonoidalStructure {
+        unit,
+        tensors,
+        lambda,
+        rho,
+        alphas,
+    })
+}
+
+/// The axioms of a monoidal category on the given objects, over the listed
+/// morphisms among them, in this order:
+///
+/// 1. the unit and each `a ⊗ b` are well-defined objects;
+/// 2. `λ_a: 1 ⊗ a → a` and `ρ_a: a ⊗ 1 → a` and their inverses, and
+///    `α_{a,b,c}: (a ⊗ b) ⊗ c → a ⊗ (b ⊗ c)` and its inverse, are inverse
+///    pairs of well-defined morphisms between these objects;
+/// 3. the triangle `α_{a,1,b} ; (id_a ⊗ λ_b) = ρ_a ⊗ id_b` and the pentagon
+///    `(α_{a,b,c} ⊗ id_d) ; α_{a,b⊗c,d} ; (id_a ⊗ α_{b,c,d}) = α_{a⊗b,c,d}
+///    ; α_{a,b,c⊗d}`, for all pairs and quadruples of the objects;
+/// 4. `⊗` is a bifunctor: `f ⊗ g` is a well-defined morphism `a ⊗ b → a' ⊗
+///    b'` for all listed `f: a → a'` and `g: b → b'`, `id_a ⊗ id_b =
+///    id_{a⊗b}`, and `(f ⊗ g) ; (f' ⊗ g') = (f ; f') ⊗ (g ; g')` for all
+///    listed `f': a' → a''` and `g': b' → b''`;
+/// 5. `λ` and `ρ` are natural, `(id_1 ⊗ f) ; λ_{a'} = λ_a ; f` and `(f ⊗
+///    id_1) ; ρ_{a'} = ρ_a ; f`, and so is `α`, `((f ⊗ g) ⊗ h) ;
+///    α_{a',b',c'} = α_{a,b,c} ; (f ⊗ (g ⊗ h))`, for all listed `f`, `g` and
+///    `h`.
+///
+/// The unitors and associators among the objects are computed once, as
+/// is `f ⊗ g` for each pair of listed morphisms, and `(f ; f') ⊗ (g ; g')`
+/// is read at the listed morphisms equal to `f ; f'` and `g ; g'` (where
+/// they must be), so that an instance of the bifunctor law costs one
+/// composite (see the module documentation, "Axioms, by tables"; `⊗` takes
+/// equal morphisms to equal values).
+pub fn monoidal_axioms<C: FiniteHomSets + MonoidalCategory>(
+    c: &C,
+    objects: &[C::Object],
+    limit: usize,
+) -> Result<()> {
+    let axiom = Error::AxiomFails;
+    let tm = |f: &C::Morphism, g: &C::Morphism| c.tensor_product_on_morphisms(f, g);
+    let id = |a: &C::Object| c.identity_morphism(a);
+    let eq = |f: &C::Morphism, g: &C::Morphism| c.is_equal_for_morphisms(f, g);
+    let n = objects.len();
+    // 1 to 3.
+    let MonoidalStructure {
+        unit,
+        tensors,
+        lambda,
+        rho,
+        alphas,
+    } = monoidal_structure(c, objects)?;
+    let t = |i: usize, j: usize| &tensors[i * n + j];
+    let alpha = |i: usize, j: usize, k: usize| &alphas[(i * n + j) * n + k];
     // 4.
     let listing = Listing::new(c, objects, limit)?;
     let products = tensors_of_morphisms(c, &listing, &tensors)?;
@@ -1948,22 +2014,33 @@ pub fn monoidal_axioms<C: FiniteHomSets + MonoidalCategory>(
     Ok(())
 }
 
-/// The axioms of a braiding on the given objects, over the listed
-/// morphisms among them: `σ_{a,b}: a ⊗ b → b ⊗ a` and its inverse are an
-/// inverse pair of well-defined morphisms; with `symmetric`, `σ_{a,b} ;
-/// σ_{b,a} = id`; the hexagons `α ; σ_{a,b⊗c} ; α = (σ_{a,b} ⊗ id) ; α ;
-/// (id ⊗ σ_{a,c})` and `α⁻¹ ; σ_{a⊗b,c} ; α⁻¹ = (id ⊗ σ_{b,c}) ; α⁻¹ ;
-/// (σ_{a,c} ⊗ id)` hold for all triples; and `σ` is natural, `(f ⊗ g) ;
-/// σ_{a',b'} = σ_{a,b} ; (g ⊗ f)` for all listed `f: a → a'` and `g: b →
-/// b'` (each `f ⊗ g` a well-defined morphism `a ⊗ b → a' ⊗ b'`). The
-/// braidings and associators among the objects and each `f ⊗ g` are
-/// computed once.
-pub fn braided_axioms<C: FiniteHomSets + BraidedMonoidalCategory>(
+/// The coherence part of the braided axioms on the given objects: the
+/// braidings and their inverses are inverse pairs, symmetric when asked,
+/// and satisfy the two hexagons; without the naturality of `σ`, which
+/// [`braided_axioms`] checks over listed morphisms (see
+/// [`monoidal_coherence`]).
+pub fn braided_coherence<C: BraidedMonoidalCategory>(
     c: &C,
     objects: &[C::Object],
     symmetric: bool,
-    limit: usize,
 ) -> Result<()> {
+    braided_structure(c, objects, symmetric).map(|_| ())
+}
+
+/// What the coherence part of the braided axioms computes, kept for the
+/// naturality part: the tensor products of the objects and the braidings
+/// among them (both at `i · n + j`).
+struct BraidedStructure<C: Category> {
+    tensors: Vec<C::Object>,
+    sigmas: Vec<C::Morphism>,
+}
+
+/// Everything [`braided_axioms`] checks before the naturality of `σ`.
+fn braided_structure<C: BraidedMonoidalCategory>(
+    c: &C,
+    objects: &[C::Object],
+    symmetric: bool,
+) -> Result<BraidedStructure<C>> {
     let axiom = Error::AxiomFails;
     let tm = |f: &C::Morphism, g: &C::Morphism| c.tensor_product_on_morphisms(f, g);
     let id = |a: &C::Object| c.identity_morphism(a);
@@ -2019,6 +2096,30 @@ pub fn braided_axioms<C: FiniteHomSets + BraidedMonoidalCategory>(
             return Err(axiom("second hexagon"));
         }
     }
+    Ok(BraidedStructure { tensors, sigmas })
+}
+
+/// The axioms of a braiding on the given objects, over the listed
+/// morphisms among them: `σ_{a,b}: a ⊗ b → b ⊗ a` and its inverse are an
+/// inverse pair of well-defined morphisms; with `symmetric`, `σ_{a,b} ;
+/// σ_{b,a} = id`; the hexagons `α ; σ_{a,b⊗c} ; α = (σ_{a,b} ⊗ id) ; α ;
+/// (id ⊗ σ_{a,c})` and `α⁻¹ ; σ_{a⊗b,c} ; α⁻¹ = (id ⊗ σ_{b,c}) ; α⁻¹ ;
+/// (σ_{a,c} ⊗ id)` hold for all triples; and `σ` is natural, `(f ⊗ g) ;
+/// σ_{a',b'} = σ_{a,b} ; (g ⊗ f)` for all listed `f: a → a'` and `g: b →
+/// b'` (each `f ⊗ g` a well-defined morphism `a ⊗ b → a' ⊗ b'`). The
+/// braidings and associators among the objects and each `f ⊗ g` are
+/// computed once.
+pub fn braided_axioms<C: FiniteHomSets + BraidedMonoidalCategory>(
+    c: &C,
+    objects: &[C::Object],
+    symmetric: bool,
+    limit: usize,
+) -> Result<()> {
+    let axiom = Error::AxiomFails;
+    let eq = |f: &C::Morphism, g: &C::Morphism| c.is_equal_for_morphisms(f, g);
+    let n = objects.len();
+    let BraidedStructure { tensors, sigmas } = braided_structure(c, objects, symmetric)?;
+    let sigma = |i: usize, j: usize| &sigmas[i * n + j];
     let listing = Listing::new(c, objects, limit)?;
     let products = tensors_of_morphisms(c, &listing, &tensors)?;
     for (i, i2, j, j2) in quadruples(n) {

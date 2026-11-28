@@ -91,7 +91,10 @@ dependencies = [
 name = "caylex-cap"
 version = "7.0.0"
 dependencies = [
+ "caylex-bsgs",
+ "caylex-core",
  "caylex-fincat",
+ "caylex-permutation",
 ]
 
 [[package]]
