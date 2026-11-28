@@ -15,6 +15,14 @@ publish.workspace = true
 # (see category/README.md).
 [dependencies]
 caylex-fincat = { path = "../caylex-fincat" }
+# The permutation-group engine, for the category of G-sets (`gsets`).
+caylex-core.workspace = true
+caylex-permutation.workspace = true
+caylex-bsgs.workspace = true
+
+[dev-dependencies]
+caylex-bsgs.workspace = true
+caylex-permutation.workspace = true
 
 [lints]
 workspace = true

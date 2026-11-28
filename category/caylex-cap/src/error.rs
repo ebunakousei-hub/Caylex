@@ -56,6 +56,8 @@ pub enum Error {
     CategoryMismatch,
     /// An error of the finite-category layer.
     FinCat(caylex_fincat::Error),
+    /// An error of the permutation-group engine (for [`crate::GSets`]).
+    Engine(caylex_core::Error),
 }
 
 impl fmt::Display for Error {
@@ -83,6 +85,7 @@ impl fmt::Display for Error {
             Self::AxiomFails(what) => write!(f, "a category axiom fails: {what}"),
             Self::CategoryMismatch => write!(f, "objects of different categories"),
             Self::FinCat(e) => write!(f, "{e}"),
+            Self::Engine(e) => write!(f, "engine: {e}"),
         }
     }
 }
@@ -92,6 +95,12 @@ impl std::error::Error for Error {}
 impl From<caylex_fincat::Error> for Error {
     fn from(e: caylex_fincat::Error) -> Self {
         Self::FinCat(e)
+    }
+}
+
+impl From<caylex_core::Error> for Error {
+    fn from(e: caylex_core::Error) -> Self {
+        Self::Engine(e)
     }
 }
 
