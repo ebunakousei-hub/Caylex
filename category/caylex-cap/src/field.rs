@@ -436,12 +436,16 @@ pub(crate) fn try_map<T, U>(
 /// Runs `f` on a zeroed scratch buffer of `len` integers, on the stack when
 /// it is short.
 fn with_scratch<R>(len: usize, f: impl FnOnce(&mut [i128]) -> R) -> R {
-    if len <= 16 {
-        let mut buf = [0i128; 16];
-        f(&mut buf[..len])
+    if len <= 8 {
+        f(&mut [0i128; 8][..len])
+    } else if len <= 16 {
+        f(&mut [0i128; 16][..len])
+    } else if len <= 32 {
+        f(&mut [0i128; 32][..len])
+    } else if len <= 64 {
+        f(&mut [0i128; 64][..len])
     } else if len <= 128 {
-        let mut buf = [0i128; 128];
-        f(&mut buf[..len])
+        f(&mut [0i128; 128][..len])
     } else {
         f(&mut vec![0i128; len])
     }
@@ -493,7 +497,18 @@ impl Cyclotomic {
     /// basis) over `den ≠ 0`, in lowest terms: zero if `num` is, else the
     /// sign moved to the numerator and `gcd(content(num), |den|)` divided
     /// out.
-    fn finish(&self, num: &mut [i128], mut den: i128) -> Result<CyclotomicNumber> {
+    fn finish(&self, num: &[i128], den: i128) -> Result<CyclotomicNumber> {
+        if den != 0 && num.iter().all(|&x| x == 0) {
+            return Ok(self.zero());
+        }
+        let mut s = Vec::with_capacity(num.len() + 1);
+        s.extend_from_slice(num);
+        self.finish_owned(s, den)
+    }
+
+    /// [`Cyclotomic::finish`] on a numerator already in its own vector
+    /// (of length `φ(n)`), which becomes the storage of the element.
+    fn finish_owned(&self, mut num: Vec<i128>, mut den: i128) -> Result<CyclotomicNumber> {
         debug_assert_eq!(num.len(), self.degree());
         if den == 0 {
             return Err(Error::NotInvertible);
@@ -507,14 +522,15 @@ impl Cyclotomic {
                 *x = x.checked_neg().ok_or_else(overflow)?;
             }
         }
-        let g = gcd_with(den.unsigned_abs(), num);
-        let mut s = Vec::with_capacity(num.len() + 1);
-        for &x in num.iter() {
-            s.push(div_exact(x, g)?);
+        let g = gcd_with(den.unsigned_abs(), &num);
+        if g != 1 {
+            for x in num.iter_mut() {
+                *x = div_exact(*x, g)?;
+            }
         }
-        s.push(div_exact(den, g)?);
+        num.push(div_exact(den, g)?);
         Ok(CyclotomicNumber {
-            repr: Repr::Nonzero(s.into_boxed_slice()),
+            repr: Repr::Nonzero(num.into_boxed_slice()),
         })
     }
 
@@ -522,7 +538,8 @@ impl Cyclotomic {
     /// the power basis) over `den ≠ 0`, in lowest terms.
     fn normalize(&self, mut num: Vec<i128>, den: i128) -> Result<CyclotomicNumber> {
         num.resize(self.degree(), 0);
-        self.finish(&mut num, den)
+        num.reserve_exact(1);
+        self.finish_owned(num, den)
     }
 
     /// `c` reduced modulo `Φ_n` in place (any length at least `φ(n)`): the
@@ -641,7 +658,7 @@ impl Cyclotomic {
         with_scratch((k + 1).max(d), |c| {
             c[k] = 1;
             self.reduce_in_place(c)?;
-            self.finish(&mut c[..d], 1)
+            self.finish(&c[..d], 1)
         })
     }
     /// The rational number `num / den` ([`Error::NotInvertible`] for `den =
@@ -681,7 +698,7 @@ impl Cyclotomic {
                 c[at] = add_i(c[at], x)?;
             }
             self.reduce_in_place(c)?;
-            self.finish(&mut c[..d], den)
+            self.finish(&c[..d], den)
         })
     }
 
@@ -827,7 +844,7 @@ impl Cyclotomic {
             for x in &mut z {
                 *x = mul_i(*x, den)?;
             }
-            return self.finish(&mut z, num[j]);
+            return self.finish_owned(z, num[j]);
         }
         let power = |g: u64, e: u32| (0..e).fold(1u64, |acc, _| acc * g % n);
         let mut beta: Option<Vec<i128>> = None;
@@ -868,7 +885,7 @@ impl Cyclotomic {
         for x in &mut beta {
             *x = mul_i(*x, den)?;
         }
-        self.finish(&mut beta, norm[0])
+        self.finish_owned(beta, norm[0])
     }
 }
 
@@ -900,22 +917,20 @@ impl Field for Cyclotomic {
         let Some((nb, db)) = b.parts() else {
             return Ok(a.clone());
         };
-        let d = self.degree();
-        with_scratch(d, |num| {
-            if da == db {
-                for ((o, &x), &y) in num.iter_mut().zip(na).zip(nb) {
-                    *o = add_i(x, y)?;
-                }
-                return self.finish(num, da);
+        let mut num = Vec::with_capacity(self.degree() + 1);
+        if da == db {
+            for (&x, &y) in na.iter().zip(nb) {
+                num.push(add_i(x, y)?);
             }
-            let g = gcd_u(da.unsigned_abs(), db.unsigned_abs());
-            let (fa, fb) = (div_exact(db, g)?, div_exact(da, g)?);
-            let den = mul_i(da, fa)?;
-            for ((o, &x), &y) in num.iter_mut().zip(na).zip(nb) {
-                *o = add_i(mul_i(x, fa)?, mul_i(y, fb)?)?;
-            }
-            self.finish(num, den)
-        })
+            return self.finish_owned(num, da);
+        }
+        let g = gcd_u(da.unsigned_abs(), db.unsigned_abs());
+        let (fa, fb) = (div_exact(db, g)?, div_exact(da, g)?);
+        let den = mul_i(da, fa)?;
+        for (&x, &y) in na.iter().zip(nb) {
+            num.push(add_i(mul_i(x, fa)?, mul_i(y, fb)?)?);
+        }
+        self.finish_owned(num, den)
     }
     fn negate(&self, a: &CyclotomicNumber) -> Result<CyclotomicNumber> {
         let Repr::Nonzero(s) = &a.repr else {
@@ -975,7 +990,7 @@ impl Field for Cyclotomic {
             with_scratch((la + lb - 1).max(d), |c| {
                 Self::convolve(xa, yb, c)?;
                 self.reduce_in_place(c)?;
-                self.finish(&mut c[..d], den)
+                self.finish(&c[..d], den)
             })
         })
     }
