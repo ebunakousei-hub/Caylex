@@ -26,8 +26,8 @@
 use caylex_cap::additive::derived;
 use caylex_cap::complexes::{ChainComplex, ChainComplexes, ChainMap};
 use caylex_cap::{
-    Category, ConeOf, Error, FiniteHomSets, HasCokernels, HasDirectSums, HasKernels, HasLifts,
-    HasZeroObject, IsomorphismTests, Matrix, MatrixCategory, PreAdditive, Result, check,
+    BiproductOf, Category, ConeOf, Error, FiniteHomSets, HasCokernels, HasDirectSums, HasKernels,
+    HasLifts, HasZeroObject, IsomorphismTests, Matrix, MatrixCategory, PreAdditive, Result, check,
 };
 
 const LIMIT: usize = 1 << 16;
@@ -1355,6 +1355,28 @@ impl HasCokernels for Stubborn {
     }
 }
 
+impl HasDirectSums for Stubborn {
+    fn direct_sum(&self, summands: &[usize]) -> Result<BiproductOf<Self>> {
+        self.c.direct_sum(summands)
+    }
+    fn universal_morphism_into_direct_sum(
+        &self,
+        sum: &BiproductOf<Self>,
+        test: &usize,
+        tau: &[Matrix],
+    ) -> Result<Matrix> {
+        self.c.universal_morphism_into_direct_sum(sum, test, tau)
+    }
+    fn universal_morphism_from_direct_sum(
+        &self,
+        sum: &BiproductOf<Self>,
+        test: &usize,
+        tau: &[Matrix],
+    ) -> Result<Matrix> {
+        self.c.universal_morphism_from_direct_sum(sum, test, tau)
+    }
+}
+
 impl IsomorphismTests for Stubborn {
     fn is_monomorphism(&self, f: &Matrix) -> Result<bool> {
         self.c.is_monomorphism(f)
@@ -1387,17 +1409,18 @@ impl HasLifts for Stubborn {
     }
 }
 
-/// Step 1 of the connecting morphism without a lift along `g_k` is
-/// [`Error::NoLift`] (the recipe cannot compute `δ`); step 2 without one
-/// along `f_{k−1}` contradicts exactness: fa69d4b reported it as `NoLift`
-/// too, now [`Error::UniversalPropertyFails`]. The snake example, where
-/// `g_1` and `f_0` are not isomorphisms.
+/// Without a lift along `g_k` (as if the cycles were not projective) the
+/// connecting morphism goes through the pullback of the cycles and `g_k`,
+/// and is the same map (fa69d4b reported [`Error::NoLift`] there); without
+/// one along `f_{k−1}`, which contradicts exactness, it is
+/// [`Error::UniversalPropertyFails`]. The snake example, where `g_1` and
+/// `f_0` are not isomorphisms.
 #[test]
 fn the_errors_of_the_connecting_morphism() {
     let c = MatrixCategory::new(3).unwrap();
     for (along, expected) in [
-        (Along::Epis, "NoLift"),
-        (Along::Monos, "UniversalPropertyFails"),
+        (Along::Epis, None),
+        (Along::Monos, Some("UniversalPropertyFails")),
     ] {
         let s = Stubborn { c, along };
         let ch = ChainComplexes::new(s.clone(), 0, 2).unwrap();
@@ -1411,9 +1434,29 @@ fn the_errors_of_the_connecting_morphism() {
         let g = ch.chain_map(&b, &q, vec![pi.clone(), pi]).unwrap();
         let name = |e: Error| format!("{e:?}");
         let delta = ch.connecting_morphism(&f, &g, 1).map_err(name);
-        assert!(delta.unwrap_err().starts_with(expected), "{along:?}");
-        let les = ch.long_exact_sequence(&f, &g).map(|_| ()).map_err(name);
-        assert!(les.unwrap_err().starts_with(expected), "{along:?}");
+        let les = ch.long_exact_sequence(&f, &g).map_err(name);
+        match expected {
+            Some(expected) => {
+                assert!(delta.unwrap_err().starts_with(expected), "{along:?}");
+                assert!(les.unwrap_err().starts_with(expected), "{along:?}");
+            }
+            None => {
+                // The same map as with every lift available.
+                let plain = ChainComplexes::new(c, 0, 2).unwrap();
+                let pa = plain.complex(vec![1, 1], vec![m(&c, 1, 1, &[0])]).unwrap();
+                let pb = plain
+                    .complex(vec![2, 2], vec![m(&c, 2, 2, &[0, 0, 1, 0])])
+                    .unwrap();
+                let pq = plain.complex(vec![1, 1], vec![m(&c, 1, 1, &[0])]).unwrap();
+                let (iota, pi) = (m(&c, 1, 2, &[1, 0]), m(&c, 2, 1, &[0, 1]));
+                let pf = plain.chain_map(&pa, &pb, vec![iota.clone(), iota]).unwrap();
+                let pg = plain.chain_map(&pb, &pq, vec![pi.clone(), pi]).unwrap();
+                let expected = plain.connecting_morphism(&pf, &pg, 1).unwrap();
+                assert_eq!(delta.unwrap(), expected);
+                assert_eq!(les.unwrap(), plain.long_exact_sequence(&pf, &pg).unwrap());
+                ch.check_long_exact_sequence(&f, &g).unwrap();
+            }
+        }
         // At the lowest degree no lift is needed.
         assert!(ch.connecting_morphism(&f, &g, 0).is_ok());
         // Not short exact, not composable, outside the window.
@@ -1515,4 +1558,245 @@ fn universal_morphisms_refuse_non_cones() {
             .map(|_| ()),
         Err(Error::NotACone)
     );
+}
+
+/// The connecting morphisms through the pullback (every lift along a
+/// non-invertible epimorphism refused) are those through a lift, on random
+/// short exact sequences: the whole long exact sequence agrees.
+#[test]
+fn the_pullback_route_agrees_with_the_lift_on_random_sequences() {
+    for (p, length) in [(2, 4), (3, 4), (5, 3)] {
+        let r = Random::new(p, 0, length);
+        let fp = &r.fp;
+        let stubborn = Stubborn {
+            c: r.c,
+            along: Along::Epis,
+        };
+        let sch = ChainComplexes::new(stubborn, 0, length).unwrap();
+        let mut rng = Lcg(77 + u64::from(p) * 13 + length as u64);
+        for _ in 0..8 {
+            let (dims, ds) = r.random_complex(&mut rng, 5);
+            let pair = random_pair(fp, &mut rng, &dims, &ds);
+            let to = |x: &[M]| -> Vec<Matrix> { x.iter().map(|d| d.to(&r.c)).collect() };
+            let b = r.complex(&dims, &ds);
+            let a = r.complex(&pair.a_dims, &pair.a_ds);
+            let c = r.complex(&pair.c_dims, &pair.c_ds);
+            let f = r.chain_map(&a, &b, &pair.f);
+            let g = r.chain_map(&b, &c, &pair.g);
+            let sb = sch.complex(dims.clone(), to(&ds)).unwrap();
+            let sa = sch.complex(pair.a_dims.clone(), to(&pair.a_ds)).unwrap();
+            let sc = sch.complex(pair.c_dims.clone(), to(&pair.c_ds)).unwrap();
+            let sf = sch.chain_map(&sa, &sb, to(&pair.f)).unwrap();
+            let sg = sch.chain_map(&sb, &sc, to(&pair.g)).unwrap();
+            assert_eq!(
+                sch.long_exact_sequence(&sf, &sg).unwrap(),
+                r.ch.long_exact_sequence(&f, &g).unwrap()
+            );
+            sch.check_long_exact_sequence(&sf, &sg).unwrap();
+        }
+    }
+}
+
+/// The homology dimensions of a complex, by the crate.
+fn betti_of(ch: &ChainComplexes<MatrixCategory>, x: &ChainComplex<MatrixCategory>) -> Vec<usize> {
+    (0..ch.length())
+        .map(|k| {
+            ch.homology_object(x, ch.lowest_degree() + k as i64)
+                .unwrap()
+        })
+        .collect()
+}
+
+/// A random complex and a random chain map out of it into another, over a
+/// window.
+fn random_map(
+    r: &Random,
+    rng: &mut Lcg,
+    top: usize,
+) -> (
+    ChainComplex<MatrixCategory>,
+    ChainComplex<MatrixCategory>,
+    ChainMap<MatrixCategory>,
+) {
+    let (xd, xs) = r.random_complex(rng, top);
+    let (yd, ys) = r.random_complex(rng, top);
+    let f = r.random_chain_map(rng, (&xd, &xs), (&yd, &ys));
+    let (x, y) = (r.complex(&xd, &xs), r.complex(&yd, &ys));
+    let f = r.chain_map(&x, &y, &f);
+    (x, y, f)
+}
+
+#[test]
+fn padding_restriction_and_shifts() {
+    let r = Random::new(3, -1, 4);
+    let mut rng = Lcg(901);
+    let wide = r.ch.widened(2, 3).unwrap();
+    assert_eq!((wide.lowest_degree(), wide.length()), (-3, 9));
+    for _ in 0..10 {
+        let (x, _, f) = random_map(&r, &mut rng, 4);
+        let padded = r.ch.pad(&x, &wide).unwrap();
+        let betti = betti_of(&r.ch, &x);
+        let wide_betti = betti_of(&wide, &padded);
+        assert_eq!(wide_betti[2..6], betti[..]);
+        assert!(
+            wide_betti[..2]
+                .iter()
+                .chain(&wide_betti[6..])
+                .all(|&b| b == 0)
+        );
+        assert_eq!(r.ch.restrict(&padded, &wide).unwrap(), x);
+        let pf = r.ch.pad_map(&f, &wide).unwrap();
+        assert_eq!(
+            r.ch.restrict_map(&pf, &wide).unwrap().components(),
+            f.components()
+        );
+        // Shifts: `H_k(X[n]) = H_{k+n}(X)`, and `X[n][−n] = X`.
+        for n in [-2i64, -1, 1, 3] {
+            let shifted = r.ch.shifted(n).unwrap();
+            let xn = r.ch.shift(&x, n).unwrap();
+            assert_eq!(xn.lowest_degree(), -1 - n);
+            assert_eq!(betti_of(&shifted, &xn), betti);
+            assert_eq!(shifted.shift(&xn, -n).unwrap(), x);
+            let fnn = r.ch.shift_map(&f, n).unwrap();
+            assert_eq!(
+                shifted.shift_map(&fnn, -n).unwrap().components(),
+                f.components()
+            );
+        }
+    }
+    // A complex with a nonzero object outside does not restrict; other
+    // windows are refused.
+    let (x, _, _) = random_map(&r, &mut rng, 4);
+    let narrow = ChainComplexes::new(r.c, 0, 2).unwrap();
+    let nonzero =
+        r.ch.complex(vec![1, 1, 1, 1], vec![m(&r.c, 1, 1, &[0]); 3])
+            .unwrap();
+    assert!(matches!(
+        narrow.restrict(&nonzero, &r.ch),
+        Err(Error::NotWellDefined(_))
+    ));
+    assert!(matches!(wide.pad(&x, &r.ch), Err(Error::CategoryMismatch)));
+}
+
+#[test]
+fn truncations_keep_the_homology_on_their_side() {
+    let r = Random::new(5, 0, 5);
+    let mut rng = Lcg(77);
+    for _ in 0..10 {
+        let (x, _, _) = random_map(&r, &mut rng, 4);
+        let betti = betti_of(&r.ch, &x);
+        for n in -1..=5i64 {
+            let (above, into) = r.ch.good_truncation_above(&x, n).unwrap();
+            let (below, onto) = r.ch.good_truncation_below(&x, n).unwrap();
+            let (ba, bb) = (betti_of(&r.ch, &above), betti_of(&r.ch, &below));
+            for k in 0..5i64 {
+                let i = k as usize;
+                if k >= n {
+                    assert_eq!(ba[i], betti[i]);
+                    let h = r.ch.homology_morphism(&into, k).unwrap();
+                    assert!(r.c.is_isomorphism(&h).unwrap());
+                } else {
+                    assert_eq!(ba[i], 0);
+                }
+                if k <= n {
+                    assert_eq!(bb[i], betti[i]);
+                    let h = r.ch.homology_morphism(&onto, k).unwrap();
+                    assert!(r.c.is_isomorphism(&h).unwrap());
+                } else {
+                    assert_eq!(bb[i], 0);
+                }
+            }
+            // `σ_{≤n} X → X → σ_{≥n+1} X` is short exact, with its long
+            // exact sequence.
+            let (low, inclusion) = r.ch.brutal_truncation_below(&x, n).unwrap();
+            let (_, projection) = r.ch.brutal_truncation_above(&x, n + 1).unwrap();
+            assert_eq!(inclusion.source(), &low);
+            r.ch.check_long_exact_sequence(&inclusion, &projection)
+                .unwrap();
+        }
+    }
+}
+
+#[test]
+fn the_mapping_cone_and_its_triangle() {
+    let r = Random::new(3, 0, 4);
+    let mut rng = Lcg(4242);
+    for _ in 0..12 {
+        let (x, _, f) = random_map(&r, &mut rng, 4);
+        let cone = r.ch.mapping_cone(&f).unwrap();
+        let wide = &cone.complexes;
+        assert_eq!((wide.lowest_degree(), wide.length()), (0, 5));
+        // The triangle is short exact, and its connecting morphism is `H(f)`.
+        wide.check_long_exact_sequence(&cone.inclusion, &cone.projection)
+            .unwrap();
+        let fx = r.ch.pad_map(&f, wide).unwrap();
+        for k in 1..5i64 {
+            let delta = wide
+                .connecting_morphism(&cone.inclusion, &cone.projection, k)
+                .unwrap();
+            let hf = wide.homology_morphism(&fx, k - 1).unwrap();
+            // Equal as matrices: `H_k(X[−1])` and `H_{k−1}(X)` are computed
+            // with the same bases (the kernels and cokernels of `±d`).
+            assert_eq!(delta, hf);
+        }
+        // `f` is a quasi-isomorphism iff the cone is acyclic; over a field,
+        // iff it is a homotopy equivalence, iff the cone is contractible.
+        let quasi = (0..4i64).all(|k| {
+            let h = r.ch.homology_morphism(&f, k).unwrap();
+            r.c.is_isomorphism(&h).unwrap()
+        });
+        let acyclic = betti_of(wide, &cone.cone).iter().all(|&b| b == 0);
+        assert_eq!(quasi, acyclic);
+        assert_eq!(r.ch.is_homotopy_equivalence(&f).unwrap(), quasi);
+        assert_eq!(wide.is_contractible(&cone.cone).unwrap(), acyclic);
+        let _ = x;
+    }
+    // The cone of the identity is contractible.
+    let (x, _, _) = random_map(&r, &mut rng, 4);
+    let id = r.ch.identity_morphism(&x);
+    assert!(r.ch.is_homotopy_equivalence(&id).unwrap());
+}
+
+#[test]
+fn homotopies_are_found_exactly_between_maps_equal_on_homology() {
+    let r = Random::new(2, -1, 4);
+    let fp = &r.fp;
+    let mut rng = Lcg(31337);
+    let mut found = 0;
+    for _ in 0..16 {
+        let (xd, xs) = r.random_complex(&mut rng, 4);
+        let (yd, ys) = r.random_complex(&mut rng, 4);
+        let (x, y) = (r.complex(&xd, &xs), r.complex(&yd, &ys));
+        let f = r.chain_map(
+            &x,
+            &y,
+            &r.random_chain_map(&mut rng, (&xd, &xs), (&yd, &ys)),
+        );
+        // `g = f + d h + h d` for a random `h`.
+        let h: Vec<Matrix> = (0..3)
+            .map(|k| rng.matrix(fp.p, xd[k], yd[k + 1]).to(&r.c))
+            .collect();
+        let h = r.ch.chain_homotopy(&x, &y, h).unwrap();
+        let g =
+            r.ch.addition_for_morphisms(&f, &r.ch.homotopic_map(&h).unwrap())
+                .unwrap();
+        assert!(r.ch.is_homotopy_between(&h, &g, &f).unwrap());
+        let solved = r.ch.homotopy_between(&g, &f).unwrap().unwrap();
+        assert!(r.ch.is_homotopy_between(&solved, &g, &f).unwrap());
+        // Another random map: homotopic iff equal on homology.
+        let e = r.chain_map(
+            &x,
+            &y,
+            &r.random_chain_map(&mut rng, (&xd, &xs), (&yd, &ys)),
+        );
+        let on_homology = (-1..3i64).all(|k| {
+            r.ch.homology_morphism(&e, k).unwrap() == r.ch.homology_morphism(&f, k).unwrap()
+        });
+        assert_eq!(r.ch.are_homotopic(&e, &f).unwrap(), on_homology);
+        found += usize::from(on_homology);
+        // Contractible iff acyclic.
+        let acyclic = betti_of(&r.ch, &x).iter().all(|&b| b == 0);
+        assert_eq!(r.ch.is_contractible(&x).unwrap(), acyclic);
+    }
+    assert!(found < 16);
 }

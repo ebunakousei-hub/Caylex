@@ -3,7 +3,9 @@
 //! of it): the category of complexes in a window of degrees, its additive
 //! and abelian structure (computed degreewise), the homology functors, the
 //! connecting morphism of a short exact sequence, and the long exact
-//! sequence of homology.
+//! sequence of homology; and, in [`windows`] and [`homotopy`], moving
+//! complexes between windows (zero padding, restriction, shifts), the
+//! truncations, the mapping cone with its triangle, and chain homotopies.
 //!
 //! **Complexes.** Homological grading: a complex in the window `[lowest,
 //! lowest + length)` is a family of objects `C_k` with differentials `d_k:
@@ -116,10 +118,31 @@
 //!
 //! Step 1 needs a lift along an epimorphism, which exists when `Z_k(C)` is
 //! projective (every object of [`crate::MatrixCategory`] is, as vector
-//! spaces split). Otherwise `δ_k` still exists (by the snake lemma), but
-//! this recipe cannot compute it: [`Error::NoLift`]. The lift of step 2
-//! exists by exactness; if [`HasLifts::lift`] finds none, it is wrong
+//! spaces split). When there is none, `δ_k` is computed through the
+//! pullback instead (below). The lift of step 2 exists by exactness; if
+//! [`HasLifts::lift`] finds none, it is wrong
 //! ([`Error::UniversalPropertyFails`]).
+//!
+//! *Through the pullback (proof).* Let `P` be the pullback of `ι: Z_k(C) →
+//! C_k` and `g_k`, computed as the kernel of `[ι, −g_k]: Z_k(C) ⊕ B_k →
+//! C_k`, with legs `p_Z` and `p_B` (`p_Z ; ι = p_B ; g_k`). Steps 2 and 3
+//! with `u = p_B` give `w': P → Z_{k−1}(A)` (`p_B ; d^B_k` is killed by
+//! `g_{k−1}`, as `p_B ; g_k = p_Z ; ι` is a cycle), and `t = w' ; q_A: P →
+//! H_{k−1}(A)`. The map `e = p_Z ; q_C: P → H_k(C)` is an epimorphism (a
+//! pullback of the epimorphism `g_k`, followed by one), so a cokernel of its
+//! kernel, and `δ_k` is the colift of `t` along `e` ([`HasLifts::colift`]),
+//! provided `t` kills the kernel of `e`. That holds by an element chase,
+//! valid in any abelian category (Freyd–Mitchell embedding: the diagram
+//! lies in a small abelian subcategory, embedded exactly and faithfully in
+//! modules): if `(z, b) ∈ P` has `e(z, b) = 0`, then `z = d c'` for some
+//! `c' ∈ C_{k+1}`, `c' = g b'` (`g_{k+1}` is onto), and `g(b − d b') = z −
+//! d g b' = 0`, so `b − d b' = f a''` with `a'' ∈ A_k`; then `d b = d f a''
+//! = f d a''`, so `w'(z, b) = d a''` is a boundary and `t(z, b) = 0`. The
+//! result is the same map as through a lift `u` when there is one: `s =
+//! ⟨id, u⟩: Z_k(C) → P` has `s ; p_Z = id` and `s ; p_B = u`, so `q_C ; δ_k
+//! = s ; e ; δ_k = s ; t` is the map the lift gives, and both are colifts of
+//! it along the epimorphism `q_C`. So `δ_k` needs no projective object,
+//! only kernels, direct sums and colifts along epimorphisms.
 //!
 //! **The long exact sequence.** [`ChainComplexes::long_exact_sequence`]
 //! lists `… → H_k(A) → H_k(B) → H_k(C) –δ→ H_{k−1}(A) → …` from the highest
@@ -140,6 +163,9 @@ use crate::limits::{Cone, ConeOf, IsomorphismTests, single_leg};
 use crate::structure::HasLifts;
 use std::fmt;
 use std::sync::Arc;
+
+pub mod homotopy;
+pub mod windows;
 
 /// The category of chain complexes over `C` in the window of degrees
 /// `[lowest, lowest + length)`.
@@ -240,26 +266,33 @@ impl<C: Category> fmt::Debug for ChainMap<C> {
     }
 }
 
+/// [`Error::OutOfRange`] for an empty window, or one whose highest degree
+/// `lowest + length − 1` is past `i64::MAX`.
+fn check_window(lowest: i64, length: usize) -> Result<()> {
+    if length == 0 {
+        return Err(Error::OutOfRange {
+            what: "length of a window of degrees",
+            index: 0,
+        });
+    }
+    let highest = i64::try_from(length - 1)
+        .ok()
+        .and_then(|l| lowest.checked_add(l));
+    if highest.is_none() {
+        return Err(Error::OutOfRange {
+            what: "length of a window of degrees (its highest degree is past i64::MAX)",
+            index: length,
+        });
+    }
+    Ok(())
+}
+
 impl<C: PreAdditive + Clone + PartialEq> ChainComplexes<C> {
     /// Complexes over `category` in degrees `lowest .. lowest + length`
     /// ([`Error::OutOfRange`] for an empty window, or one whose highest
     /// degree `lowest + length − 1` is past `i64::MAX`).
     pub fn new(category: C, lowest: i64, length: usize) -> Result<Self> {
-        if length == 0 {
-            return Err(Error::OutOfRange {
-                what: "length of a window of degrees",
-                index: 0,
-            });
-        }
-        let highest = i64::try_from(length - 1)
-            .ok()
-            .and_then(|l| lowest.checked_add(l));
-        if highest.is_none() {
-            return Err(Error::OutOfRange {
-                what: "length of a window of degrees (its highest degree is past i64::MAX)",
-                index: length,
-            });
-        }
+        check_window(lowest, length)?;
         Ok(Self {
             category: Arc::new(category),
             lowest,
@@ -1146,8 +1179,16 @@ impl<'a, C: HasKernels + HasCokernels + HasZeroObject + Clone + PartialEq> Homol
     }
 }
 
-impl<C: HasKernels + HasCokernels + HasZeroObject + HasLifts + IsomorphismTests + Clone + PartialEq>
-    ChainComplexes<C>
+impl<
+    C: HasKernels
+        + HasCokernels
+        + HasZeroObject
+        + HasDirectSums
+        + HasLifts
+        + IsomorphismTests
+        + Clone
+        + PartialEq,
+> ChainComplexes<C>
 {
     /// Checks that `0 → A –f→ B –g→ C → 0` is exact in every degree:
     /// [`Error::CategoryMismatch`] for a map of another window or category,
@@ -1169,25 +1210,56 @@ impl<C: HasKernels + HasCokernels + HasZeroObject + HasLifts + IsomorphismTests 
         }
         Ok(())
     }
-    /// Steps 1 and 2 of the connecting morphism at window position `k ≥
-    /// 1`: `w: Z_k(C) → A_{k−1}` with `w ; f_{k−1} = u ; d^B_k`, `u ; g_k = ι`
-    /// (`hc` the homology of `C` there).
-    fn connecting_lift(
+    /// Step 2 of the connecting morphism at window position `k ≥ 1`: `w: T →
+    /// A_{k−1}` with `w ; f_{k−1} = u ; d^B_k`, for `u: T → B_k` with `u ;
+    /// g_k` a cycle (so `u ; d^B_k` is killed by `g_{k−1}`).
+    fn lift_along_f(&self, f: &ChainMap<C>, k: usize, u: &C::Morphism) -> Result<C::Morphism> {
+        let c = &*self.category;
+        let ud = c.pre_compose(u, &f.range.differentials[k - 1])?;
+        c.lift(&ud, &f.components[k - 1])?
+            .ok_or(Error::UniversalPropertyFails(
+                "no lift along f_{k−1}, a kernel of g_{k−1}, of a map that g_{k−1} kills",
+            ))
+    }
+    /// `δ` at window position `k ≥ 1` (see the module documentation): by
+    /// the lift of the cycles along `g_k` if there is one, else through the
+    /// pullback of the cycles and `g_k`.
+    fn connecting_at(
         &self,
         f: &ChainMap<C>,
         g: &ChainMap<C>,
         k: usize,
         hc: &DegreeHomology<C>,
+        ha: &DegreeHomology<C>,
     ) -> Result<C::Morphism> {
         let c = &*self.category;
         let iota = single_leg(&hc.cycles)?;
         // 1. `u ; g_k = ι`.
-        let u = c.lift(iota, &g.components[k])?.ok_or(Error::NoLift)?;
-        // 2. `w ; f_{k−1} = u ; d_k^B`, which exists by exactness.
-        let ud = c.pre_compose(&u, &f.range.differentials[k - 1])?;
-        c.lift(&ud, &f.components[k - 1])?
+        if let Some(u) = c.lift(iota, &g.components[k])? {
+            // 2–4.
+            let w = self.lift_along_f(f, k, &u)?;
+            return self.on_classes(&w, ha, hc);
+        }
+        // The pullback `P` of `ι` and `g_k`: the kernel of `[ι, −g_k]: Z ⊕
+        // B_k → C_k`, with `p_Z ; ι = p_B ; g_k`.
+        let (z, b) = (c.source(iota), f.range.objects[k].clone());
+        let sum = c.direct_sum(&[z, b])?;
+        let minus_g = c.additive_inverse_for_morphisms(&g.components[k])?;
+        let difference =
+            c.universal_morphism_from_direct_sum(&sum, &c.range(iota), &[iota.clone(), minus_g])?;
+        let kernel = c.kernel(&difference)?;
+        let into_sum = single_leg(&kernel)?;
+        let p_z = c.pre_compose(into_sum, &sum.projections[0])?;
+        let p_b = c.pre_compose(into_sum, &sum.projections[1])?;
+        // 2–3 with `u = p_B`: `w ; f_{k−1} = p_B ; d^B_k`, a cycle of `A`.
+        let w = self.lift_along_f(f, k, &p_b)?;
+        let cycle = c.kernel_lift(&ha.outgoing, &ha.cycles, &w)?;
+        let class = c.pre_compose(&cycle, single_leg(&ha.homology)?)?;
+        // 4. Through the epimorphism `p_Z ; q_C: P → H_k(C)`.
+        let onto = c.pre_compose(&p_z, single_leg(&hc.homology)?)?;
+        c.colift(&class, &onto)?
             .ok_or(Error::UniversalPropertyFails(
-                "no lift along f_{k−1}, a kernel of g_{k−1}, of a map that g_{k−1} kills",
+                "the connecting map from the pullback does not factor through H_k(C)",
             ))
     }
     /// The connecting morphism `δ_degree: H_degree(C) → H_{degree−1}(A)` of a
@@ -1197,8 +1269,9 @@ impl<C: HasKernels + HasCokernels + HasZeroObject + HasLifts + IsomorphismTests 
     /// the zero object. The errors: [`Error::CategoryMismatch`], then
     /// [`Error::OutOfRange`] for a degree outside the window, then those of
     /// the check of short exactness ([`Error::NotComposable`],
-    /// [`Error::NotWellDefined`]), then [`Error::NoLift`] if step 1 has no
-    /// lift.
+    /// [`Error::NotWellDefined`]), then [`Error::UniversalPropertyFails`]
+    /// if a lift or colift that exists by exactness is not found (a wrong
+    /// [`HasLifts`]). No projective object is needed.
     pub fn connecting_morphism(
         &self,
         f: &ChainMap<C>,
@@ -1215,11 +1288,8 @@ impl<C: HasKernels + HasCokernels + HasZeroObject + HasLifts + IsomorphismTests 
             let z = c.zero_object()?;
             return c.zero_morphism(&hc.homology.vertex, &z);
         }
-        let w = self.connecting_lift(f, g, k, &hc)?;
         let ha = self.degree_homology(&f.source, k - 1)?;
-        // Steps 3 and 4: `w` into the cycles of `A`, then through the
-        // homology.
-        self.on_classes(&w, &ha, &hc)
+        self.connecting_at(f, g, k, &hc, &ha)
     }
     /// The long exact sequence of homology of `0 → A –f→ B –g→ C → 0`, from
     /// the highest degree down: `H_k(f), H_k(g), δ_k, H_{k−1}(f), …,
@@ -1245,8 +1315,7 @@ impl<C: HasKernels + HasCokernels + HasZeroObject + HasLifts + IsomorphismTests 
             out.push(self.induced(hb.at(self, k)?, hc.at(self, k)?, &g.components[k])?);
             if k > 0 {
                 let hc_k = hc.at(self, k)?;
-                let w = self.connecting_lift(f, g, k, hc_k)?;
-                out.push(self.on_classes(&w, ha.at(self, k - 1)?, hc_k)?);
+                out.push(self.connecting_at(f, g, k, hc_k, ha.at(self, k - 1)?)?);
             }
         }
         Ok(out)
