@@ -1037,7 +1037,7 @@ impl<K: Field> FusionCategory<K> {
         let rules = &*self.rules;
         let r = rules.rank;
         let mut pairs = vec![usize::MAX; r * r];
-        let mut offsets = Vec::new();
+        let mut offsets = Vec::with_capacity(r * r);
         let mut sizes = vec![0usize; r];
         for a in 0..r {
             if x[a] == 0 {
@@ -1490,40 +1490,35 @@ impl<K: Field> MonoidalCategory for FusionCategory<K> {
         if !self.is_well_defined_morphism(f) || !self.is_well_defined_morphism(g) {
             return Err(Error::NotWellDefined("morphism of a fusion category"));
         }
-        let r = self.rules.rank;
         let k = &self.field;
         let source = self.layout(&f.source, &g.source)?;
         let range = self.layout(&f.range, &g.range)?;
         let mut blocks = self.zero_blocks(&source.sizes, &range.sizes)?;
-        // The nonzero entries `(k, l, y)` of the blocks of `g`, block `b`
-        // at `support[starts[b]..starts[b + 1]]`.
-        let mut starts = Vec::with_capacity(r + 1);
+        // The nonzero entries `(b, k, l, y)` of the blocks of `g`, in the
+        // order of `b`.
         let mut support = Vec::new();
-        starts.push(0);
-        for m in &g.blocks {
+        for (b, m) in g.blocks.iter().enumerate() {
             for i in 0..m.rows() {
                 for (j, y) in m.row(i).iter().enumerate() {
                     if !k.is_zero(y) {
-                        support.push((i, j, y));
+                        support.push((b, i, j, y));
                     }
                 }
             }
-            starts.push(support.len());
         }
-        let nonzero_g: Vec<usize> = (0..r).filter(|&b| starts[b + 1] > starts[b]).collect();
         let mut places = Vec::new();
         for (a, fa) in f.blocks.iter().enumerate() {
             if fa.rows() == 0 || fa.cols() == 0 {
                 continue;
             }
-            for &b in &nonzero_g {
+            for gb in support.chunk_by(|x, y| x.0 == y.0) {
+                let b = gb[0].0;
                 places.clear();
                 places.extend(
                     self.rules.products(a, b).iter().filter_map(|&c| {
                         Some((c, source.offset(c, a, b)?, range.offset(c, a, b)?))
                     }),
                 );
-                let gb = &support[starts[b]..starts[b + 1]];
                 if places.is_empty() {
                     continue;
                 }
@@ -1533,7 +1528,7 @@ impl<K: Field> MonoidalCategory for FusionCategory<K> {
                         if k.is_zero(x) {
                             continue;
                         }
-                        for &(kk, l, y) in gb {
+                        for &(_, kk, l, y) in gb {
                             let value = k.times(x, y)?;
                             let (row, col) = (i * rows_b + kk, j * cols_b + l);
                             for &(c, o, o2) in &places {
