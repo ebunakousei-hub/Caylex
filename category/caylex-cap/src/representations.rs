@@ -14,6 +14,14 @@
 //! For a group, `f ; g` is "first `f`, then `g`", so vectors are acted on
 //! from the right, as GAP's permutations act on points.
 //!
+//! **Values and their category.** A representation remembers the category
+//! and the field it was built for, and every operation refuses a
+//! representation or a morphism of another category or field with
+//! [`Error::CategoryMismatch`] (two categories are the same when they are
+//! equal, compared first by pointer, as for [`Representations`] itself).
+//! Read with the morphisms of another category, the matrices need not form
+//! a functor, nor have the number and shapes that the operations index by.
+//!
 //! **Checks.** [`Representations::representation`] checks `M(id) = 1` and
 //! `M(f ; s) = M(f) · M(s)` for every morphism `f` and every generator `s`
 //! of `C` composable with it. That is functoriality: every morphism `g` is
@@ -22,8 +30,9 @@
 //! is `M(g)`. [`Representations::from_generators`] builds the matrices of
 //! all morphisms from those of the generators (the products along words,
 //! from the identities) and checks the same equations, so it refuses
-//! matrices that violate a relation of `C`. Naturality of a morphism is
-//! checked at the generators (it then holds at composites).
+//! matrices that violate a relation of `C`; the generator matrices are
+//! checked for their shapes and entries before any product. Naturality of
+//! a morphism is checked at the generators (it then holds at composites).
 //!
 //! **Abelian structure, objectwise.** Zero, sums, direct sums (block
 //! diagonal), kernels and cokernels are computed at each object, with the
@@ -31,7 +40,26 @@
 //! `φ_d` by naturality) and on cokernels (the cokernel colift of `N(f) ·
 //! q_d`). These are the limits and colimits of the functor category,
 //! computed pointwise; a morphism is monic, epic or invertible if and only
-//! if it is at every object.
+//! if it is at every object. The kernel lift of `τ` through a cone `(K,
+//! ι)` is read off objectwise and is natural when `ι` is monic (followed by
+//! `ι`, both sides of a square are those of `τ`); the cone is the caller's,
+//! who may pass one whose leg is not monic, so the lift is checked in every
+//! build ([`Error::NotWellDefined`] if it is not natural), and dually the
+//! cokernel colift.
+//!
+//! **Checks that release builds skip** (README, rule 5;
+//! `docs/optimization-2026-11-27.md` §2.2). These constructions are
+//! functors and natural maps by the proofs given here and at each of them:
+//! `P(c)` and `I(c)`; direct sums with their injections and projections;
+//! kernels and cokernels with their embeddings and projections; inverses of
+//! isomorphisms; the morphisms that [`crate::FiniteHomSets::morphisms`],
+//! `ν⁻¹` and the lifts give (combinations of solutions of the naturality
+//! equations); `ε` and `η`. Release builds skip their checks, debug builds
+//! run them (and check that `ε` is onto) and return their errors. The
+//! public constructors ([`Representations::representation`],
+//! [`Representations::from_generators`], [`Representations::morphism`]) and
+//! the universal morphisms of the caller's cones are checked in every
+//! build.
 //!
 //! **Homomorphism structure** (CAP's linear one, into [`MatrixCategory`]).
 //! `Hom(M, N)` is the solution space of the linear equations `M(s) · φ_d −
@@ -62,8 +90,12 @@
 //! g'))`), and monic exactly when every nonzero `m ∈ M(d)` has some `λ_j(m
 //! M(g)) ≠ 0`. [`Representations::monomorphism_into_injective`] adds, while
 //! the kernel of `η` is nonzero at some `d`, the coordinate functional at
-//! the first nonzero entry of the first vector `w` of that kernel (then `g
-//! = id` gives `λ(w) ≠ 0`, so the kernel shrinks at `d`).
+//! the first nonzero entry of the first vector `w` of that kernel (at the
+//! first such `d`). Adding a functional appends columns to every `η_d`, so
+//! no kernel grows (the new kernel is the old one cut by the new columns),
+//! and the kernel at `d` loses `w`: the column of `g = id_d` sends `w` to
+//! `λ(w) ≠ 0`. So `Σ_d dim ker η_d` drops at each step, and the loop ends
+//! after at most `dim M` functionals with `η` monic.
 use crate::additive::{
     Biproduct, BiproductOf, HasCokernels, HasDirectSums, HasKernels, HasZeroObject, PreAdditive,
 };
@@ -72,7 +104,7 @@ use crate::error::{Error, Result};
 use crate::functor::Functor;
 use crate::hom_structure::{self, HasHomomorphismStructure};
 use crate::limits::{Cone, ConeOf, IsomorphismTests, single_leg};
-use crate::matrices::{Matrix, MatrixCategory};
+use crate::matrices::{Matrix, MatrixCategory, PrimeField};
 use crate::resolutions::{HasEnoughInjectives, HasEnoughProjectives};
 use crate::structure::HasLifts;
 use caylex_bsgs::PermutationGroup;
@@ -95,11 +127,34 @@ impl PartialEq for Representations {
 }
 
 /// A representation: `dims[c] = dim M(c)` and `maps[f] = M(f)` for every
-/// morphism `f` of the category.
-#[derive(Clone, Debug, PartialEq)]
+/// morphism `f` of the category, with the category and the field it was
+/// built for (see the module documentation). Two representations are equal
+/// when they are of the same category and field and have the same matrices.
+#[derive(Clone)]
 pub struct Representation {
+    category: Arc<ValidatedFinCat>,
+    field: PrimeField,
     dims: Vec<usize>,
     maps: Vec<Matrix>,
+}
+
+impl PartialEq for Representation {
+    fn eq(&self, other: &Self) -> bool {
+        self.dims == other.dims
+            && self.field == other.field
+            && same(&self.category, &other.category)
+            && self.maps == other.maps
+    }
+}
+
+impl std::fmt::Debug for Representation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Representation")
+            .field("p", &self.field.characteristic())
+            .field("dims", &self.dims)
+            .field("maps", &self.maps)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Representation {
@@ -108,6 +163,10 @@ impl Representation {
         &self.dims
     }
     /// `M(f)`.
+    ///
+    /// # Panics
+    ///
+    /// If `f` is not a morphism of the category (as slice indexing does).
     pub fn map(&self, f: u32) -> &Matrix {
         &self.maps[f as usize]
     }
@@ -139,8 +198,9 @@ impl RepMap {
 }
 
 impl Representations {
-    /// The representations of `category` over `F_p` ([`Error::OutOfRange`]
-    /// unless `p` is a prime, as for [`MatrixCategory::new`]).
+    /// The representations of `category` over `F_p`
+    /// ([`Error::NotWellDefined`] unless `p` is a prime, as for
+    /// [`MatrixCategory::new`]).
     pub fn new(category: Arc<ValidatedFinCat>, p: u32) -> Result<Self> {
         Ok(Self {
             category,
@@ -185,6 +245,41 @@ impl Representations {
     fn objects(&self) -> usize {
         self.category.object_count()
     }
+    /// A representation of this category and field with these data (not
+    /// checked: the callers check it or prove it).
+    fn value(&self, dims: Vec<usize>, maps: Vec<Matrix>) -> Representation {
+        Representation {
+            category: Arc::clone(&self.category),
+            field: self.field.field(),
+            dims,
+            maps,
+        }
+    }
+    /// [`Error::CategoryMismatch`] unless `m` is a representation of this
+    /// category and field.
+    fn owns(&self, m: &Representation) -> Result<()> {
+        if m.field == self.field.field() && same(&m.category, &self.category) {
+            Ok(())
+        } else {
+            Err(Error::CategoryMismatch)
+        }
+    }
+    /// [`Self::owns`] for both ends of a morphism.
+    fn owns_map(&self, phi: &RepMap) -> Result<()> {
+        self.owns(&phi.source)?;
+        self.owns(&phi.range)
+    }
+    /// [`Error::OutOfRange`] unless `c` is an object.
+    fn object(&self, c: u32) -> Result<()> {
+        if (c as usize) < self.objects() {
+            Ok(())
+        } else {
+            Err(Error::OutOfRange {
+                what: "object of the category",
+                index: c as usize,
+            })
+        }
+    }
     /// The morphisms `c → d`, in increasing order.
     fn hom(&self, c: u32, d: u32) -> Vec<u32> {
         self.category
@@ -202,14 +297,19 @@ impl Representations {
     /// [`Error::NotWellDefined`] for an entry not below `p` or a failure of
     /// functoriality.
     pub fn representation(&self, dims: Vec<usize>, maps: Vec<Matrix>) -> Result<Representation> {
-        let m = Representation { dims, maps };
+        let m = self.value(dims, maps);
         self.check(&m)?;
         Ok(m)
     }
     /// The representation with these dimensions and these matrices at the
     /// generators of the category (in the order of
     /// [`ValidatedFinCat::generating_set`]), extended to every morphism by
-    /// products, and checked as [`Self::representation`] checks.
+    /// products, and checked as [`Self::representation`] checks:
+    /// [`Error::WrongLength`] for the wrong number of dimensions or
+    /// generator matrices, [`Error::NotADiagram`] for a generator matrix of
+    /// the wrong shape, [`Error::NotWellDefined`] for an entry not below `p`
+    /// (all three before any product) or a failure of functoriality (a
+    /// relation of the category that the matrices break).
     pub fn from_generators(
         &self,
         dims: Vec<usize>,
@@ -217,12 +317,28 @@ impl Representations {
     ) -> Result<Representation> {
         let cat = &*self.category;
         let set = cat.generating_set();
-        if dims.len() != self.objects() || generators.len() != set.len() {
+        if dims.len() != self.objects() {
             return Err(Error::WrongLength {
-                what: "dimensions and generator matrices of a representation",
-                expected: self.objects() + set.len(),
-                actual: dims.len() + generators.len(),
+                what: "dimensions of a representation (one per object)",
+                expected: self.objects(),
+                actual: dims.len(),
             });
+        }
+        if generators.len() != set.len() {
+            return Err(Error::WrongLength {
+                what: "generator matrices of a representation (one per generator)",
+                expected: set.len(),
+                actual: generators.len(),
+            });
+        }
+        for (&s, a) in set.iter().zip(&generators) {
+            let (c, d) = (cat.dom(s) as usize, cat.cod(s) as usize);
+            if a.rows() != dims[c] || a.cols() != dims[d] {
+                return Err(Error::NotADiagram);
+            }
+            if !self.field.is_well_defined_morphism(a) {
+                return Err(Error::NotWellDefined("matrix of a representation"));
+            }
         }
         let mut maps: Vec<Option<Matrix>> = vec![None; cat.morphism_count()];
         let mut queue = Vec::new();
@@ -258,14 +374,15 @@ impl Representations {
     /// group, the trivial module.
     pub fn trivial(&self) -> Representation {
         let one = self.field.identity_morphism(&1);
-        Representation {
-            dims: vec![1; self.objects()],
-            maps: vec![one; self.category.morphism_count()],
-        }
+        self.value(
+            vec![1; self.objects()],
+            vec![one; self.category.morphism_count()],
+        )
     }
     /// The projective `P(c) = F_p[Hom(c, −)]` (see the module
-    /// documentation).
+    /// documentation; [`Error::OutOfRange`] unless `c` is an object).
     pub fn representable(&self, c: u32) -> Result<Representation> {
+        self.object(c)?;
         let cat = &*self.category;
         let bases: Vec<Vec<u32>> = (0..self.objects() as u32).map(|d| self.hom(c, d)).collect();
         let maps = (0..cat.morphism_count() as u32)
@@ -285,8 +402,9 @@ impl Representations {
         self.proven(dims, maps)
     }
     /// The injective `I(c) = F_p[Hom(−, c)]^*` (see the module
-    /// documentation).
+    /// documentation; [`Error::OutOfRange`] unless `c` is an object).
     pub fn corepresentable_dual(&self, c: u32) -> Result<Representation> {
+        self.object(c)?;
         let cat = &*self.category;
         let bases: Vec<Vec<u32>> = (0..self.objects() as u32).map(|d| self.hom(d, c)).collect();
         let maps = (0..cat.morphism_count() as u32)
@@ -310,12 +428,14 @@ impl Representations {
     /// A representation whose functoriality holds by proof (stated at each
     /// call); debug builds check it.
     fn proven(&self, dims: Vec<usize>, maps: Vec<Matrix>) -> Result<Representation> {
-        let m = Representation { dims, maps };
+        let m = self.value(dims, maps);
         if cfg!(debug_assertions) {
             self.check(&m)?;
         }
         Ok(m)
     }
+    /// The checks of [`Self::representation`] (the value is of this
+    /// category: the callers check it).
     fn check(&self, m: &Representation) -> Result<()> {
         let cat = &*self.category;
         let f = &self.field;
@@ -361,17 +481,21 @@ impl Representations {
         }
         Ok(())
     }
-    /// The morphism with these components, checked: [`Error::WrongLength`]
-    /// unless there is one per object, [`Error::NotADiagram`] for a wrong
-    /// shape, [`Error::NotWellDefined`] for an entry not below `p` or a
-    /// failure of naturality (at a generator). The representations are not
-    /// checked again.
+    /// The morphism with these components, checked:
+    /// [`Error::CategoryMismatch`] for a representation of another
+    /// category or field, [`Error::WrongLength`] unless there is one
+    /// component per object, [`Error::NotADiagram`] for a wrong shape,
+    /// [`Error::NotWellDefined`] for an entry not below `p` or a failure of
+    /// naturality (at a generator). The representations are not checked
+    /// again.
     pub fn morphism(
         &self,
         source: &Representation,
         range: &Representation,
         components: Vec<Matrix>,
     ) -> Result<RepMap> {
+        self.owns(source)?;
+        self.owns(range)?;
         let phi = RepMap {
             source: Arc::new(source.clone()),
             range: Arc::new(range.clone()),
@@ -380,6 +504,8 @@ impl Representations {
         self.check_map(&phi)?;
         Ok(phi)
     }
+    /// The checks of [`Self::morphism`] after the ends (of this category:
+    /// the callers check it).
     fn check_map(&self, phi: &RepMap) -> Result<()> {
         let cat = &*self.category;
         let f = &self.field;
@@ -431,6 +557,27 @@ impl Representations {
             self.check_map(&phi)?;
         }
         Ok(phi)
+    }
+    /// The universal morphism of a cone given back by the caller, checked
+    /// for naturality in every build ([`Error::NotWellDefined`] with
+    /// `what`): its proof needs the cone to be the one this category built.
+    fn universal_map(
+        &self,
+        source: Arc<Representation>,
+        range: Arc<Representation>,
+        components: Vec<Matrix>,
+        what: &'static str,
+    ) -> Result<RepMap> {
+        let phi = RepMap {
+            source,
+            range,
+            components,
+        };
+        match self.check_map(&phi) {
+            Ok(()) => Ok(phi),
+            Err(Error::NotWellDefined(_)) => Err(Error::NotWellDefined(what)),
+            Err(e) => Err(e),
+        }
     }
     /// The block-diagonal matrix of the blocks, in order.
     fn block_diagonal(&self, blocks: &[&Matrix]) -> Result<Matrix> {
@@ -597,9 +744,11 @@ impl Category for Representations {
         }
     }
     fn pre_compose(&self, f: &RepMap, g: &RepMap) -> Result<RepMap> {
+        self.owns_map(f)?;
         if f.range != g.source {
             return Err(Error::NotComposable);
         }
+        self.owns(&g.range)?;
         let components = f
             .components
             .iter()
@@ -617,10 +766,13 @@ impl Category for Representations {
         f == g
     }
     fn is_well_defined_object(&self, a: &Representation) -> bool {
-        self.check(a).is_ok()
+        self.owns(a).is_ok() && self.check(a).is_ok()
     }
     fn is_well_defined_morphism(&self, f: &RepMap) -> bool {
-        self.check(&f.source).is_ok() && self.check(&f.range).is_ok() && self.check_map(f).is_ok()
+        self.owns_map(f).is_ok()
+            && self.check(&f.source).is_ok()
+            && self.check(&f.range).is_ok()
+            && self.check_map(f).is_ok()
     }
 }
 
@@ -633,6 +785,8 @@ impl crate::category::FiniteHomSets for Representations {
         b: &Representation,
         limit: usize,
     ) -> Result<Vec<RepMap>> {
+        self.owns(a)?;
+        self.owns(b)?;
         let (offsets, basis) = self.hom_basis(a, b)?;
         let n = basis.rows();
         let p = self.field.field().characteristic() as usize;
@@ -661,6 +815,8 @@ impl crate::category::FiniteHomSets for Representations {
 
 impl PreAdditive for Representations {
     fn zero_morphism(&self, a: &Representation, b: &Representation) -> Result<RepMap> {
+        self.owns(a)?;
+        self.owns(b)?;
         let components = a
             .dims
             .iter()
@@ -674,6 +830,7 @@ impl PreAdditive for Representations {
         })
     }
     fn addition_for_morphisms(&self, f: &RepMap, g: &RepMap) -> Result<RepMap> {
+        self.owns_map(f)?;
         if f.source != g.source || f.range != g.range {
             return Err(Error::NotParallel);
         }
@@ -690,6 +847,7 @@ impl PreAdditive for Representations {
         })
     }
     fn additive_inverse_for_morphisms(&self, f: &RepMap) -> Result<RepMap> {
+        self.owns_map(f)?;
         let components = f
             .components
             .iter()
@@ -706,10 +864,10 @@ impl PreAdditive for Representations {
 impl HasZeroObject for Representations {
     fn zero_object(&self) -> Result<Representation> {
         let zero = self.field.zero_morphism(&0, &0)?;
-        Ok(Representation {
-            dims: vec![0; self.objects()],
-            maps: vec![zero; self.category.morphism_count()],
-        })
+        Ok(self.value(
+            vec![0; self.objects()],
+            vec![zero; self.category.morphism_count()],
+        ))
     }
     fn universal_morphism_into_zero_object(&self, a: &Representation) -> Result<RepMap> {
         self.zero_morphism(a, &self.zero_object()?)
@@ -721,6 +879,9 @@ impl HasZeroObject for Representations {
 
 impl HasDirectSums for Representations {
     fn direct_sum(&self, summands: &[Representation]) -> Result<BiproductOf<Self>> {
+        for m in summands {
+            self.owns(m)?;
+        }
         let refs: Vec<&Representation> = summands.iter().collect();
         let sum = Arc::new(self.sum_of(&refs)?);
         let mut injections = Vec::with_capacity(summands.len());
@@ -758,6 +919,8 @@ impl HasDirectSums for Representations {
         test: &Representation,
         tau: &[RepMap],
     ) -> Result<RepMap> {
+        self.owns(&sum.vertex)?;
+        self.owns(test)?;
         if tau.len() != sum.injections.len() {
             return Err(Error::WrongLength {
                 what: "morphisms into a direct sum",
@@ -777,6 +940,8 @@ impl HasDirectSums for Representations {
         test: &Representation,
         tau: &[RepMap],
     ) -> Result<RepMap> {
+        self.owns(&sum.vertex)?;
+        self.owns(test)?;
         if tau.len() != sum.projections.len() {
             return Err(Error::WrongLength {
                 what: "morphisms from a direct sum",
@@ -794,6 +959,7 @@ impl HasDirectSums for Representations {
 
 impl HasKernels for Representations {
     fn kernel(&self, phi: &RepMap) -> Result<ConeOf<Self>> {
+        self.owns_map(phi)?;
         let cat = &*self.category;
         let cones = phi
             .components
@@ -826,6 +992,10 @@ impl HasKernels for Representations {
     }
     fn kernel_lift(&self, phi: &RepMap, kernel: &ConeOf<Self>, tau: &RepMap) -> Result<RepMap> {
         let iota = single_leg(kernel)?;
+        self.owns_map(phi)?;
+        self.owns_map(tau)?;
+        self.owns_map(iota)?;
+        self.owns(&kernel.vertex)?;
         if tau.range != phi.source || iota.range != phi.source {
             return Err(Error::NotADiagram);
         }
@@ -839,18 +1009,22 @@ impl HasKernels for Representations {
                     .kernel_lift(&phi.components[c], &cone, &tau.components[c])
             })
             .collect::<Result<Vec<_>>>()?;
-        // Natural: followed by the monomorphism `ι`, both sides of its
-        // squares are those of `tau`.
-        self.proven_map(
+        // Natural when `ι` is monic (followed by it, both sides of a
+        // square are those of `tau`), as for the kernel this category
+        // built; but the cone is the caller's, so the result is checked in
+        // every build.
+        self.universal_map(
             Arc::clone(&tau.source),
             Arc::new(kernel.vertex.clone()),
             components,
+            "kernel cone (the lift is not natural: the leg is not monic)",
         )
     }
 }
 
 impl HasCokernels for Representations {
     fn cokernel(&self, phi: &RepMap) -> Result<ConeOf<Self>> {
+        self.owns_map(phi)?;
         let cat = &*self.category;
         let cones = phi
             .components
@@ -887,6 +1061,10 @@ impl HasCokernels for Representations {
         tau: &RepMap,
     ) -> Result<RepMap> {
         let q = single_leg(cokernel)?;
+        self.owns_map(phi)?;
+        self.owns_map(tau)?;
+        self.owns_map(q)?;
+        self.owns(&cokernel.vertex)?;
         if tau.source != phi.range || q.source != phi.range {
             return Err(Error::NotADiagram);
         }
@@ -900,17 +1078,21 @@ impl HasCokernels for Representations {
                     .cokernel_colift(&phi.components[c], &cone, &tau.components[c])
             })
             .collect::<Result<Vec<_>>>()?;
-        // Natural: preceded by the epimorphism `q`.
-        self.proven_map(
+        // Natural when `q` is epic (preceded by it, both sides of a square
+        // are those of `tau`); the cocone is the caller's, so the result is
+        // checked in every build.
+        self.universal_map(
             Arc::new(cokernel.vertex.clone()),
             Arc::clone(&tau.range),
             components,
+            "cokernel cocone (the colift is not natural: the leg is not epic)",
         )
     }
 }
 
 impl IsomorphismTests for Representations {
     fn is_monomorphism(&self, f: &RepMap) -> Result<bool> {
+        self.owns_map(f)?;
         for m in &f.components {
             if !self.field.is_monomorphism(m)? {
                 return Ok(false);
@@ -919,6 +1101,7 @@ impl IsomorphismTests for Representations {
         Ok(true)
     }
     fn is_epimorphism(&self, f: &RepMap) -> Result<bool> {
+        self.owns_map(f)?;
         for m in &f.components {
             if !self.field.is_epimorphism(m)? {
                 return Ok(false);
@@ -930,6 +1113,7 @@ impl IsomorphismTests for Representations {
         Ok(self.is_monomorphism(f)? && self.is_epimorphism(f)?)
     }
     fn inverse(&self, f: &RepMap) -> Result<RepMap> {
+        self.owns_map(f)?;
         let components = f
             .components
             .iter()
@@ -949,9 +1133,13 @@ impl HasHomomorphismStructure for Representations {
         Ok(1)
     }
     fn hom_structure_on_objects(&self, a: &Representation, b: &Representation) -> Result<usize> {
+        self.owns(a)?;
+        self.owns(b)?;
         Ok(self.hom_basis(a, b)?.1.rows())
     }
     fn hom_structure_on_morphisms(&self, alpha: &RepMap, beta: &RepMap) -> Result<Matrix> {
+        self.owns_map(alpha)?;
+        self.owns_map(beta)?;
         // `H(a, b) → H(a', b')` for `alpha: a' → a`, `beta: b → b'`.
         let (a, b) = (&*alpha.range, &*beta.source);
         let (a2, b2) = (&*alpha.source, &*beta.range);
@@ -972,6 +1160,7 @@ impl HasHomomorphismStructure for Representations {
         self.stacked(target.rows(), &rows)
     }
     fn interpret_morphism(&self, f: &RepMap) -> Result<Matrix> {
+        self.owns_map(f)?;
         let (_, basis) = self.hom_basis(&f.source, &f.range)?;
         self.field
             .lift(&self.flatten(f)?, &basis)?
@@ -985,9 +1174,16 @@ impl HasHomomorphismStructure for Representations {
         b: &Representation,
         x: &Matrix,
     ) -> Result<RepMap> {
+        self.owns(a)?;
+        self.owns(b)?;
         let (offsets, basis) = self.hom_basis(a, b)?;
         if x.rows() != 1 || x.cols() != basis.rows() {
             return Err(Error::NotADiagram);
+        }
+        if !self.field.is_well_defined_morphism(x) {
+            return Err(Error::NotWellDefined(
+                "interpretation of a morphism (an entry not below p)",
+            ));
         }
         let flat = self.field.pre_compose(x, &basis)?;
         self.unflatten(a, b, &offsets, &flat)
@@ -996,9 +1192,13 @@ impl HasHomomorphismStructure for Representations {
 
 impl HasLifts for Representations {
     fn lift(&self, alpha: &RepMap, beta: &RepMap) -> Result<Option<RepMap>> {
+        self.owns_map(alpha)?;
+        self.owns_map(beta)?;
         hom_structure::derived::lift(self, alpha, beta)
     }
     fn colift(&self, alpha: &RepMap, beta: &RepMap) -> Result<Option<RepMap>> {
+        self.owns_map(alpha)?;
+        self.owns_map(beta)?;
         hom_structure::derived::colift(self, alpha, beta)
     }
 }
@@ -1006,6 +1206,7 @@ impl HasLifts for Representations {
 impl HasEnoughProjectives for Representations {
     /// `ε: ⊕_j P(c_j) → M` on greedy generators (module documentation).
     fn epimorphism_from_projective(&self, m: &Representation) -> Result<RepMap> {
+        self.owns(m)?;
         let cat = &*self.category;
         let f = &self.field;
         // The subrepresentation generated so far, as spanning rows.
@@ -1071,6 +1272,7 @@ impl HasEnoughProjectives for Representations {
 impl HasEnoughInjectives for Representations {
     /// `η: M → ⊕_j I(c_j)` on greedy functionals (module documentation).
     fn monomorphism_into_injective(&self, m: &Representation) -> Result<RepMap> {
+        self.owns(m)?;
         let f = &self.field;
         let mut functionals: Vec<(u32, usize)> = Vec::new();
         loop {
@@ -1218,10 +1420,12 @@ impl Functor for Limit {
     }
     fn apply_object(&self, m: &Representation) -> Result<usize> {
         let r = &self.representations;
+        r.owns(m)?;
         Ok(r.field.kernel(&r.limit_system(m)?)?.vertex)
     }
     fn apply_morphism(&self, phi: &RepMap) -> Result<Matrix> {
         let r = &self.representations;
+        r.owns_map(phi)?;
         let (from, to) = (r.limit_system(&phi.source)?, r.limit_system(&phi.range)?);
         let (kf, kt) = (r.field.kernel(&from)?, r.field.kernel(&to)?);
         let through = r.field.pre_compose(single_leg(&kf)?, &r.total(phi)?)?;
@@ -1240,10 +1444,12 @@ impl Functor for Colimit {
     }
     fn apply_object(&self, m: &Representation) -> Result<usize> {
         let r = &self.representations;
+        r.owns(m)?;
         Ok(r.field.cokernel(&r.colimit_system(m)?)?.vertex)
     }
     fn apply_morphism(&self, phi: &RepMap) -> Result<Matrix> {
         let r = &self.representations;
+        r.owns_map(phi)?;
         let (from, to) = (
             r.colimit_system(&phi.source)?,
             r.colimit_system(&phi.range)?,
