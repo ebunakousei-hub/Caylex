@@ -37,8 +37,10 @@ mod analysis;
 mod category;
 mod copresheaf;
 mod error;
+pub mod families;
 mod functor;
 mod group;
+pub mod partition;
 mod refine;
 
 pub use analysis::{
