@@ -42,8 +42,11 @@
 //! | (fusion and modular categories) | [`FusionRules`], [`FusionCategory`], [`fusion::modular`], [`fusion::examples`] over [`Field`]s ([`PrimeField`], [`Cyclotomic`]) |
 //! | `FinGSetsForCAP` (finite `G`-sets; orbits, stabilizers, cosets, marks) | [`GSets`], [`gsets::Restriction`], [`gsets::Induction`] |
 //! | `ComplexesCategoriesForCAP`, homology, connecting morphisms | [`complexes`] |
-//! | Catlab: `homomorphism`, `homomorphisms`, `is_homomorphic` (`monic`, `epic`, `iso`, `initial`) | [`homsearch`] |
-//! | Catlab: `AlgebraicRewriting` (DPO rules, gluing conditions, pushout complements, `rewrite`) | [`rewriting`] |
+//! | shifts, truncations, mapping cones, chain homotopies | [`complexes::windows`], [`complexes::homotopy`] |
+//! | `EpimorphismFromSomeProjectiveObject`, `ProjectiveLift`, `MonomorphismIntoSomeInjectiveObject`, `InjectiveColift`, resolutions, derived functors, `Ext` | [`resolutions`] |
+//! | representations of finite categories (modules over group algebras) | [`representations`] |
+//! | Catlab: `homomorphism`, `homomorphisms`, `is_homomorphic` (`monic`, `epic`, `iso`, `initial`); up to automorphisms | [`homsearch`] |
+//! | Catlab: `AlgebraicRewriting` (DPO, SqPO and SPO rules, gluing conditions, pushout and final pullback complements, `rewrite`) | [`rewriting`] |
 //! | Catlab: `DataMigrations` (`Δ`, `Σ`, `Π` and their units and counits) | [`functor::instances::Restriction`], [`migration`] |
 //!
 //! Instances: [`FinSets`] (finite sets, a topos), [`Copresheaves`] (the
@@ -62,9 +65,14 @@
 //! structures, and their modular data: dimensions, twists, the `S` and `T`
 //! matrices, Gauss sums, the central charge); [`GSets`] (the finite `G`-sets
 //! of a permutation group, a topos, with the group theory of the Caylex
-//! engine); chain complexes over an abelian category ([`complexes`]); and,
-//! for `C`-sets, the constrained homomorphism search ([`homsearch`]),
-//! double-pushout rewriting ([`rewriting`]), exponentials (so that
+//! engine); chain complexes over an abelian category ([`complexes`]), with
+//! cones, truncations and homotopies; the representations of a finite
+//! category over `F_p` ([`representations`], an abelian category with enough
+//! projectives and injectives), with resolutions, derived functors and
+//! `Ext` ([`resolutions`]); and, for `C`-sets, the constrained homomorphism
+//! search, also up to automorphisms ([`homsearch`]), rewriting by double
+//! pushouts, sesqui-pushouts and single pushouts ([`rewriting`]),
+//! exponentials (so that
 //! [`Copresheaves`] is a topos) and data migration ([`migration`]). [`check`] verifies
 //! by definition, where hom-sets can be listed: universal properties (also
 //! of arbitrary finite diagrams), the category, functor, preadditive,
@@ -87,6 +95,23 @@
 //! assert_eq!(fib.central_charge_mod_4()?, (14, 5));
 //! fib.check_modular_relations()?;
 //! # Ok::<(), caylex_cap::Error>(())
+//! ```
+//!
+//! ```
+//! use caylex_bsgs::PermutationGroup;
+//! use caylex_cap::representations::Representations;
+//! use caylex_cap::resolutions;
+//! use caylex_permutation::Permutation;
+//! // H^n(S_3, F_3) = Ext^n_{F_3[S_3]}(F_3, F_3): 1, 0, 0, 1, 1, 0, 0, 1.
+//! let s3 = PermutationGroup::new(
+//!     3,
+//!     vec![Permutation::new(vec![1, 0, 2])?, Permutation::new(vec![1, 2, 0])?],
+//! )?;
+//! let reps = Representations::of_group(&s3, 3, 100)?;
+//! let k = reps.trivial();
+//! let dims = resolutions::ext_dimensions(&reps, &k, &k, 7)?;
+//! assert_eq!(dims, vec![1, 0, 0, 1, 1, 0, 0, 1]);
+//! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
 //! ```

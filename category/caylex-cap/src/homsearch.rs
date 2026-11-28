@@ -121,7 +121,9 @@
 //!    only if `h' ∈ G · h`). Before computing it, a map with `h ∘ a < h`
 //!    for a generator `a` of the acting subgroup of `Aut(X)` (or its
 //!    inverse) is dropped: it is not least, so its orbit's least member came
-//!    before it.
+//!    before it. When the acting subgroup of `Aut(X)` is trivial, its orbits
+//!    are points and the product's orbits are those of the range group,
+//!    decided by 3: no key is computed.
 //!
 //! So [`homomorphisms_up_to`] returns, in increasing order, one solution per
 //! orbit, the least. Under `Aut(Y)` alone it does not compute canonical
@@ -900,9 +902,16 @@ pub fn homomorphisms_up_to(
     } else {
         None
     };
-    let domain = if acts_on_domain {
+    let domain_group = if acts_on_domain {
         let group =
             automorphisms(category, x, budget)?.pointwise_stabilizer(&globals(x, &fixed_x))?;
+        // A trivial group has one-point orbits: the orbits of the product
+        // are those of the range group, which the pruning already decides.
+        (!group.is_trivial()).then_some(group)
+    } else {
+        None
+    };
+    let domain = if let Some(group) = domain_group {
         let mut generators: Vec<caylex_permutation::Permutation> =
             group.generators().cloned().collect();
         generators.extend(group.generators().map(|a| a.inverse()));
