@@ -337,7 +337,7 @@ fn cycle_digraph(p: &Permutation) -> Result<ColoredDigraph> {
 /// **Identification.** A candidate whose cycle type is saturated (the known
 /// classes of that type account for every permutation of that type in
 /// `Sym(n)`) is known. Otherwise, while its type has at most
-/// [`TRANSPORTER_CLASSES`] known classes, transporter tests against them
+/// `TRANSPORTER_CLASSES` known classes, transporter tests against them
 /// decide (and a centralizer search follows for a new class); beyond that,
 /// one canonical search of its cycle digraph relative to `G` gives a code
 /// that is equal exactly for `G`-conjugates, and the stabilizer, which is

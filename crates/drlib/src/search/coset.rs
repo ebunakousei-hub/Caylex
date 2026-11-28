@@ -18,7 +18,7 @@
 //! with small automorphism group.
 //!
 //! Differences from drlib: the group list is supplied by the caller or by
-//! [`default_groups`] (GAP's SmallGroups library is not available); subgroup
+//! [`default_groups`](super::groups::default_groups) (GAP's SmallGroups library is not available); subgroup
 //! tables, epimorphisms `K -> H` and double cosets are computed here directly
 //! from element/multiplication tables (`|G| <= 1024`).  Every candidate graph is
 //! decided exactly by [`analyse`], so a reported hit is a verified realization.
