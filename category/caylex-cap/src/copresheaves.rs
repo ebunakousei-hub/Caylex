@@ -788,20 +788,24 @@ fn surjective(images: &[u32], range: usize, seen: &mut Vec<bool>) -> bool {
 /// projections, epi iff its cokernel pair has equal injections), so they
 /// are the natural maps with injective, surjective or bijective
 /// components (the monomorphisms, epimorphisms and isomorphisms of
-/// `FinSets`), tested on the components in place.
+/// `FinSets`), tested on the components in place. A natural map of
+/// `C`-sets over another category is [`Error::CategoryMismatch`].
 impl IsomorphismTests for Copresheaves {
     fn is_monomorphism(&self, f: &NaturalMap) -> Result<bool> {
+        self.check(&f.source)?;
         let mut seen = Vec::new();
         Ok((0..self.objects())
             .all(|c| injective(&f.components[c as usize], f.range.size(c), &mut seen)))
     }
     fn is_epimorphism(&self, f: &NaturalMap) -> Result<bool> {
+        self.check(&f.source)?;
         let mut seen = Vec::new();
         Ok((0..self.objects())
             .all(|c| surjective(&f.components[c as usize], f.range.size(c), &mut seen)))
     }
     /// Bijective components: injective between sets of the same size.
     fn is_isomorphism(&self, f: &NaturalMap) -> Result<bool> {
+        self.check(&f.source)?;
         let mut seen = Vec::new();
         Ok((0..self.objects()).all(|c| {
             f.source.size(c) == f.range.size(c)
@@ -814,6 +818,7 @@ impl IsomorphismTests for Copresheaves {
     /// f_c ; Y(s) ; f^{-1}_d = Y(s) ; f^{-1}_d`, so it is checked in debug
     /// builds only.
     fn inverse(&self, f: &NaturalMap) -> Result<NaturalMap> {
+        self.check(&f.source)?;
         let components = (0..self.objects())
             .map(|c| {
                 let images = &f.components[c as usize];
