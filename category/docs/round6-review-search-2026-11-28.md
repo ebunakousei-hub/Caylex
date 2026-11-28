@@ -165,3 +165,15 @@ callgrind で基準のコードを測ると、次のとおりだった。
 - **`Aut(X)` による探索中の刈り込みはしていない。** 元ごとの判定も、完全な解に対する事後の判定である。部分的な割り当てに対して健全な条件（`α` が固定する接頭部の扱い）は考えられるが、`families` の単調性の要件との整合と証明が要るので見送った。
 - **元ごとの判定に切り替える境界（1024 元）は測定による目安である**（720 元で鍵の三分の一、5040 元で鍵の 1.5〜3 倍）。答えは変えない。
 - **単射でないマッチと Aut による重複排除の組み合わせ**、および**左が単射でない規則**は、第6回の限界のままである。
+
+## 7. 検証（事実）
+
+最終の版（`7b54b33`、本書のコミットの前）で、作業木で次を走らせた。いずれも通った。
+
+- `cargo fmt --all -- --check`
+- `cargo clippy --workspace --all-targets --locked -- -D warnings`（Rust 1.100.1）
+- `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps`
+- `cargo test --workspace --locked`：98 バイナリ、686 件が通り、無視 2 件、失敗 0 件。
+- `cargo test --workspace --locked --release`：98 バイナリ、688 件が通り、失敗 0 件。
+
+第6回の検証（debug 677 件、release 679 件、97 バイナリ）から 9 件と 1 バイナリ増えた。内訳は `tests/review_search.rs` の 8 件と、`homsearch` の単体テスト 1 件である。
