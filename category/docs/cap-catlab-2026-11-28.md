@@ -183,7 +183,7 @@
 
 **審査の回の変更（事実）。**
 
-- **別の圏の値（誤り）。** `Rule::new`、`gluing_conditions` は、別の圏の C-集合の自然写像を受けると、`c` の対象の番号で成分を引いて panic した（`IsomorphismTests` の各関数も同じ）。`CategoryMismatch` を返すようにした（回帰テストあり）。
+- **別の圏の値（誤り）。** `Rule::new`、`gluing_conditions` と `Copresheaves` の `IsomorphismTests` の各関数は、別の圏の C-集合の自然写像を受けると、`c` の対象の番号で成分を引いた。その圏の対象が `c` より少なければ panic し（範囲外の添字）、多ければ先頭の成分だけを見て誤答した（3対象の鎖の上の、対象 `2` でだけ単射でない自然写像を、グラフの圏が単射と答えた）。`CategoryMismatch` を返すようにした（回帰テストあり）。
 - **`matches` の上限（振る舞いの変更）。** 旧版は、単射なマッチが `limit` 個を越えると、接着条件を満たすものが少なくても `LimitExceeded` を返した。新版は、返すマッチの数で数える（`homomorphisms` と同じ）。
 - **`rewrite` の引数（API の変更）。** 旧版は、最初のマッチしか使わないのに全マッチを列挙し、単射なマッチが `limit` 個を越えると失敗した。新版は最初のマッチで止まるので、`limit` を引数から除いた（`homomorphism` と同じ形。Catlab の `rewrite(r, G)` も上限をとらない。私の知識による）。
 

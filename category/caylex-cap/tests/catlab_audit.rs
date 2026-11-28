@@ -937,7 +937,7 @@ fn gluing_conditions_decide_pushout_complements() {
         let edges: Vec<(u32, u32)> = (0..e).map(|_| (rng.below(v), rng.below(v))).collect();
         targets.push(graph(&c, v, &edges));
     }
-    let (mut exist, mut fail) = (0, 0);
+    let (mut exist, mut fail, mut not_monic) = (0, 0, 0);
     for (name, rule) in rules(&c) {
         let l = rule.left();
         for g in &targets {
@@ -947,6 +947,7 @@ fn gluing_conditions_decide_pushout_complements() {
                 match rewriting::gluing_conditions(&cat, l, &m).unwrap() {
                     None => {
                         exist += 1;
+                        not_monic += usize::from(!cat.is_monomorphism(&m).unwrap());
                         assert_eq!(found.len(), 1, "{name}: one complement");
                         let (k, d) = rewriting::pushout_complement(&cat, l, &m).unwrap();
                         assert_eq!(found[0], mask_of(&d), "{name}: the same complement");
@@ -979,8 +980,11 @@ fn gluing_conditions_decide_pushout_complements() {
             }
         }
     }
-    // Both cases occur, with non-monic matches among them.
-    assert!(exist > 50 && fail > 50, "{exist} {fail}");
+    // Both cases occur, and complements along matches that are not monic.
+    assert!(
+        exist > 50 && fail > 50 && not_monic > 10,
+        "{exist} {fail} {not_monic}"
+    );
 }
 
 /// fa69d4b's `matches`: every monic match, then the gluing conditions.
@@ -1119,8 +1123,10 @@ fn rewriting_by_hand() {
 }
 
 /// Regression: fa69d4b indexed the components of natural maps of another
-/// category by the objects of `c`, and panicked (index out of bounds) in
-/// `Rule::new`, `gluing_conditions` and the monomorphism tests.
+/// category by the objects of `c`. With fewer objects than `c` it panicked
+/// (index out of bounds) in `Rule::new`, `gluing_conditions` and the
+/// monomorphism tests; with more, the tests read only the first components
+/// and answered wrongly.
 #[test]
 fn rewriting_rejects_another_category() {
     let (g, one) = (graphs(), point());
@@ -1155,6 +1161,32 @@ fn rewriting_rejects_another_category() {
         Error::CategoryMismatch
     );
     assert_eq!(graphs.inverse(&m).unwrap_err(), Error::CategoryMismatch);
+    // Over the chain `0 → 1 → 2` (three objects): a natural map that is not
+    // injective at `2` only, which fa69d4b called a monomorphism of graphs.
+    let c3 = chain(3);
+    let cset = |sizes: Vec<usize>| -> CSet {
+        let maps = (0..c3.morphism_count() as u32)
+            .map(|f| match (c3.dom(f) as usize, c3.cod(f) as usize) {
+                (a, b) if a == b => (0..sizes[a] as u32).collect(),
+                (a, _) => vec![0; sizes[a]],
+            })
+            .collect();
+        Arc::new(Copresheaf::new(Arc::clone(&c3), sizes, maps).unwrap())
+    };
+    let f = map(
+        &cset(vec![1, 1, 2]),
+        &cset(vec![1, 1, 1]),
+        vec![vec![0], vec![0], vec![0, 0]],
+    );
+    assert!(
+        !Copresheaves::new(Arc::clone(&c3))
+            .is_monomorphism(&f)
+            .unwrap()
+    );
+    assert_eq!(
+        graphs.is_monomorphism(&f).unwrap_err(),
+        Error::CategoryMismatch
+    );
     // A rule of the sets used on graphs, and a graph given to a rule of
     // sets.
     let rule = Rule::new(&sets, l, r).unwrap();
