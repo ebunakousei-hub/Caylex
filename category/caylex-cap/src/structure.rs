@@ -46,7 +46,13 @@ pub trait CartesianClosed: HasDirectProducts {
     /// `ev: B^A × A → B`, its source the product cone of `[B^A, A]`.
     fn evaluation(&self, a: &Self::Object, b: &Self::Object) -> Result<Self::Morphism>;
     /// `λf: X → B^A` for `f: X × A → B` (`product` the cone of `[X, A]`):
-    /// the unique morphism with `(λf × id_A) ; ev = f`.
+    /// the unique morphism with `(λf × id_A) ; ev = f`, where `λf × id_A`
+    /// is taken from `product` to the product of `[B^A, A]`. Unlike the
+    /// universal morphisms of [`crate::limits`], this does not require the
+    /// computed cone: `product` may be any product cone of `[X, A]` (the
+    /// implementations of the crate read the element over `(ξ, a)` off its
+    /// legs), and a cone that is not a product gives
+    /// [`crate::Error::NotWellDefined`].
     fn cartesian_lambda(
         &self,
         product: &ConeOf<Self>,

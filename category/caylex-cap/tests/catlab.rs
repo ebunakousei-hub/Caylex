@@ -255,7 +255,7 @@ fn double_pushout_rewriting() {
             .is_empty()
     );
     let with_isolated = graph(&c, 4, &[(0, 1), (1, 2), (2, 0)]);
-    let (m, r) = rewriting::rewrite(&graphs, &delete_vertex, &with_isolated, LIMIT)
+    let (m, r) = rewriting::rewrite(&graphs, &delete_vertex, &with_isolated)
         .unwrap()
         .unwrap();
     assert_eq!(m.components()[1], vec![3]);
@@ -281,7 +281,7 @@ fn double_pushout_rewriting() {
         rewriting::pushout_complement(&graphs, &keep_first, &identify),
         Err(Error::NotWellDefined(_))
     ));
-    let (_, r) = rewriting::rewrite(&graphs, &rule, &points, LIMIT)
+    let (_, r) = rewriting::rewrite(&graphs, &rule, &points)
         .unwrap()
         .unwrap();
     assert_eq!(r.result.size(1), 1);
@@ -294,7 +294,7 @@ fn double_pushout_rewriting() {
         map(&one, &looped, vec![], vec![0]),
     )
     .unwrap();
-    let (_, r) = rewriting::rewrite(&graphs, &add_loop, &triangle, LIMIT)
+    let (_, r) = rewriting::rewrite(&graphs, &add_loop, &triangle)
         .unwrap()
         .unwrap();
     assert_eq!((r.result.size(0), r.result.size(1)), (4, 3));

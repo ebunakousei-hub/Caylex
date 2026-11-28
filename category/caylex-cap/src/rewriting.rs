@@ -16,17 +16,70 @@
 //!   generator `f: c → d` and `g ∈ D(c)` (closure under the generators is
 //!   closure under all morphisms).
 //!
-//! **The pushout complement.** When both hold, `D` is a sub-`C`-set of `G`
-//! with inclusion `d: D ↪ G`, and `k = l ; m` lands in `D` (an element `m(l
-//! κ)` equal to `m(x)` for a deleted `x` would violate identification), so
-//! `K –k→ D –d→ G` and `K –l→ L –m→ G` commute. The square is a pushout: at
-//! each `c` (colimits are pointwise), the pushout of `D(c) ← K(c) → L(c)`
-//! with `l` injective is `D(c)` with the deleted elements of `L(c)` added,
-//! and `[d, m]` maps it bijectively onto `G(c) = D(c) ⊔ m(deleted)`, as `m`
-//! is injective on the deleted elements (identification). Conversely, if a
-//! pushout complement exists, both conditions hold (Ehrig et al.,
-//! *Fundamentals of Algebraic Graph Transformation*, from my knowledge of
-//! it); [`gluing_conditions`] reports which fails.
+//! **Pushouts along a monomorphism.** A square of `C`-sets is a pushout if
+//! and only if it is one at every object (colimits are computed pointwise,
+//! and a cocone is a colimit if and only if it is one pointwise). In finite
+//! sets, the pushout of `D ←k– K –l→ L` with `l` injective is `D ⊔ (L ∖
+//! l(K))`, with `D` included and `l(κ) ↦ k(κ)`: in `(D ⊔ L)/(k(κ) ~
+//! l(κ))`, each `l(κ)` is related to the single `k(κ)` (as `l` is
+//! injective), so a class is one element of `D` with some elements of
+//! `l(K)`, or one element of `L ∖ l(K)` alone. In particular the leg `D →
+//! P` is injective, and the other leg is injective on `L ∖ l(K)` with an
+//! image disjoint from that of `D`.
+//!
+//! **The pushout complement.** When both conditions hold, `D` is a
+//! sub-`C`-set of `G` with inclusion `d: D ↪ G`, and `k = l ; m` lands in
+//! `D` (an element `m(l κ)` equal to `m(x)` for a deleted `x` would violate
+//! identification), so `K –k→ D –d→ G` and `K –l→ L –m→ G` commute. The
+//! square is a pushout: at each `c`, the pushout of `D(c) ← K(c) → L(c)` is
+//! `D(c)` with the deleted elements of `L(c)` added (above), and `[d, m]`
+//! maps it bijectively onto `G(c) = D(c) ⊔ m(deleted)`, as `m` is injective
+//! on the deleted elements (identification).
+//!
+//! **Conversely** (so [`gluing_conditions`] decides whether a pushout
+//! complement exists, and reports which condition fails). Let `K –k'→ D'
+//! –d'→ G` be any pushout complement. At each object, by the description
+//! above, `d'` is injective, `m` is injective on the deleted elements, and
+//! `m(deleted)` is disjoint from `d'(D')`, so `G(c) = d'(D'(c)) ⊔
+//! m(deleted)`.
+//!
+//! - *Identification.* If `x ≠ x'` and `m x = m x'`, they are not both
+//!   deleted (`m` is injective there), and not one deleted and one kept
+//!   (`m(l κ) = d'(k' κ)` lies in `d'(D')`, disjoint from `m(deleted)`). So
+//!   both are kept.
+//! - *Dangling.* `d'(D') = G ∖ m(deleted) = D` is the image of a natural
+//!   map, so it is closed under the action.
+//! - *Uniqueness.* `d'` is a monomorphism onto `D`, so `D' ≅ D` by `d'`,
+//!   and `k'` is determined by `k' ; d' = l ; m`: the pushout complement is
+//!   unique up to a unique isomorphism, and [`pushout_complement`] computes
+//!   it. (This is the usual statement for adhesive categories, Ehrig et
+//!   al., *Fundamentals of Algebraic Graph Transformation*, from my
+//!   knowledge of it; the argument above is complete for `C`-sets.)
+//!
+//! The match need not be monic: [`rewrite_match`] accepts any match that
+//! satisfies the gluing conditions (it may identify kept elements).
+//! [`matches()`] and [`rewrite`] look for monic matches only.
+//!
+//! **Monic matches.** For a monic `m`, identification holds, and dangling
+//! holds if and only if `|G(f)⁻¹(m y)| = |L(f)⁻¹(y)|` for every deleted `y ∈
+//! L(d)` and every generator `f: c → d`. Every element of `L(f)⁻¹(y)` is
+//! deleted: `l(K)` is the image of a natural map, closed under the action,
+//! and `y ∉ l(K)`. Naturality gives `m(L(f)⁻¹(y)) ⊆ G(f)⁻¹(m y)`, and `m` is
+//! injective, so the equation says that these sets are equal.
+//!
+//! - If dangling holds and `g ∈ G(f)⁻¹(m y)`, then `g ∉ D` (else `m y =
+//!   G(f) g ∈ D`, but `m y` is deleted), so `g = m x` with `x` deleted, and
+//!   `m(L(f) x) = G(f)(m x) = m y` gives `L(f) x = y`.
+//! - If the sets are equal and `g ∈ D(c)` had `G(f) g = m y` with `y`
+//!   deleted, then `g ∈ m(L(f)⁻¹(y)) ⊆ m(deleted)`, so `g ∉ D`.
+//!
+//! So [`matches()`] searches for monic matches with this condition on the
+//! value of each deleted element (a condition on one value, checked as
+//! soon as it is assigned), instead of listing every monic match and then
+//! testing the gluing conditions. The condition is necessary, so the
+//! search drops only branches without such matches, and the matches and
+//! their order are the same. Debug builds test the gluing conditions again
+//! on each match.
 //!
 //! **Rewriting.** The result is the pushout `H` of `D ←k– K –r→ R`
 //! ([`crate::HasPushouts`] of `C`-sets), with the comatch `R → H`.
@@ -35,7 +88,7 @@ use crate::copresheaves::{CSet, Copresheaves, NaturalMap};
 use crate::error::{Error, Result};
 use crate::homsearch::{self, SearchOptions};
 use crate::limits::{Cone, HasPushouts, IsomorphismTests};
-use caylex_fincat::Copresheaf;
+use caylex_fincat::{Copresheaf, ValidatedFinCat};
 use std::sync::Arc;
 
 /// A double-pushout rule `L ←l– K –r→ R` with `l` monic.
@@ -46,9 +99,11 @@ pub struct Rule {
 }
 
 impl Rule {
-    /// [`Error::NotADiagram`] unless `l` and `r` have the same source,
-    /// [`Error::NotMonomorphism`] unless `l` is monic.
+    /// [`Error::CategoryMismatch`] unless `l` is a natural map of `C`-sets
+    /// of `c`, [`Error::NotADiagram`] unless `l` and `r` have the same
+    /// source, [`Error::NotMonomorphism`] unless `l` is monic.
     pub fn new(c: &Copresheaves, left: NaturalMap, right: NaturalMap) -> Result<Self> {
+        c.check(left.source())?;
         if left.source() != right.source() {
             return Err(Error::NotADiagram);
         }
@@ -114,12 +169,16 @@ fn deleted(l: &NaturalMap) -> Vec<Vec<bool>> {
 }
 
 /// Which gluing condition fails for `l: K ↪ L` and `m: L → G`, or `None`
-/// if both hold (see the module documentation).
+/// if both hold (see the module documentation). [`Error::CategoryMismatch`]
+/// unless `l` is a natural map of `C`-sets of `c`,
+/// [`Error::NotComposable`] unless `m` starts at `L`,
+/// [`Error::NotMonomorphism`] unless `l` is monic.
 pub fn gluing_conditions(
     c: &Copresheaves,
     l: &NaturalMap,
     m: &NaturalMap,
 ) -> Result<Option<&'static str>> {
+    c.check(l.source())?;
     if m.source() != l.range() {
         return Err(Error::NotComposable);
     }
@@ -243,35 +302,112 @@ pub fn rewrite_match(c: &Copresheaves, rule: &Rule, m: &NaturalMap) -> Result<Re
     })
 }
 
+/// The preimage counts `|X(f)⁻¹(x)|` of a `C`-set, for every element `x ∈
+/// X(d)` and every generator `f` into `d`: `counts[d][x · k + j]` for the
+/// `j`-th of the `k` generators into `d` (in the order of the generating
+/// set).
+fn preimage_counts(category: &ValidatedFinCat, into: &[usize], x: &CSet) -> Vec<Vec<u32>> {
+    let mut counts: Vec<Vec<u32>> = (0..category.object_count())
+        .map(|d| vec![0; x.size(d as u32) * into[d]])
+        .collect();
+    let mut slot = vec![0usize; category.object_count()];
+    for &s in category.generating_set() {
+        let d = category.cod(s) as usize;
+        let (j, k) = (slot[d], into[d]);
+        slot[d] += 1;
+        for &y in x.map(s) {
+            counts[d][y as usize * k + j] += 1;
+        }
+    }
+    counts
+}
+
+/// The condition of the module documentation on monic matches: a deleted
+/// `y ∈ L(d)` may go to `g ∈ G(d)` only if `|G(f)⁻¹(g)| = |L(f)⁻¹(y)|` for
+/// every generator `f` into `d`.
+struct Dangling {
+    deleted: Vec<Vec<bool>>,
+    /// The number of generators into each object.
+    into: Vec<usize>,
+    pattern: Vec<Vec<u32>>,
+    target: Vec<Vec<u32>>,
+}
+
+impl Dangling {
+    fn new(c: &Copresheaves, l: &NaturalMap, target: &CSet) -> Self {
+        let category = c.category();
+        let mut into = vec![0usize; category.object_count()];
+        for &s in category.generating_set() {
+            into[category.cod(s) as usize] += 1;
+        }
+        Self {
+            deleted: deleted(l),
+            pattern: preimage_counts(category, &into, l.range()),
+            target: preimage_counts(category, &into, target),
+            into,
+        }
+    }
+    fn allows(&self, d: u32, y: u32, g: u32) -> bool {
+        let (d, y, g) = (d as usize, y as usize, g as usize);
+        let k = self.into[d];
+        !self.deleted[d][y]
+            || self.pattern[d][y * k..(y + 1) * k] == self.target[d][g * k..(g + 1) * k]
+    }
+}
+
+/// The condition on monic matches for the rule and the target, after
+/// checking that both belong to `c`.
+fn dangling(c: &Copresheaves, rule: &Rule, target: &CSet) -> Result<Dangling> {
+    c.check(rule.pattern())?;
+    c.check(target)?;
+    Ok(Dangling::new(c, &rule.left, target))
+}
+
+/// Debug builds: each match satisfies the gluing conditions.
+fn debug_check(c: &Copresheaves, rule: &Rule, found: &[NaturalMap]) {
+    for m in found {
+        debug_assert_eq!(
+            gluing_conditions(c, &rule.left, m),
+            Ok(None),
+            "a match found by the search fails the gluing conditions"
+        );
+    }
+}
+
 /// The monic matches `L ↪ G` of the rule's pattern that satisfy the gluing
 /// conditions, in the order of [`homsearch::homomorphisms`]
-/// ([`Error::LimitExceeded`] if the monic matches are more than `limit`).
+/// ([`Error::LimitExceeded`] if there are more than `limit` of them). They
+/// are searched for directly (see the module documentation), not filtered
+/// from all the monic matches.
 pub fn matches(
     c: &Copresheaves,
     rule: &Rule,
     target: &CSet,
     limit: usize,
 ) -> Result<Vec<NaturalMap>> {
-    let all = homsearch::homomorphisms(c, rule.pattern(), target, &SearchOptions::monic(), limit)?;
-    let mut out = Vec::new();
-    for m in all {
-        if gluing_conditions(c, &rule.left, &m)?.is_none() {
-            out.push(m);
-        }
-    }
-    Ok(out)
+    let dangling = dangling(c, rule, target)?;
+    let allowed = |d: u32, y: u32, g: u32| dangling.allows(d, y, g);
+    let monic = SearchOptions::monic();
+    let found = homsearch::collect(c, rule.pattern(), target, &monic, Some(&allowed), limit)?;
+    debug_check(c, rule, &found);
+    Ok(found)
 }
 
 /// Rewrites `G` along its first monic match that satisfies the gluing
-/// conditions (Catlab's `rewrite`), or `None` if there is none; the match
-/// is returned with the rewrite.
+/// conditions (the first of [`matches()`]; Catlab's `rewrite`, from my
+/// knowledge of it), or `None` if there is none; the match is returned with
+/// the rewrite. The search stops at the first match.
 pub fn rewrite(
     c: &Copresheaves,
     rule: &Rule,
     target: &CSet,
-    limit: usize,
 ) -> Result<Option<(NaturalMap, Rewrite)>> {
-    match matches(c, rule, target, limit)?.into_iter().next() {
+    let dangling = dangling(c, rule, target)?;
+    let allowed = |d: u32, y: u32, g: u32| dangling.allows(d, y, g);
+    let monic = SearchOptions::monic();
+    let first = homsearch::first(c, rule.pattern(), target, &monic, Some(&allowed))?;
+    debug_check(c, rule, first.as_slice());
+    match first {
         None => Ok(None),
         Some(m) => {
             let rewritten = rewrite_match(c, rule, &m)?;
