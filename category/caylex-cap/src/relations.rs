@@ -309,9 +309,9 @@ impl FiniteHomSets for FinRel {
         for code in 0..count {
             let mut r = Relation::empty(a, b)?;
             if (1..=64).contains(&b) {
-                for x in 0..a {
+                for (x, row) in r.bits.iter_mut().enumerate().take(a) {
                     let chunk = (code >> (len - (x + 1) * b)) as u64 & mask;
-                    r.bits[x] = chunk.reverse_bits() >> (64 - b);
+                    *row = chunk.reverse_bits() >> (64 - b);
                 }
             } else {
                 for t in 0..len {
