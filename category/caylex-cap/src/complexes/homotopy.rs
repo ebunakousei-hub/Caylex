@@ -16,7 +16,7 @@
 //! `Hom(a, b) → Hom(1, H(a, b))`, `ν(h_k ; d) = ν(h_k) H(id, d)` and `ν(d ;
 //! h_{k−1}) = ν(h_{k−1}) H(d, id)` (naturality of `ν`). The structure must
 //! be linear (`ν` additive, as CAP's linear homomorphism structures are:
-//! the matrices over themselves); then `f ≃ g`
+//! the matrices over themselves, and [`crate::representations`]); then `f ≃ g`
 //! if and only if the row vector `(ν(f_k − g_k))_k` is `x M` for the block
 //! matrix `M` with the blocks `H(id_{X_k}, d^Y_{k+1})` (from the unknowns of
 //! `h_k` to the equation of degree `k`) and `H(d^X_{k+1}, id_{Y_{k+1}})` (from

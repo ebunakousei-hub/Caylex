@@ -141,6 +141,8 @@ pub mod migration;
 pub mod monoidal;
 mod presheaf_topos;
 mod relations;
+pub mod representations;
+pub mod resolutions;
 pub mod rewriting;
 pub mod search;
 pub mod structure;
